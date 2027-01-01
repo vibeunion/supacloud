@@ -357,6 +357,7 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
 fn run_pack_subcommand(args: &[String]) -> i32 {
     let worker_bin = flag_val(args, "--worker-bin").map(PathBuf::from);
     let postrust_bin = flag_val(args, "--postrust-bin").map(PathBuf::from);
+    let ferriskey_bin = flag_val(args, "--ferriskey-bin").map(PathBuf::from);
     let gotrue_bin = flag_val(args, "--gotrue-bin").map(PathBuf::from);
     let postgres_dir = flag_val(args, "--postgres-dir")
         .or_else(|| flag_val(args, "--pg-dir"))
@@ -368,6 +369,7 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
     let (bundle, manifest) = match build_scr1_bundle(&PackRuntimeInput {
         bun_worker_bin: worker_bin,
         postrust_bin,
+        ferriskey_bin,
         gotrue_bin,
         postgres_dir,
         zstd_level: level,
@@ -447,8 +449,10 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
         flag_val(args, "--postrust-bin").map(PathBuf::from),
     );
-    let ferriskey_bin =
-        discover_embedded_or_path_ferriskey(flag_val(args, "--ferriskey-bin").map(PathBuf::from));
+    let ferriskey_bin = discover_embedded_or_path_ferriskey(
+        extracted.as_ref().and_then(|e| e.ferriskey_bin.clone()),
+        flag_val(args, "--ferriskey-bin").map(PathBuf::from),
+    );
     let gotrue_bin = discover_embedded_or_path_gotrue(
         extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
         flag_val(args, "--gotrue-bin").map(PathBuf::from),
@@ -1114,7 +1118,10 @@ async fn run_server_subcommand(
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("gotrue"));
     let gotrue_child =
         if want_ferriskey || (want_gotrue && flag_val(args, "--gotrue-bin").is_none()) {
-            let fk_bin = discover_embedded_or_path_ferriskey(explicit_ferriskey);
+            let fk_bin = discover_embedded_or_path_ferriskey(
+                extracted.as_ref().and_then(|e| e.ferriskey_bin.clone()),
+                explicit_ferriskey,
+            );
             if let Some(fk_child) =
                 spawn_ferriskey_if_requested(fk_bin.as_deref(), &pg.sqlx_uri, &secrets.project_ref)
                     .await
@@ -1393,6 +1400,6 @@ fn print_usage() {
            supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts] [--require-force-rls]\n  \
            supacloud-standalone gen types [--project-dir .] [--output src/lib/database.types.ts] [--schema public]\n  \
            supacloud-standalone doctor [--project-dir .] [--strict-parity] [--json]\n  \
-           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--gotrue-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
+           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--ferriskey-bin <bin>] [--gotrue-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
     );
 }

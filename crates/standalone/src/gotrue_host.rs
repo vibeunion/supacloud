@@ -32,7 +32,10 @@ impl Drop for ManagedGotrueChild {
     }
 }
 
-pub fn discover_embedded_or_path_ferriskey(explicit_ferriskey: Option<PathBuf>) -> Option<PathBuf> {
+pub fn discover_embedded_or_path_ferriskey(
+    embedded_ferriskey: Option<PathBuf>,
+    explicit_ferriskey: Option<PathBuf>,
+) -> Option<PathBuf> {
     if let Some(p) = explicit_ferriskey.filter(|p| p.is_file()) {
         return Some(p);
     }
@@ -44,9 +47,12 @@ pub fn discover_embedded_or_path_ferriskey(explicit_ferriskey: Option<PathBuf>) 
             }
         }
     }
+    if let Some(p) = embedded_ferriskey.filter(|p| p.is_file()) {
+        return Some(p);
+    }
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            for bin_name in ["ferriskey-api", "ferriskey"] {
+            for bin_name in ["ferriskey-api", "ferriskey-server", "ferriskey"] {
                 let cand = dir.join(if cfg!(windows) {
                     format!("{bin_name}.exe")
                 } else {

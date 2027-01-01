@@ -38,6 +38,7 @@ export type SupportedLinuxDistroFamily = (typeof SUPPORTED_LINUX_DISTRO_FAMILIES
 export const CORE_OFFLINE_COMPONENTS = [
   "postgres",
   "postrust",
+  "ferriskey",
   "gotrue",
   "realtime-gateway",
   "edge-gateway",
@@ -201,6 +202,7 @@ export function classifyComponentUpgradeRisk(componentId: string, isMajorPgUpgra
     "management-api",
     "opsd",
     "edge-runtime",
+    "ferriskey",
     "gotrue",
     "realtime-elixir",
     "storage",

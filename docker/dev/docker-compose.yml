@@ -14,6 +14,7 @@ services:
     restart: always
     extra_hosts:
       - "postgres:127.0.0.1"
+      - "ferriskey:127.0.0.1"
       - "gotrue:127.0.0.1"
       - "postrust:127.0.0.1"
       - "management-api:127.0.0.1"
@@ -83,6 +84,11 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       MASTER_TOKEN: ${MASTER_TOKEN}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-${JWT_SECRET}}
+      SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
+      SUPACLOUD_IAM_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/supacloud_iam
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
       SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET:-dev-supaoauth-bff-signing-secret-change-me}
       SUPACLOUD_GATEWAY_ADMIN_URL: http://edge-gateway:2019
       SUPACLOUD_GATEWAY_CONFIG_PATH: /etc/supacloud/pingap/pingap.toml

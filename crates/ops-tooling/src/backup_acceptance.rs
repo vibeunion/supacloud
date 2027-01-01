@@ -35,6 +35,8 @@ pub struct BackupReadiness {
     pub repository_count: i64,
     pub completed_backup_count: i64,
     pub latest_completed_backup: Option<LatestCompletedBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_plane_included: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +99,7 @@ pub fn parse_backup_readiness(value: &Value) -> Result<BackupReadiness, String> 
         Some(LatestCompletedBackup { label, timestamp })
     };
 
+    let iam_plane_included = row.get("iam_plane_included").and_then(Value::as_bool);
     Ok(BackupReadiness {
         schema: "supacloud.backup-readiness.v1".to_owned(),
         provider: "pigsty.pgbackrest".to_owned(),
@@ -105,6 +108,7 @@ pub fn parse_backup_readiness(value: &Value) -> Result<BackupReadiness, String> 
         repository_count: repo_count,
         completed_backup_count: completed_count,
         latest_completed_backup,
+        iam_plane_included,
     })
 }
 
@@ -137,6 +141,9 @@ pub fn evaluate_backup_readiness(
     }
     if value.completed_backup_count < 1 || latest_success_at.is_none() {
         reasons.push("completed_backup_missing".to_owned());
+    }
+    if value.iam_plane_included == Some(false) {
+        reasons.push("iam_plane_backup_missing".to_owned());
     }
     if let Some(fresh) = freshness_seconds {
         if fresh > max_age_seconds {
@@ -212,6 +219,7 @@ pub fn run_verify_pigsty_backup_acceptance_cli(args: &[String]) -> Result<(), St
             "backup_fresh": result
                 .freshness_seconds
                 .is_some_and(|f| f <= max_age_seconds),
+            "iam_plane_included": readiness.iam_plane_included.unwrap_or(true),
         },
         "status": result.status,
         "reasons": result.reasons,

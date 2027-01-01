@@ -131,6 +131,8 @@ pub struct PlatformBackupConfig {
     pub tenants_dir: PathBuf,
     pub config_paths: Vec<PathBuf>,
     pub database_url: Option<String>,
+    #[serde(default)]
+    pub iam_database_url: Option<String>,
     pub interval_secs: u64,
     pub poll_secs: u64,
     pub db_timeout_secs: u64,
@@ -174,6 +176,9 @@ impl PlatformBackupConfig {
             tenants_dir,
             config_paths,
             database_url: std::env::var("DATABASE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            iam_database_url: std::env::var("SUPACLOUD_IAM_DATABASE_URL")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             interval_secs: env_u64("SUPACLOUD_AUTOBACKUP_INTERVAL_SECS")
@@ -426,6 +431,8 @@ pub struct PlatformBackupManifest {
     pub created_at: String,
     pub hostname: String,
     pub database: DatabaseBackupEvidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_database: Option<DatabaseBackupEvidence>,
     pub functions: FunctionsBackupSummary,
     pub configs: Vec<ConfigBackupEntry>,
     pub total_files: usize,
@@ -593,18 +600,16 @@ fn stderr_snippet(output: &Output) -> String {
     raw.trim().chars().take(400).collect()
 }
 
-fn backup_control_database(
+fn backup_named_database(
     snapshot_dir: &Path,
     config: &PlatformBackupConfig,
+    database_url: &str,
+    dump_filename: &str,
 ) -> Result<DatabaseBackupEvidence, String> {
-    let database_url = config
-        .database_url
-        .as_deref()
-        .ok_or_else(|| "DATABASE_URL is required for platform auto backup".to_owned())?;
     let target = parse_database_target(database_url)?;
     let db_dir = snapshot_dir.join("database");
     ensure_private_dir(&db_dir)?;
-    let file_path = db_dir.join("control-plane.pgdump");
+    let file_path = db_dir.join(dump_filename);
     let pg_dump = resolve_pg_binary(
         config.pg_dump_bin.as_deref(),
         &["/usr/bin/pg_dump", "/usr/local/bin/pg_dump"],
@@ -678,7 +683,7 @@ fn backup_control_database(
     }
     Ok(DatabaseBackupEvidence {
         provider: "pg_dump".to_owned(),
-        file: "database/control-plane.pgdump".to_owned(),
+        file: format!("database/{dump_filename}"),
         bytes,
         sha256,
         verified,
@@ -686,6 +691,32 @@ fn backup_control_database(
         host: target.host,
         port: target.port,
     })
+}
+
+fn backup_control_database(
+    snapshot_dir: &Path,
+    config: &PlatformBackupConfig,
+) -> Result<DatabaseBackupEvidence, String> {
+    let database_url = config
+        .database_url
+        .as_deref()
+        .ok_or_else(|| "DATABASE_URL is required for platform auto backup".to_owned())?;
+    backup_named_database(snapshot_dir, config, database_url, "control-plane.pgdump")
+}
+
+fn backup_iam_database(
+    snapshot_dir: &Path,
+    config: &PlatformBackupConfig,
+) -> Result<Option<DatabaseBackupEvidence>, String> {
+    let Some(iam_url) = config
+        .iam_database_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    backup_named_database(snapshot_dir, config, iam_url, "iam-plane.pgdump").map(Some)
 }
 
 #[derive(Default)]
@@ -1117,15 +1148,20 @@ pub fn create_platform_backup(
     ensure_private_dir(&temp_dir)?;
     let build_result = (|| -> Result<PlatformBackupManifest, String> {
         let database = backup_control_database(&temp_dir, config)?;
+        let iam_database = backup_iam_database(&temp_dir, config)?;
         let (functions, function_warnings) = backup_functions(&config.functions_root, &temp_dir)?;
         let (configs, config_stats) = backup_config_paths(config, &temp_dir)?;
         let mut warnings = function_warnings;
         warnings.extend(config_stats.warnings);
+        let iam_file_count = usize::from(iam_database.is_some());
+        let iam_bytes = iam_database.as_ref().map_or(0, |d| d.bytes);
         let total_files = 1usize
+            .saturating_add(iam_file_count)
             .saturating_add(functions.files)
             .saturating_add(config_stats.files);
         let total_source_bytes = database
             .bytes
+            .saturating_add(iam_bytes)
             .saturating_add(functions.bytes)
             .saturating_add(config_stats.bytes);
         let created_at = jiff::Timestamp::from_millisecond(now_ms)
@@ -1137,6 +1173,7 @@ pub fn create_platform_backup(
             created_at,
             hostname: hostname(),
             database,
+            iam_database,
             functions,
             configs,
             total_files,
@@ -1326,6 +1363,9 @@ mod tests {
             tenants_dir: root.join("tenants"),
             config_paths: vec![config_dir.clone(), runtime_dir.clone()],
             database_url: Some("postgresql://user:pass@127.0.0.1:5432/supacloud_meta".to_owned()),
+            iam_database_url: Some(
+                "postgresql://user:pass@127.0.0.1:5432/supacloud_iam".to_owned(),
+            ),
             interval_secs: 21_600,
             poll_secs: 300,
             db_timeout_secs: 30,
@@ -1359,6 +1399,15 @@ mod tests {
         assert_eq!(report.manifest.functions.function_count, 1);
         assert_eq!(report.manifest.functions.active_version_count, 1);
         assert!(report.path.join("database/control-plane.pgdump").is_file());
+        assert!(report.path.join("database/iam-plane.pgdump").is_file());
+        let iam_ev = report
+            .manifest
+            .iam_database
+            .as_ref()
+            .expect("iam_database evidence");
+        assert_eq!(iam_ev.file, "database/iam-plane.pgdump");
+        assert_eq!(iam_ev.database, "supacloud_iam");
+        assert!(iam_ev.verified);
         assert!(report
             .path
             .join("functions/projbackup01/.versions/api/2/index.js")
@@ -1415,6 +1464,7 @@ mod tests {
             tenants_dir: root.join("tenants"),
             config_paths: Vec::new(),
             database_url: None,
+            iam_database_url: None,
             interval_secs: 21_600,
             poll_secs: 300,
             db_timeout_secs: 30,

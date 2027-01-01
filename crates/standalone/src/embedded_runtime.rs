@@ -50,6 +50,7 @@ pub struct EmbeddedRuntimeManifest {
 pub struct PackRuntimeInput {
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
+    pub ferriskey_bin: Option<PathBuf>,
     pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
     pub zstd_level: i32,
@@ -61,6 +62,7 @@ pub struct ExtractedRuntimePaths {
     pub extract_dir: PathBuf,
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
+    pub ferriskey_bin: Option<PathBuf>,
     pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
 }
@@ -289,6 +291,27 @@ pub fn build_scr1_bundle(
         });
     }
 
+    if let Some(ref ferriskey) = input.ferriskey_bin {
+        let bytes = fs::read(ferriskey).map_err(|e| {
+            format!(
+                "failed to read ferriskey binary '{}': {e}",
+                ferriskey.display()
+            )
+        })?;
+        let bin_name = if cfg!(windows) {
+            "bin/ferriskey-api.exe"
+        } else {
+            "bin/ferriskey-api"
+        };
+        raw_items.push(RawPackItem {
+            relative_path: bin_name.to_owned(),
+            role: "ferriskey".to_owned(),
+            executable: true,
+            bytes,
+            symlink_target: None,
+        });
+    }
+
     if let Some(ref gotrue) = input.gotrue_bin {
         let bytes = fs::read(gotrue)
             .map_err(|e| format!("failed to read gotrue binary '{}': {e}", gotrue.display()))?;
@@ -317,7 +340,7 @@ pub fn build_scr1_bundle(
 
     if raw_items.is_empty() {
         return Err(
-            "pack requires at least one of --worker-bin, --postrust-bin, --gotrue-bin, or --postgres-dir"
+            "pack requires at least one of --worker-bin, --postrust-bin, --ferriskey-bin, --gotrue-bin, or --postgres-dir"
                 .to_owned(),
         );
     }
@@ -616,6 +639,7 @@ fn verify_existing_extraction(
 
     let mut bun_worker_bin = None;
     let mut postrust_bin = None;
+    let mut ferriskey_bin = None;
     let mut gotrue_bin = None;
     let mut has_pg = false;
 
@@ -669,6 +693,7 @@ fn verify_existing_extraction(
         match entry.role.as_str() {
             "bun-worker" => bun_worker_bin = Some(full),
             "postrust" => postrust_bin = Some(full),
+            "ferriskey" => ferriskey_bin = Some(full),
             "gotrue" => gotrue_bin = Some(full),
             "postgres" => has_pg = true,
             _ => {}
@@ -682,6 +707,7 @@ fn verify_existing_extraction(
         extract_dir: target_dir.to_path_buf(),
         bun_worker_bin,
         postrust_bin,
+        ferriskey_bin,
         gotrue_bin,
         postgres_dir,
     })
@@ -708,9 +734,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let fake_worker = tmp.path().join("worker-bin");
         let fake_postrust = tmp.path().join("postrust-bin");
+        let fake_ferriskey = tmp.path().join("ferriskey-bin");
         let fake_gotrue = tmp.path().join("gotrue-bin");
         fs::write(&fake_worker, b"#!/bin/sh\necho bun-worker\n").unwrap();
         fs::write(&fake_postrust, b"#!/bin/sh\necho postrust\n").unwrap();
+        fs::write(&fake_ferriskey, b"#!/bin/sh\necho ferriskey\n").unwrap();
         fs::write(&fake_gotrue, b"#!/bin/sh\necho gotrue\n").unwrap();
 
         let pg_dir = tmp.path().join("pg-stage");
@@ -731,11 +759,13 @@ mod tests {
         let (bundle, manifest) = build_scr1_bundle(&PackRuntimeInput {
             bun_worker_bin: Some(fake_worker),
             postrust_bin: Some(fake_postrust),
+            ferriskey_bin: Some(fake_ferriskey),
             gotrue_bin: Some(fake_gotrue),
             postgres_dir: Some(pg_dir),
             zstd_level: 1,
         })
         .unwrap();
+        assert!(manifest.files.iter().any(|f| f.role == "ferriskey"));
         assert!(manifest.files.iter().any(|f| f.role == "gotrue"));
         assert!(manifest.files.iter().any(|f| f.role == "postrust"));
 
@@ -744,6 +774,7 @@ mod tests {
         let worker_path = extracted.bun_worker_bin.expect("extracted worker");
         assert!(worker_path.is_file());
         assert!(extracted.postrust_bin.expect("postrust").is_file());
+        assert!(extracted.ferriskey_bin.expect("ferriskey").is_file());
         assert!(extracted.gotrue_bin.expect("gotrue").is_file());
         let extracted_pg = extracted.postgres_dir.expect("postgres dir");
         assert_eq!(

@@ -19,8 +19,19 @@ BEGIN
   ) THEN
     CREATE ROLE supabase_auth_admin LOGIN NOINHERIT CREATEROLE CREATEDB;
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_roles WHERE rolname = 'supacloud_iam'
+  ) THEN
+    CREATE ROLE supacloud_iam LOGIN NOINHERIT;
+  END IF;
 END
 $$;
+
+-- Provision dedicated isolated database for Zero-Fork FerrisKey Multi-Realm IAM plane.
+SELECT 'CREATE DATABASE supacloud_iam OWNER postgres'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'supacloud_iam')\gexec
+REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;
+GRANT ALL PRIVILEGES ON DATABASE supacloud_iam TO supacloud_iam, postgres;
 
 CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;
 ALTER ROLE supabase_auth_admin SET search_path TO auth, public;

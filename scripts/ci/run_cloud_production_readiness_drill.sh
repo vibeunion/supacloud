@@ -184,10 +184,12 @@ done
 
 psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres <<SQL
 CREATE DATABASE supacloud_control;
+CREATE DATABASE supacloud_iam;
 CREATE DATABASE supa_${PROJECT_ALPHA};
 CREATE DATABASE supa_${PROJECT_BETA};
 CREATE ROLE role_${PROJECT_ALPHA} LOGIN PASSWORD '${ALPHA_DB_PASS}';
 CREATE ROLE role_${PROJECT_BETA} LOGIN PASSWORD '${BETA_DB_PASS}';
+REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;
 REVOKE CONNECT ON DATABASE supa_${PROJECT_ALPHA} FROM PUBLIC;
 REVOKE CONNECT ON DATABASE supa_${PROJECT_BETA} FROM PUBLIC;
 GRANT CONNECT ON DATABASE supa_${PROJECT_ALPHA} TO role_${PROJECT_ALPHA};
@@ -230,7 +232,13 @@ if PGPASSWORD="$BETA_DB_PASS" psql -v ON_ERROR_STOP=1 \
   echo "ERROR: Cross-tenant PG 19 CONNECT unexpectedly succeeded!" >&2
   exit 1
 fi
-echo "  [OK] Native PG 19 dual-tenant DB CONNECT hard isolation verified."
+if PGPASSWORD="$ALPHA_DB_PASS" psql -v ON_ERROR_STOP=1 \
+  -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U "role_${PROJECT_ALPHA}" -d "supacloud_iam" \
+  -c "SELECT 1;" >/dev/null 2>&1; then
+  echo "ERROR: Tenant role unexpectedly connected to isolated supacloud_iam database!" >&2
+  exit 1
+fi
+echo "  [OK] Native PG 19 dual-tenant + supacloud_iam DB CONNECT hard isolation verified."
 
 echo "==> Stage 4: Boot Live 4-Daemon Rust Stack & Gate 2 Two-Tenant HTTP Isolation"
 mkdir -p \

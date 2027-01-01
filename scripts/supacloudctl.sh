@@ -706,6 +706,7 @@ unit_names_for_release() {
     case "$VERIFIED_TARGET_COMPONENT" in
       postgres) printf '%s\n' supacloud-postgres.service ;;
       postrust) printf '%s\n' supacloud-postrust.service ;;
+      ferriskey) printf '%s\n' supacloud-ferriskey.service ;;
       gotrue) printf '%s\n' supacloud-gotrue.service ;;
       realtime-gateway) printf '%s\n' supacloud-realtime-gateway.service ;;
       edge-gateway) printf '%s\n' supacloud-edge-gateway.service ;;
@@ -1237,9 +1238,36 @@ cmd_upgrade() {
         rm -rf "$snap_dir" "$stage_dir"
         exit 1
       fi
+      local iam_backup_url="${SUPACLOUD_IAM_DATABASE_URL:-$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_IAM_DATABASE_URL")}"
+      if [[ -z "$iam_backup_url" && -f "$SC_CONFIG_DIR/ferriskey.env" ]]; then
+        iam_backup_url="$(read_install_env_key "$SC_CONFIG_DIR/ferriskey.env" "SUPACLOUD_IAM_DATABASE_URL")"
+      fi
+      local iam_receipt_fragment=""
+      if [[ -n "$iam_backup_url" ]]; then
+        local iam_dump_file="$snap_dir/iam-plane.dump"
+        if ! pg_dump --format=custom --no-owner --no-privileges --file="$iam_dump_file" "$iam_backup_url"; then
+          log_error "supacloud_iam pg_dump backup failed; refusing to apply offline upgrade"
+          rm -rf "$snap_dir" "$stage_dir"
+          exit 1
+        fi
+        if [[ ! -s "$iam_dump_file" ]] || ! pg_restore --list "$iam_dump_file" >/dev/null; then
+          log_error "supacloud_iam pre-upgrade backup verification failed; refusing to apply offline upgrade"
+          rm -rf "$snap_dir" "$stage_dir"
+          exit 1
+        fi
+        chmod 600 "$iam_dump_file"
+        local iam_digest="" iam_bytes=""
+        if command -v sha256sum >/dev/null 2>&1; then
+          iam_digest="$(sha256sum "$iam_dump_file" | awk '{print $1}')"
+        else
+          iam_digest="$(shasum -a 256 "$iam_dump_file" | awk '{print $1}')"
+        fi
+        iam_bytes="$(wc -c < "$iam_dump_file" | tr -d ' ')"
+        iam_receipt_fragment="$(printf ',"iamBackupFile":"iam-plane.dump","iamBytes":%s,"iamSha256":"%s"' "$iam_bytes" "$iam_digest")"
+      fi
       bytes="$(wc -c < "$dump_file" | tr -d ' ')"
-      printf '{"targetVersion":"%s","timestamp":"%s","databaseMode":"%s","backupFile":"control-plane.dump","bytes":%s,"sha256":"%s"}\n' \
-        "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$active_db_mode" "$bytes" "$digest" > "$snap_dir/backup-receipt.json"
+      printf '{"targetVersion":"%s","timestamp":"%s","databaseMode":"%s","backupFile":"control-plane.dump","bytes":%s,"sha256":"%s"%s}\n' \
+        "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$active_db_mode" "$bytes" "$digest" "$iam_receipt_fragment" > "$snap_dir/backup-receipt.json"
       chmod 600 "$snap_dir/backup-receipt.json" "$dump_file"
     fi
   fi

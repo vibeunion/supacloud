@@ -34,8 +34,29 @@ services:
       - default
       - pgredis-database
 
+  ferriskey:
+    image: ${FERRISKEY_IMAGE:-ferriskey/ferriskey:v0.10.2}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: ${FERRISKEY_PORT:-3333}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/supacloud_iam
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      WEBHOOK_ALLOW_PRIVATE_ENDPOINTS: "true"
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "127.0.0.1:3333/realms/master/.well-known/openid-configuration"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
   gotrue:
     image: supabase/gotrue:v2.200.0
+    profiles:
+      - legacy-gotrue
     restart: unless-stopped
     depends_on:
       postgres:
@@ -186,6 +207,11 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       MASTER_TOKEN: ${MASTER_TOKEN}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY}
+      SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
+      SUPACLOUD_IAM_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/supacloud_iam
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
       SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET}
       BASE_DOMAIN: ${BASE_DOMAIN:-localhost}
       SUPACLOUD_GATEWAY_ADMIN_URL: http://edge-gateway:2019
@@ -300,6 +326,9 @@ services:
     environment:
       DATA_GATEWAY_BIND_HOST: 0.0.0.0
       DATA_GATEWAY_PORT: 9112
+      SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
+      SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
       PGREDIS_RUNTIME_INTERNAL_TOKEN: ${PGREDIS_RUNTIME_INTERNAL_TOKEN}
       PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS: ${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
       PGREDIS_RUNTIME_TENANTS_DIR: /etc/supabase/pgredis-tenants
