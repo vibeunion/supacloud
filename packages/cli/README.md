@@ -772,6 +772,8 @@ supacloud database query --sql "select now()"
 supacloud database query --ref abc123 --file ./queries/vector-search.sql
 supacloud database migration_inventory --ref abc123
 supacloud database lint_migrations --dir supabase/migrations
+supacloud database migration_import --import_source csv --import_file ./customers.csv --mapping_file ./customers.mapping.json --output_dir ./supabase/migrations --write
+supacloud database migration_import --import_source mysql --import_file ./schema.sql --output_dir ./supabase/migrations --write
 supacloud database rebase_migrations --dir supabase/migrations --baseline_file backups/schema.sql --baseline_version 20261008000000 --output_dir supabase/migrations-rebased
 supacloud database push_migrations --ref abc123 --dir supabase/migrations --dry_run
 supacloud supabase migration_new --name add_accounts
@@ -810,6 +812,25 @@ migration versions, checksum
 drift, and statement-count mismatches instead of treating them as an empty
 ledger. `database list_migrations` remains available with its legacy SQL-backed,
 human-readable behavior.
+
+`database migration_import` is an offline migration planner that never connects
+to or applies SQL against a database. `hasura` and `nhost` remain supported, and
+`import_source=mysql|csv|sql` adds generic migration inputs:
+
+- `mysql`: reads a MySQL DDL dump and maps common column types, primary keys,
+  unique constraints, secondary indexes, and reviewable foreign keys. It strips
+  `ENGINE`/charset/collation options, reports unsigned/enum/default caveats, and
+  skips `INSERT` statements (export data as CSV instead).
+- `csv`: validates rows against an optional JSON mapping file and emits a
+  PostgreSQL migration with `INSERT` statements plus `migration-import-report.json`
+  whenever `--write` is used. Use `columns` entries with `source`, `target`,
+  `type`, optional `required`, `primary_key`, and `max_length`; supported types
+  include `text`, `varchar`, `integer`, `bigint`, `smallint`, `numeric`,
+  `boolean`, `uuid`, `date`, `timestamp`, `timestamptz`, and `jsonb`.
+- `sql`: copies a single SQL file into the plan verbatim for explicit review.
+
+Validation errors block SQL artifact generation (only the redacted report is
+returned/written) and never echo raw CSV cell values in issue messages.
 
 `database delivery_migration_plan` compares one immutable target's declared SQL
 with the separate read-only `/database/migrations/inventory` endpoint:

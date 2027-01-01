@@ -231,35 +231,81 @@ fn probe_filesystem_status(backend: &str, mount_point: &StdPath) -> Value {
     })
 }
 
+const S3_HEALTH_PROBE_PATHS: &[&str] = &["/minio/health/live", "/health", "/"];
+
+fn s3_status_healthy(backend: &str) -> Value {
+    json!({
+        "status": "mounted",
+        "backend": backend,
+        "healthy": true,
+    })
+}
+
+fn s3_status_http_error(backend: &str, status: u16) -> Value {
+    json!({
+        "status": "unmounted",
+        "backend": backend,
+        "healthy": false,
+        "reason": "object_storage_http_error",
+        "reasonStatus": status,
+    })
+}
+
 pub async fn serve_storage_status(cfg: &StorageDataPlaneConfig, http: &reqwest::Client) -> Value {
     if cfg.is_filesystem_backend() {
         return probe_filesystem_status(&cfg.storage_type, &cfg.mount_point);
     }
-    match http
-        .get(format!("{}/minio/health/live", cfg.s3_endpoint))
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => json!({
-            "status": "mounted",
-            "backend": cfg.storage_type,
-            "healthy": true,
-        }),
-        Ok(r) => json!({
-            "status": "unmounted",
-            "backend": cfg.storage_type,
-            "healthy": false,
-            "reason": "object_storage_http_error",
-            "reasonStatus": r.status().as_u16(),
-        }),
-        Err(_) => json!({
+    let endpoint = cfg.s3_endpoint.trim().trim_end_matches('/');
+    if endpoint.is_empty() {
+        return json!({
             "status": "unmounted",
             "backend": cfg.storage_type,
             "healthy": false,
             "reason": "object_storage_unreachable",
-        }),
+        });
     }
+    let mut last_http_status = None;
+    for path in S3_HEALTH_PROBE_PATHS {
+        match http
+            .get(format!("{endpoint}{path}"))
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                return s3_status_healthy(&cfg.storage_type);
+            }
+            // Generic S3 endpoints (AWS S3, Garage, R2, etc.) reject unauthenticated
+            // root probes with 400/401/403, which still proves the object store is up.
+            Ok(response)
+                if *path == "/" && matches!(response.status().as_u16(), 400 | 401 | 403) =>
+            {
+                return s3_status_healthy(&cfg.storage_type);
+            }
+            // Some providers do not expose MinIO's `/minio/health/live` or `/health`;
+            // fall through to the next probe instead of declaring storage down.
+            Ok(response)
+                if matches!(
+                    response.status().as_u16(),
+                    400 | 401 | 403 | 404 | 405 | 501
+                ) && *path != "/" =>
+            {
+                last_http_status = Some(response.status().as_u16());
+            }
+            Ok(response) => {
+                return s3_status_http_error(&cfg.storage_type, response.status().as_u16())
+            }
+            Err(_) => {
+                return json!({
+                    "status": "unmounted",
+                    "backend": cfg.storage_type,
+                    "healthy": false,
+                    "reason": "object_storage_unreachable",
+                });
+            }
+        }
+    }
+    s3_status_http_error(&cfg.storage_type, last_http_status.unwrap_or(404))
 }
 
 fn sanitize_bucket_and_rel_key<'a>(bucket: &str, object_key: &'a str) -> Option<&'a StdPath> {
@@ -1018,5 +1064,147 @@ mod tests {
             .as_deref(),
             Some("postgresql://postgres:secret@127.0.0.1:5432/supa_projpgrst12345678901")
         );
+    }
+
+    fn s3_status_config(endpoint: String) -> StorageDataPlaneConfig {
+        StorageDataPlaneConfig {
+            storage_type: "external".to_owned(),
+            mount_point: PathBuf::from("/var/supacloud/storage"),
+            s3_endpoint: endpoint,
+            s3_bucket: None,
+            s3_prefix: None,
+            compat_bind_port: None,
+            compat_bind_host: "127.0.0.1".to_owned(),
+            allow_dbless_test_mode: false,
+        }
+    }
+
+    async fn spawn_probe_server(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn s3_status_falls_back_to_generic_health_endpoint_for_non_minio_providers() {
+        let router = Router::new()
+            .route(
+                "/minio/health/live",
+                get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route("/health", get(|| async { StatusCode::NO_CONTENT }));
+        let (endpoint, server) = spawn_probe_server(router).await;
+        let status =
+            serve_storage_status(&s3_status_config(endpoint), &reqwest::Client::new()).await;
+        assert_eq!(status["healthy"], true);
+        assert_eq!(status["status"], "mounted");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_status_accepts_authenticated_root_probe_for_providers_without_health_routes() {
+        let router = Router::new()
+            .route(
+                "/minio/health/live",
+                get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route("/health", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/", get(|| async { StatusCode::FORBIDDEN }));
+        let (endpoint, server) = spawn_probe_server(router).await;
+        let status =
+            serve_storage_status(&s3_status_config(endpoint), &reqwest::Client::new()).await;
+        assert_eq!(status["healthy"], true);
+        assert_eq!(status["status"], "mounted");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_status_reports_http_failure_on_explicit_health_endpoint_errors() {
+        let router = Router::new().route(
+            "/minio/health/live",
+            get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        let (endpoint, server) = spawn_probe_server(router).await;
+        let status =
+            serve_storage_status(&s3_status_config(endpoint), &reqwest::Client::new()).await;
+        assert_eq!(status["healthy"], false);
+        assert_eq!(status["reason"], "object_storage_http_error");
+        assert_eq!(status["reasonStatus"], 503);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_status_reports_unreachable_when_endpoint_is_down() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let status = serve_storage_status(
+            &s3_status_config(format!("http://{addr}")),
+            &reqwest::Client::new(),
+        )
+        .await;
+        assert_eq!(status["healthy"], false);
+        assert_eq!(status["reason"], "object_storage_unreachable");
+    }
+
+    #[tokio::test]
+    async fn s3_status_falls_through_400_on_non_root_probes_for_sigv4_strict_providers() {
+        let router_400 = Router::new()
+            .route(
+                "/minio/health/live",
+                get(|| async { StatusCode::BAD_REQUEST }),
+            )
+            .route("/health", get(|| async { StatusCode::BAD_REQUEST }))
+            .route("/", get(|| async { StatusCode::BAD_REQUEST }));
+        let (endpoint_400, server_400) = spawn_probe_server(router_400).await;
+        let status_400 =
+            serve_storage_status(&s3_status_config(endpoint_400), &reqwest::Client::new()).await;
+        assert_eq!(status_400["healthy"], true);
+        assert_eq!(status_400["status"], "mounted");
+        server_400.abort();
+
+        let router_401 = Router::new()
+            .route(
+                "/minio/health/live",
+                get(|| async { StatusCode::BAD_REQUEST }),
+            )
+            .route("/health", get(|| async { StatusCode::BAD_REQUEST }))
+            .route("/", get(|| async { StatusCode::UNAUTHORIZED }));
+        let (endpoint_401, server_401) = spawn_probe_server(router_401).await;
+        let status_401 =
+            serve_storage_status(&s3_status_config(endpoint_401), &reqwest::Client::new()).await;
+        assert_eq!(status_401["healthy"], true);
+        assert_eq!(status_401["status"], "mounted");
+        server_401.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_status_reports_http_failure_when_all_probes_return_404() {
+        let router = Router::new()
+            .route(
+                "/minio/health/live",
+                get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route("/health", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/", get(|| async { StatusCode::NOT_FOUND }));
+        let (endpoint, server) = spawn_probe_server(router).await;
+        let status =
+            serve_storage_status(&s3_status_config(endpoint), &reqwest::Client::new()).await;
+        assert_eq!(status["healthy"], false);
+        assert_eq!(status["reason"], "object_storage_http_error");
+        assert_eq!(status["reasonStatus"], 404);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_status_reports_unreachable_when_endpoint_is_empty() {
+        let status =
+            serve_storage_status(&s3_status_config("   ".to_owned()), &reqwest::Client::new())
+                .await;
+        assert_eq!(status["healthy"], false);
+        assert_eq!(status["reason"], "object_storage_unreachable");
     }
 }
