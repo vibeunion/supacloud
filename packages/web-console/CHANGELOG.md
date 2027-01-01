@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.81.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.81.0...web-console-v0.81.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **web-console:** align SVAdmin adapters with Core 0.96.0 ([#3729](https://github.com/vibeunion/supacloud/issues/3729)) ([ec5708c](https://github.com/vibeunion/supacloud/commit/ec5708c34430132a93c4494e9e9830338c9fb732))
+
 ## [0.81.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.80.0...web-console-v0.81.0) (2027-01-01)
 
 
