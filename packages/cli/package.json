@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/cli",
-  "version": "0.166.0",
+  "version": "0.166.1",
   "description": "Project-scoped CLI for SupaCloud users",
   "type": "module",
   "main": "./dist/index.js",
@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@supacloud/compiler": "^0.111.1",
+    "@supacloud/compiler": "^0.112.0",
     "@supacloud/db": "file:../db",
     "@supacloud/delivery": "file:../delivery",
     "acorn": "^8.19.2",
