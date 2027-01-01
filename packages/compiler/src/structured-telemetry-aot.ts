@@ -28,12 +28,43 @@ import { hashSqlQuery, normalizeSqlForPrepareHash } from "./sql-prepare-verify";
 
 export type TelemetryLogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
 
+export type StructuredLogFieldTypeHint =
+  | "string"
+  | "uuid"
+  | "int"
+  | "float"
+  | "number"
+  | "bool"
+  | "boolean"
+  | "bigint"
+  | "email"
+  | "phone"
+  | "secret"
+  | "pii"
+  | "deny";
+
+export interface StructuredLogPropertyFieldSpec {
+  readonly type?: StructuredLogFieldTypeHint;
+  readonly pii?: "email" | "phone" | "secret" | boolean;
+  readonly deny?: boolean;
+  readonly optional?: boolean;
+  readonly fields?: Readonly<Record<string, StructuredLogFieldTypeHint | StructuredLogPropertyFieldSpec>>;
+}
+
+export interface StructuredLogPropertiesSpec {
+  readonly prefix?: string;
+  readonly transitive?: boolean;
+  readonly skipNullProperties?: boolean;
+  readonly fields: Readonly<Record<string, StructuredLogFieldTypeHint | StructuredLogPropertyFieldSpec>>;
+}
+
 export interface StructuredLogEventSpec {
   readonly name: string;
   readonly eventId: number;
   readonly level?: TelemetryLogLevel;
   readonly message: string;
   readonly piiFields?: readonly string[];
+  readonly logProperties?: Readonly<Record<string, StructuredLogPropertiesSpec>>;
 }
 
 export interface StructuredLogManifest {
@@ -152,6 +183,9 @@ function inferAutoPii(fieldName: string, hint?: string): "email" | "phone" | "se
     || lower.includes("token")
     || lower.includes("apikey")
     || lower.includes("api_key")
+    || lower === "ssn"
+    || lower.endsWith("_ssn")
+    || lower.endsWith("ssn")
   ) {
     return "secret";
   }
@@ -163,6 +197,7 @@ function hintToTsType(hint?: string): string | null {
   if (["int", "float", "number"].includes(hint)) return "number";
   if (["bool", "boolean"].includes(hint)) return "boolean";
   if (hint === "bigint") return "bigint";
+  if (hint === "deny") return "unknown";
   return null;
 }
 
@@ -170,6 +205,110 @@ interface ParsedLogField {
   readonly name: string;
   readonly tsType: string;
   readonly piiKind?: "email" | "phone" | "secret";
+}
+
+interface FlattenedLogPropertyLeaf {
+  readonly flatKey: string;
+  readonly accessExpr: string;
+  readonly optionalChain: boolean;
+  readonly skipNull: boolean;
+  readonly piiKind?: "email" | "phone" | "secret";
+}
+
+function compileLogPropertiesGroupJs(
+  paramName: string,
+  spec: StructuredLogPropertiesSpec,
+  explicitPii: ReadonlySet<string>,
+): {
+  readonly tsTypeText: string;
+  readonly leaves: readonly FlattenedLogPropertyLeaf[];
+  readonly error?: string;
+} {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(paramName)) {
+    return { tsTypeText: "never", leaves: [], error: `Invalid [LogProperties] parameter identifier "${paramName}".` };
+  }
+  const transitive = spec.transitive !== false;
+  const skipNull = spec.skipNullProperties === true;
+  const rootPrefix = (spec.prefix !== undefined ? spec.prefix : paramName).trim();
+  const leaves: FlattenedLogPropertyLeaf[] = [];
+
+  const visitMap = (
+    fieldsMap: Readonly<Record<string, StructuredLogFieldTypeHint | StructuredLogPropertyFieldSpec>>,
+    accessChain: string,
+    keyChain: string,
+    hasOptionalAncestor: boolean,
+    depth: number,
+  ): { readonly tsType: string; readonly err?: string } => {
+    if (depth > 6) {
+      return { tsType: "never", err: `[LogProperties] nesting depth exceeds maximum of 6 on "${paramName}".` };
+    }
+    const propEntries: string[] = [];
+    const sortedEntries = Object.entries(fieldsMap).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [subKey, rawDef] of sortedEntries) {
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(subKey)) {
+        return { tsType: "never", err: `Invalid [LogProperties] field identifier "${subKey}" in "${paramName}".` };
+      }
+      const def: StructuredLogPropertyFieldSpec = typeof rawDef === "string" ? { type: rawDef } : rawDef;
+      const isDenied = def.deny === true || def.type === "deny";
+      const isOpt = def.optional === true;
+      const nextKeyChain = keyChain ? `${keyChain}.${subKey}` : subKey;
+      const nextAccess = isOpt || hasOptionalAncestor ? `${accessChain}?.${subKey}` : `${accessChain}.${subKey}`;
+
+      if (def.fields && Object.keys(def.fields).length > 0) {
+        if (!transitive || isDenied) {
+          propEntries.push(`readonly ${subKey}?: unknown`);
+          continue;
+        }
+        const nested = visitMap(def.fields, nextAccess, nextKeyChain, hasOptionalAncestor || isOpt, depth + 1);
+        if (nested.err) return nested;
+        propEntries.push(`readonly ${subKey}${isOpt ? "?" : ""}: ${nested.tsType}`);
+        continue;
+      }
+
+      if (isDenied) {
+        propEntries.push(`readonly ${subKey}?: unknown`);
+        continue;
+      }
+
+      const leafTs = hintToTsType(def.type);
+      if (!leafTs) {
+        return {
+          tsType: "never",
+          err: `Unsupported [LogProperties] type hint "${String(def.type)}" on "${paramName}.${nextKeyChain}".`,
+        };
+      }
+      propEntries.push(`readonly ${subKey}${isOpt ? "?" : ""}: ${leafTs}`);
+
+      const flatKey = rootPrefix ? `${rootPrefix}.${nextKeyChain}` : nextKeyChain;
+      let piiKind: "email" | "phone" | "secret" | undefined;
+      if (def.pii === "email" || def.type === "email") piiKind = "email";
+      else if (def.pii === "phone" || def.type === "phone") piiKind = "phone";
+      else if (def.pii === "secret" || def.pii === true || def.type === "secret" || def.type === "pii") {
+        piiKind = inferAutoPii(subKey, def.type) ?? "secret";
+      } else if (explicitPii.has(nextKeyChain) || explicitPii.has(subKey) || explicitPii.has(flatKey)) {
+        piiKind = inferAutoPii(subKey, def.type) ?? "secret";
+      } else {
+        piiKind = inferAutoPii(subKey, def.type);
+      }
+
+      leaves.push({
+        flatKey,
+        accessExpr: nextAccess,
+        optionalChain: hasOptionalAncestor || isOpt,
+        skipNull,
+        ...(piiKind ? { piiKind } : {}),
+      });
+    }
+    return {
+      tsType: propEntries.length === 0 ? "Readonly<Record<string, never>>" : `{ ${propEntries.join("; ")} }`,
+    };
+  };
+
+  const built = visitMap(spec.fields ?? {}, `fields.${paramName}`, "", false, 0);
+  if (built.err) {
+    return { tsTypeText: "never", leaves: [], error: built.err };
+  }
+  return { tsTypeText: built.tsType, leaves };
 }
 
 function parseLogMessageTemplateJs(
@@ -206,6 +345,9 @@ function parseLogMessageTemplateJs(
       const rawHint = colonIdx === -1 ? undefined : rawToken.slice(colonIdx + 1).trim();
       if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(rawName)) {
         return { parts: [], fields: [], error: `Invalid placeholder identifier "{${rawToken}}" in [LoggerMessage] template.` };
+      }
+      if (rawHint === "deny") {
+        return { parts: [], fields: [], error: `@deny placeholder "{${rawToken}}" cannot be interpolated in [LoggerMessage] template.` };
       }
       const tsType = hintToTsType(rawHint);
       if (!tsType) {
@@ -317,8 +459,8 @@ export function compileStructuredTelemetryModule(
   ];
   const jsLines: string[] = [
     "// GENERATED BY @supacloud/compiler CONTENT LOADER (.logdef)",
-    "function __maskEmail(v) { const s = String(v); const at = s.indexOf(\"@\"); return at <= 1 ? \"***\" : s[0] + \"***\" + s.slice(at); }",
-    "function __maskPhone(v) { const s = String(v); return s.length <= 4 ? \"****\" : s.slice(0, 3) + \"****\" + s.slice(-2); }",
+    "function __maskEmail(v) { if (v == null) return v; const s = String(v); const at = s.indexOf(\"@\"); return at <= 1 ? \"***\" : s[0] + \"***\" + s.slice(at); }",
+    "function __maskPhone(v) { if (v == null) return v; const s = String(v); return s.length <= 4 ? \"****\" : s.slice(0, 3) + \"****\" + s.slice(-2); }",
     "const __SYM_DISPOSE = typeof Symbol.dispose === \"symbol\" ? Symbol.dispose : Symbol.for(\"Symbol.dispose\");",
     "const __SYM_ASYNC_DISPOSE = typeof Symbol.asyncDispose === \"symbol\" ? Symbol.asyncDispose : Symbol.for(\"Symbol.asyncDispose\");",
   ];
@@ -352,22 +494,60 @@ export function compileStructuredTelemetryModule(
       diagnostics.push(makeDiag(rawSource, 0, 16, 4261, `Unsupported log level "${level}" on "${ev.name}".`, positionEncoding));
       continue;
     }
-    const parsed = parseLogMessageTemplateJs(ev.message, new Set(ev.piiFields ?? []));
+    const explicitPii = new Set<string>(ev.piiFields ?? []);
+    const parsed = parseLogMessageTemplateJs(ev.message, explicitPii);
     if (parsed.error) {
       diagnostics.push(makeDiag(rawSource, 0, 16, 4262, parsed.error, positionEncoding));
       continue;
     }
+
+    const logPropParams: Array<{ readonly name: string; readonly tsType: string }> = [];
+    const flattenedPropLeaves: FlattenedLogPropertyLeaf[] = [];
+    let logPropError = false;
+    if (ev.logProperties) {
+      const templateFieldNames = new Set(parsed.fields.map((f) => f.name));
+      const sortedProps = (Object.entries(ev.logProperties) as Array<[string, StructuredLogPropertiesSpec]>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const [propParam, propSpec] of sortedProps) {
+        if (templateFieldNames.has(propParam)) {
+          diagnostics.push(
+            makeDiag(
+              rawSource,
+              0,
+              16,
+              4263,
+              `[LogProperties] complex parameter "${propParam}" on "${ev.name}" cannot be interpolated directly in message template "${ev.message}" (LOGGEN035); expand its fields via logProperties structured context instead.`,
+              positionEncoding,
+            ),
+          );
+          logPropError = true;
+          break;
+        }
+        const compiledGroup = compileLogPropertiesGroupJs(propParam, propSpec, explicitPii);
+        if (compiledGroup.error) {
+          diagnostics.push(makeDiag(rawSource, 0, 16, 4262, compiledGroup.error, positionEncoding));
+          logPropError = true;
+          break;
+        }
+        logPropParams.push({ name: propParam, tsType: compiledGroup.tsTypeText });
+        flattenedPropLeaves.push(...compiledGroup.leaves);
+      }
+    }
+    if (logPropError) continue;
+
     const pascal = pascalCase(ev.name);
     const fieldsIface = `${pascal}Fields`;
     const fnName = `log${pascal}`;
     const scopeFnName = `start${pascal}Scope`;
     const metaName = `${ev.name.toUpperCase()}_EVENT`;
+    const hasAnyInputFields = parsed.fields.length > 0 || logPropParams.length > 0;
 
-    if (parsed.fields.length === 0) {
+    if (!hasAnyInputFields) {
       appendTs(`export type ${fieldsIface} = Readonly<Record<string, never>>;`);
     } else {
       appendTs(`export interface ${fieldsIface} {`);
       for (const f of parsed.fields) appendTs(`  readonly ${f.name}: ${f.tsType};`);
+      for (const lp of logPropParams) appendTs(`  readonly ${lp.name}: ${lp.tsType};`);
       appendTs("}");
     }
 
@@ -380,7 +560,7 @@ export function compileStructuredTelemetryModule(
       verbatimPairs.push({ vStart: metaStart + constPrefix.length, oStart: origIdx + 1, len: ev.name.length });
     }
 
-    if (parsed.fields.length === 0) {
+    if (!hasAnyInputFields) {
       appendTs(`export declare function ${fnName}(sink: StructuredTelemetrySink): void;`);
       appendTs(`export declare function ${scopeFnName}(sink: StructuredTelemetrySink): TelemetryDisposableScope;`);
     } else {
@@ -394,15 +574,31 @@ export function compileStructuredTelemetryModule(
       if (f.piiKind === "secret") return "\"[REDACTED]\"";
       return `fields.${f.name}`;
     };
+    const maskForLeaf = (leaf: FlattenedLogPropertyLeaf): string => {
+      if (leaf.piiKind === "email") return `__maskEmail(${leaf.accessExpr})`;
+      if (leaf.piiKind === "phone") return `__maskPhone(${leaf.accessExpr})`;
+      if (leaf.piiKind === "secret") {
+        return leaf.optionalChain ? `(${leaf.accessExpr} == null ? ${leaf.accessExpr} : "[REDACTED]")` : "\"[REDACTED]\"";
+      }
+      return leaf.accessExpr;
+    };
     const msgExpr = parsed.parts.length === 0
       ? "\"\""
       : parsed.parts
           .map((p) => (p.kind === "lit" ? JSON.stringify(p.val) : `String(${maskFor(parsed.fields.find((x) => x.name === p.val)!)})`))
           .join(" + ");
-    const fieldsObjExpr = parsed.fields.length === 0
+    const safeFieldEntries: string[] = [
+      ...parsed.fields.map((f) => `${f.name}: ${maskFor(f)}`),
+      ...flattenedPropLeaves.map((leaf) =>
+        leaf.skipNull
+          ? `...(${leaf.accessExpr} != null ? { ${JSON.stringify(leaf.flatKey)}: ${maskForLeaf(leaf)} } : {})`
+          : `${JSON.stringify(leaf.flatKey)}: ${maskForLeaf(leaf)}`,
+      ),
+    ];
+    const fieldsObjExpr = safeFieldEntries.length === 0
       ? "Object.freeze({})"
-      : `Object.freeze({ ${parsed.fields.map((f) => `${f.name}: ${maskFor(f)}`).join(", ")} })`;
-    const sigArgs = parsed.fields.length === 0 ? "sink" : "sink, fields";
+      : `Object.freeze({ ${safeFieldEntries.join(", ")} })`;
+    const sigArgs = !hasAnyInputFields ? "sink" : "sink, fields";
     const nsLit = JSON.stringify(ns);
     const nameLit = JSON.stringify(ev.name);
     const lvlLit = JSON.stringify(level);

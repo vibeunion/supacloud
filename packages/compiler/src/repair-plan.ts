@@ -111,6 +111,9 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
     case "replace_syntax_pattern":
     case "replace_sync_io_call":
     case "add_abort_signal_parameter":
+    case "redact_log_pii_field":
+    case "preserve_error_cause":
+    case "replace_insecure_random":
       break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };

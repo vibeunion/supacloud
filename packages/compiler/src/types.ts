@@ -62,6 +62,8 @@ export interface InternalVisibilityContract {
   readonly reason?: string;
   readonly allowModules?: readonly string[];
   readonly allowTags?: readonly string[];
+  readonly allowBoundaries?: readonly import("./architecture-reference-predicates").InternalBoundaryRole[];
+  readonly allowReferenceKinds?: readonly import("./architecture-reference-predicates").ArchitectureReferenceKind[];
 }
 
 export interface AspectTargetContractConfig {
@@ -618,7 +620,10 @@ export type DiagnosticFix =
   | { type: "convert_to_using"; targetFile: string; line: number; variableName: string; isAsync?: boolean }
   | { type: "replace_syntax_pattern"; targetFile: string; line: number; column?: number; matchedText: string; replacement: string }
   | { type: "replace_sync_io_call"; targetFile: string; line: number; callText: string; replacementText: string; importPromisesSymbol?: string }
-  | { type: "add_abort_signal_parameter"; targetFile: string; className: string; methodName: string };
+  | { type: "add_abort_signal_parameter"; targetFile: string; className: string; methodName: string }
+  | { type: "redact_log_pii_field"; targetFile: string; line: number; propertyName: string }
+  | { type: "preserve_error_cause"; targetFile: string; line: number; newExprText: string; catchVarName: string; mode: "append-cause-arg" | "inject-cause-prop" }
+  | { type: "replace_insecure_random"; targetFile: string; line: number; matchedText: string; replacementText: string };
 
 export interface DependencyOptions {
   optional?: boolean;

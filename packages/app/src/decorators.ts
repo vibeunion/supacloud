@@ -68,6 +68,16 @@ export interface ParamOptions {
   default?: unknown;
 }
 
+export type InternalBoundaryRole = "controller" | "command" | "job" | "provider" | "aspect";
+
+export type ArchitectureReferenceKind =
+  | "module-import"
+  | "di-inject"
+  | "value-import"
+  | "type-import"
+  | "new-instantiation"
+  | "inheritance";
+
 /**
  * Symbol-level inbound architectural visibility contract (`Metalama.Extensions.Architecture`
  * `CanOnlyBeUsedFrom` / `InternalsVisibleTo` equivalent -> enforced by `SC4257`).
@@ -79,6 +89,10 @@ export interface InternalOptions {
   readonly allowModules?: readonly string[];
   /** Consuming `@Module` tags permitted to inject or weave this symbol across modules (`SC4257`). */
   readonly allowTags?: readonly string[];
+  /** Boundary roles (`"controller" | "command" | "job" | "provider" | "aspect"`) permitted to consume this symbol — enforced even intra-module (`SC4257`). */
+  readonly allowBoundaries?: readonly InternalBoundaryRole[];
+  /** Reference kinds (`"di-inject" | "type-import" | "value-import" | "new-instantiation" | "inheritance"`) permitted when referencing this symbol (`SC4257`). */
+  readonly allowReferenceKinds?: readonly ArchitectureReferenceKind[];
 }
 
 export type InternalMeta = Readonly<InternalOptions>;
@@ -533,6 +547,12 @@ function normalizeInternalOptions(options?: boolean | string | InternalOptions):
       ...(reason !== undefined ? { reason } : {}),
       ...(options.allowModules !== undefined ? { allowModules: Object.freeze([...options.allowModules]) } : {}),
       ...(options.allowTags !== undefined ? { allowTags: Object.freeze([...options.allowTags]) } : {}),
+      ...(options.allowBoundaries !== undefined
+        ? { allowBoundaries: Object.freeze([...options.allowBoundaries]) }
+        : {}),
+      ...(options.allowReferenceKinds !== undefined
+        ? { allowReferenceKinds: Object.freeze([...options.allowReferenceKinds]) }
+        : {}),
     });
   }
   return Object.freeze({});

@@ -194,6 +194,15 @@ export interface StaticAspectInternalMeta {
   readonly reason?: string;
   readonly allowModules?: readonly string[];
   readonly allowTags?: readonly string[];
+  readonly allowBoundaries?: readonly ("controller" | "command" | "job" | "provider" | "aspect")[];
+  readonly allowReferenceKinds?: readonly (
+    | "module-import"
+    | "di-inject"
+    | "value-import"
+    | "type-import"
+    | "new-instantiation"
+    | "inheritance"
+  )[];
 }
 
 /**
@@ -567,6 +576,12 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
                       : {}),
                     ...(meta.internal.allowTags !== undefined
                       ? { allowTags: freezeShallowArray(meta.internal.allowTags)! }
+                      : {}),
+                    ...(meta.internal.allowBoundaries !== undefined
+                      ? { allowBoundaries: freezeShallowArray(meta.internal.allowBoundaries)! }
+                      : {}),
+                    ...(meta.internal.allowReferenceKinds !== undefined
+                      ? { allowReferenceKinds: freezeShallowArray(meta.internal.allowReferenceKinds)! }
                       : {}),
                   }),
         }

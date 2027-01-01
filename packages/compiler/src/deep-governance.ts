@@ -13,6 +13,7 @@ import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catal
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
 import { validateInfraDeepGovernance } from "./infra-governance";
+import { validateInternalReferenceKindsFromSources } from "./internal-visibility";
 import { validateRebacZModelCatalog } from "./rebac-governance";
 import { lintLinqQueryIndexes, lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
@@ -104,6 +105,7 @@ export async function runDeepGovernanceChecks(input: {
   const diagnostics: Diagnostic[] = [
     ...lintAspectUsage(graph),
     ...lintEffectErrorExhaustiveness(graph),
+    ...validateInternalReferenceKindsFromSources(graph, serverFiles),
     ...(await scanAspectImmutability(serverFiles)),
     ...(await scanUnusedProjectStaticAspects({
       graph,

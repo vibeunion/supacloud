@@ -9,9 +9,9 @@ export {
   Post, Put, Query, Schedule, Sse, UseGuards, getInternalMeta, INTERNAL_METADATA,
 } from "./decorators";
 export type {
-  AspectSkipDeclaration,
+  ArchitectureReferenceKind, AspectSkipDeclaration,
   CanActivateFn, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
-  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, InternalMeta, InternalOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
+  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, InternalBoundaryRole, InternalMeta, InternalOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
 export type { InjectionTokenOptions } from "./token";

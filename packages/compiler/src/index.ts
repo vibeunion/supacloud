@@ -1051,7 +1051,10 @@ export type {
   CompiledStructuredTelemetryArtifact,
   LinqCatalogLike,
   StructuredLogEventSpec,
+  StructuredLogFieldTypeHint,
   StructuredLogManifest,
+  StructuredLogPropertiesSpec,
+  StructuredLogPropertyFieldSpec,
   StructuredTelemetryRecord,
   StructuredTelemetrySink,
   TelemetryDisposableScope,
@@ -1064,6 +1067,11 @@ export {
 } from "./cache-and-invariant-aot";
 export { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
 export { scanRoslynAsyncAndLoggingSemantics } from "./roslyn-async-log-analyzers";
+export {
+  parseZModelDataTaxonomy,
+  scanRoslynComplianceAndReliabilitySemantics,
+} from "./roslyn-compliance-analyzers";
+export type { ZModelDataTaxonomy } from "./roslyn-compliance-analyzers";
 export {
   buildAspectIntrospectionManifest,
   formatAspectIntrospectionText,
@@ -1083,8 +1091,54 @@ export {
   extractInternalVisibilityFromMetaObject,
   parseInternalVisibilityExpression,
   validateInternalDependencies,
+  validateInternalReferenceKindsFromSources,
 } from "./internal-visibility";
 export type { InternalVisibilityContract } from "./types";
+export {
+  archPredicates,
+  classifyModuleProviderBoundaryRole,
+  evaluateArchitectureCallerPredicate,
+  scanSourceSymbolReferenceKinds,
+  scanSourceSymbolReferenceKindsSync,
+} from "./architecture-reference-predicates";
+export type {
+  ArchitectureCallerPredicate,
+  ArchitectureLeafCallerPredicate,
+  ArchitectureReferenceContext,
+  ArchitectureReferenceKind,
+  CanOnlyBeUsedFromArchitectureRule,
+  CannotBeUsedFromArchitectureRule,
+  InternalBoundaryRole,
+  SourceSymbolSyntaxUsage,
+} from "./architecture-reference-predicates";
+export {
+  parseDeclarativeAspectTestFile,
+  runAspectTestDirectory,
+  runDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
+export type {
+  AspectTestDirectoryInput,
+  AspectTestDirectoryReport,
+  DeclarativeAspectTestInput,
+  DeclarativeAspectTestResult,
+  ExpectedInlineDiagnostic,
+  ParsedDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
+export {
+  buildAspectDeclarationCodeLenses,
+  buildAspectExplorerTree,
+  collectWovenAspectTargetLocations,
+  findStaticAspectDeclarations,
+} from "./lsp-aspect-explorer";
+export type {
+  AspectExplorerAspectNode,
+  AspectExplorerModuleGroup,
+  AspectExplorerTargetLeaf,
+  AspectExplorerTreeReport,
+  LspCodeLensEntry,
+  LspLocationEntry,
+  StaticAspectSourceDeclaration,
+} from "./lsp-aspect-explorer";
 export {
   hasSyntaxPatternsWeakened,
   lintSyntaxPatternArchitectureRule,

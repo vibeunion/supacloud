@@ -1,17 +1,62 @@
-//! `.NET` `[LoggerMessage]` (`Microsoft.Extensions.Logging.Generators`) and `IDisposable` (`using` /
-//! `Symbol.dispose`) compile-time Source Generator & `.logdef` TypeScript 7.1 `contentMapper`.
+//! `.NET` `[LoggerMessage]` (`Microsoft.Extensions.Logging.Generators`), `[LogProperties]`
+//! (`Microsoft.Extensions.Compliance.Redaction`), and `IDisposable` (`using` / `Symbol.dispose`)
+//! compile-time Source Generator & `.logdef` TypeScript 7.1 `contentMapper`.
 //!
 //! Pre-tokenizes `.NET`-style structured message templates (`"Order {orderId:uuid} paid ({totalCents:int})"`),
-//! enforces unique `eventId`s, automatically applies zero-regex monomorphic PII masking (`email`, `phone`,
-//! `secret`, `token`), guards formatting behind `logger.isLevelEnabled(...)`, and emits `Disposable` /
-//! `AsyncDisposable` telemetry scopes without rewriting user `.ts` method bodies.
+//! statically flattens `[LogProperties]` nested DTOs (`"customer.id"`, `"customer.email"`) while omitting
+//! `@deny` fields and rejecting `LOGGEN035` (`4263`) complex-object template interpolation, automatically
+//! applies zero-regex monomorphic PII masking (`email`, `phone`, `secret`, `token`, `ssn`), guards formatting
+//! behind `logger.isLevelEnabled(...)`, and emits `Disposable` / `AsyncDisposable` telemetry scopes without
+//! rewriting user `.ts` method bodies.
 
 use crate::linq_sql::{
     build_ordered_verbatim_mappings, CandidateByteSpan, CompiledContentMapDto,
     ContentMapDiagnosticDto,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StructuredLogPiiValue {
+    Kind(String),
+    Flag(bool),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StructuredLogPropertyFieldSpec {
+    #[serde(rename = "type")]
+    pub field_type: Option<String>,
+    pub pii: Option<StructuredLogPiiValue>,
+    pub deny: bool,
+    pub optional: bool,
+    pub fields: BTreeMap<String, StructuredLogFieldEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StructuredLogFieldEntry {
+    Shorthand(String),
+    Detailed(StructuredLogPropertyFieldSpec),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredLogPropertiesSpec {
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default = "default_true")]
+    pub transitive: bool,
+    #[serde(default)]
+    pub skip_null_properties: bool,
+    #[serde(default)]
+    pub fields: BTreeMap<String, StructuredLogFieldEntry>,
+}
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -21,6 +66,7 @@ pub struct StructuredLogEventSpec {
     pub level: String,
     pub message: String,
     pub pii_fields: Vec<String>,
+    pub log_properties: BTreeMap<String, StructuredLogPropertiesSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -34,6 +80,15 @@ pub struct StructuredLogManifest {
 struct ParsedTemplateField {
     name: String,
     ts_type: &'static str,
+    pii_kind: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct FlattenedLogPropertyLeaf {
+    flat_key: String,
+    access_expr: String,
+    optional_chain: bool,
+    skip_null: bool,
     pii_kind: Option<&'static str>,
 }
 
@@ -60,6 +115,9 @@ fn infer_auto_pii(field_name: &str, type_hint: Option<&str>) -> Option<&'static 
         || lower.contains("token")
         || lower.contains("apikey")
         || lower.contains("api_key")
+        || lower == "ssn"
+        || lower.ends_with("_ssn")
+        || lower.ends_with("ssn")
     {
         Some("secret")
     } else {
@@ -74,6 +132,7 @@ fn hint_to_ts_type(hint: Option<&str>) -> Result<&'static str, String> {
         Some("int") | Some("float") | Some("number") => Ok("number"),
         Some("bool") | Some("boolean") => Ok("boolean"),
         Some("bigint") => Ok("bigint"),
+        Some("deny") => Ok("unknown"),
         Some(other) => Err(format!(
             "Unsupported `[LoggerMessage]` placeholder type hint \":{other}\" (expected string|uuid|int|number|bool|bigint|email|phone|secret)."
         )),
@@ -109,6 +168,169 @@ fn pascal_case(ident: &str) -> String {
     out
 }
 
+fn compile_log_properties_group(
+    param_name: &str,
+    spec: &StructuredLogPropertiesSpec,
+    explicit_pii: &BTreeSet<&str>,
+) -> Result<(String, Vec<FlattenedLogPropertyLeaf>), String> {
+    if !is_valid_ts_ident(param_name) {
+        return Err(format!(
+            "Invalid `[LogProperties]` parameter identifier \"{param_name}\"."
+        ));
+    }
+    let transitive = spec.transitive;
+    let skip_null = spec.skip_null_properties;
+    let root_prefix = spec.prefix.as_deref().unwrap_or(param_name).trim().to_owned();
+    let mut leaves = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_map(
+        param_name: &str,
+        root_prefix: &str,
+        transitive: bool,
+        skip_null: bool,
+        explicit_pii: &BTreeSet<&str>,
+        fields_map: &BTreeMap<String, StructuredLogFieldEntry>,
+        access_chain: &str,
+        key_chain: &str,
+        has_optional_ancestor: bool,
+        depth: usize,
+        leaves: &mut Vec<FlattenedLogPropertyLeaf>,
+    ) -> Result<String, String> {
+        if depth > 6 {
+            return Err(format!(
+                "`[LogProperties]` nesting depth exceeds maximum of 6 on \"{param_name}\"."
+            ));
+        }
+        let mut prop_entries = Vec::new();
+        for (sub_key, raw_entry) in fields_map {
+            if !is_valid_ts_ident(sub_key) {
+                return Err(format!(
+                    "Invalid `[LogProperties]` field identifier \"{sub_key}\" in \"{param_name}\"."
+                ));
+            }
+            let def = match raw_entry {
+                StructuredLogFieldEntry::Shorthand(t) => StructuredLogPropertyFieldSpec {
+                    field_type: Some(t.clone()),
+                    pii: None,
+                    deny: false,
+                    optional: false,
+                    fields: BTreeMap::new(),
+                },
+                StructuredLogFieldEntry::Detailed(d) => d.clone(),
+            };
+            let is_denied = def.deny || def.field_type.as_deref() == Some("deny");
+            let is_opt = def.optional;
+            let next_key_chain = if key_chain.is_empty() {
+                sub_key.clone()
+            } else {
+                format!("{key_chain}.{sub_key}")
+            };
+            let next_access = if is_opt || has_optional_ancestor {
+                format!("{access_chain}?.{sub_key}")
+            } else {
+                format!("{access_chain}.{sub_key}")
+            };
+
+            if !def.fields.is_empty() {
+                if !transitive || is_denied {
+                    prop_entries.push(format!("readonly {sub_key}?: unknown"));
+                    continue;
+                }
+                let nested_ts = visit_map(
+                    param_name,
+                    root_prefix,
+                    transitive,
+                    skip_null,
+                    explicit_pii,
+                    &def.fields,
+                    &next_access,
+                    &next_key_chain,
+                    has_optional_ancestor || is_opt,
+                    depth + 1,
+                    leaves,
+                )?;
+                let opt_mark = if is_opt { "?" } else { "" };
+                prop_entries.push(format!("readonly {sub_key}{opt_mark}: {nested_ts}"));
+                continue;
+            }
+
+            if is_denied {
+                prop_entries.push(format!("readonly {sub_key}?: unknown"));
+                continue;
+            }
+
+            let hint_str = def.field_type.as_deref();
+            let leaf_ts = hint_to_ts_type(hint_str).map_err(|_| {
+                format!(
+                    "Unsupported `[LogProperties]` type hint \"{}\" on \"{param_name}.{next_key_chain}\".",
+                    hint_str.unwrap_or("")
+                )
+            })?;
+            let opt_mark = if is_opt { "?" } else { "" };
+            prop_entries.push(format!("readonly {sub_key}{opt_mark}: {leaf_ts}"));
+
+            let flat_key = if root_prefix.is_empty() {
+                next_key_chain.clone()
+            } else {
+                format!("{root_prefix}.{next_key_chain}")
+            };
+
+            let pii_kind = match (&def.pii, hint_str) {
+                (Some(StructuredLogPiiValue::Kind(k)), _) if k == "email" => Some("email"),
+                (_, Some("email")) => Some("email"),
+                (Some(StructuredLogPiiValue::Kind(k)), _) if k == "phone" => Some("phone"),
+                (_, Some("phone")) => Some("phone"),
+                (Some(StructuredLogPiiValue::Kind(k)), _) if k == "secret" => {
+                    Some(infer_auto_pii(sub_key, hint_str).unwrap_or("secret"))
+                }
+                (Some(StructuredLogPiiValue::Flag(true)), _)
+                | (_, Some("secret"))
+                | (_, Some("pii")) => Some(infer_auto_pii(sub_key, hint_str).unwrap_or("secret")),
+                _ => {
+                    if explicit_pii.contains(next_key_chain.as_str())
+                        || explicit_pii.contains(sub_key.as_str())
+                        || explicit_pii.contains(flat_key.as_str())
+                    {
+                        Some(infer_auto_pii(sub_key, hint_str).unwrap_or("secret"))
+                    } else {
+                        infer_auto_pii(sub_key, hint_str)
+                    }
+                }
+            };
+
+            leaves.push(FlattenedLogPropertyLeaf {
+                flat_key,
+                access_expr: next_access,
+                optional_chain: has_optional_ancestor || is_opt,
+                skip_null,
+                pii_kind,
+            });
+        }
+
+        if prop_entries.is_empty() {
+            Ok("Readonly<Record<string, never>>".to_owned())
+        } else {
+            Ok(format!("{{ {} }}", prop_entries.join("; ")))
+        }
+    }
+
+    let ts_type = visit_map(
+        param_name,
+        &root_prefix,
+        transitive,
+        skip_null,
+        explicit_pii,
+        &spec.fields,
+        &format!("fields.{param_name}"),
+        "",
+        false,
+        0,
+        &mut leaves,
+    )?;
+    Ok((ts_type, leaves))
+}
+
 fn parse_message_template(
     template: &str,
     explicit_pii: &BTreeSet<&str>,
@@ -142,6 +364,11 @@ fn parse_message_template(
             if !is_valid_ts_ident(raw_name) {
                 return Err(format!(
                     "Invalid placeholder identifier \"{{{raw_token}}}\" in `[LoggerMessage]` template."
+                ));
+            }
+            if raw_hint == Some("deny") {
+                return Err(format!(
+                    "@deny placeholder \"{{{raw_token}}}\" cannot be interpolated in `[LoggerMessage]` template."
                 ));
             }
             let ts_type = hint_to_ts_type(raw_hint)?;
@@ -195,7 +422,8 @@ fn find_json_string_key_offset(raw: &str, token: &str) -> Option<usize> {
 }
 
 /// Compiles a `.logdef` JSON structured telemetry manifest into paired TypeScript 7.1 virtual
-/// declarations and zero-allocation, PII-masking, `Disposable`-enabled runtime JavaScript.
+/// declarations and zero-allocation, PII-masking, `[LogProperties]`-flattening, `Disposable`-enabled
+/// runtime JavaScript.
 pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> CompiledContentMapDto {
     let encoding = if position_encoding == "utf-8" {
         "utf-8"
@@ -261,8 +489,8 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
 
     let mut js_lines = vec![
         "// GENERATED BY supacloud-app-compiler CONTENT LOADER (.logdef)".to_owned(),
-        "function __maskEmail(v) { const s = String(v); const at = s.indexOf(\"@\"); return at <= 1 ? \"***\" : s[0] + \"***\" + s.slice(at); }".to_owned(),
-        "function __maskPhone(v) { const s = String(v); return s.length <= 4 ? \"****\" : s.slice(0, 3) + \"****\" + s.slice(-2); }".to_owned(),
+        "function __maskEmail(v) { if (v == null) return v; const s = String(v); const at = s.indexOf(\"@\"); return at <= 1 ? \"***\" : s[0] + \"***\" + s.slice(at); }".to_owned(),
+        "function __maskPhone(v) { if (v == null) return v; const s = String(v); return s.length <= 4 ? \"****\" : s.slice(0, 3) + \"****\" + s.slice(-2); }".to_owned(),
         "const __SYM_DISPOSE = typeof Symbol.dispose === \"symbol\" ? Symbol.dispose : Symbol.for(\"Symbol.dispose\");".to_owned(),
         "const __SYM_ASYNC_DISPOSE = typeof Symbol.asyncDispose === \"symbol\" ? Symbol.asyncDispose : Symbol.for(\"Symbol.asyncDispose\");".to_owned(),
     ];
@@ -337,13 +565,56 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
             }
         };
 
+        let mut log_prop_params: Vec<(String, String)> = Vec::new();
+        let mut flattened_leaves: Vec<FlattenedLogPropertyLeaf> = Vec::new();
+        let mut log_prop_failed = false;
+        if !ev.log_properties.is_empty() {
+            let tmpl_field_names: BTreeSet<&str> =
+                fields.iter().map(|f| f.name.as_str()).collect();
+            for (prop_param, prop_spec) in &ev.log_properties {
+                if tmpl_field_names.contains(prop_param.as_str()) {
+                    diagnostics.push(ContentMapDiagnosticDto {
+                        message_text: format!(
+                            "`[LogProperties]` complex parameter \"{prop_param}\" on \"{}\" cannot be interpolated directly in message template \"{}\" (LOGGEN035); expand its fields via logProperties structured context instead.",
+                            ev.name, ev.message
+                        ),
+                        start: 0,
+                        length: source.len().min(16),
+                        code: 4263,
+                    });
+                    log_prop_failed = true;
+                    break;
+                }
+                match compile_log_properties_group(prop_param, prop_spec, &explicit_pii) {
+                    Ok((ts_type, group_leaves)) => {
+                        log_prop_params.push((prop_param.clone(), ts_type));
+                        flattened_leaves.extend(group_leaves);
+                    }
+                    Err(msg) => {
+                        diagnostics.push(ContentMapDiagnosticDto {
+                            message_text: msg,
+                            start: 0,
+                            length: source.len().min(16),
+                            code: 4262,
+                        });
+                        log_prop_failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if log_prop_failed {
+            continue;
+        }
+
         let pascal = pascal_case(&ev.name);
         let fields_iface = format!("{pascal}Fields");
         let fn_name = format!("log{pascal}");
         let scope_fn_name = format!("start{pascal}Scope");
         let meta_name = format!("{}_EVENT", ev.name.to_ascii_uppercase());
+        let has_any_inputs = !fields.is_empty() || !log_prop_params.is_empty();
 
-        if fields.is_empty() {
+        if !has_any_inputs {
             append_ts(format!(
                 "export type {fields_iface} = Readonly<Record<string, never>>;"
             ));
@@ -351,6 +622,9 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
             append_ts(format!("export interface {fields_iface} {{"));
             for f in &fields {
                 append_ts(format!("  readonly {}: {};", f.name, f.ts_type));
+            }
+            for (lp_name, lp_ts) in &log_prop_params {
+                append_ts(format!("  readonly {lp_name}: {lp_ts};"));
             }
             append_ts("}".to_owned());
         }
@@ -369,7 +643,7 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
             verbatim_pairs.push((meta_start + const_prefix.len(), orig_pos, ev.name.len()));
         }
 
-        if fields.is_empty() {
+        if !has_any_inputs {
             append_ts(format!(
                 "export declare function {fn_name}(sink: StructuredTelemetrySink): void;"
             ));
@@ -385,7 +659,6 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
             ));
         }
 
-        // Runtime JS emission: pre-tokenized zero-regex message assembly + monomorphic PII redaction
         let ns_lit = serde_json::to_string(&ns).unwrap_or_default();
         let name_lit = serde_json::to_string(&ev.name).unwrap_or_default();
         let level_lit = serde_json::to_string(level).unwrap_or_default();
@@ -406,6 +679,24 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
             }
         };
 
+        let mask_expr_for_leaf = |leaf: &FlattenedLogPropertyLeaf| -> String {
+            match leaf.pii_kind {
+                Some("email") => format!("__maskEmail({})", leaf.access_expr),
+                Some("phone") => format!("__maskPhone({})", leaf.access_expr),
+                Some(_) => {
+                    if leaf.optional_chain {
+                        format!(
+                            "({} == null ? {} : \"[REDACTED]\")",
+                            leaf.access_expr, leaf.access_expr
+                        )
+                    } else {
+                        "\"[REDACTED]\"".to_owned()
+                    }
+                }
+                None => leaf.access_expr.clone(),
+            }
+        };
+
         let msg_expr = if parts.is_empty() {
             "\"\"".to_owned()
         } else {
@@ -422,26 +713,33 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
                 .join(" + ")
         };
 
-        let fields_obj_expr = if fields.is_empty() {
+        let mut safe_props: Vec<String> = fields
+            .iter()
+            .map(|f| format!("{}: {}", f.name, mask_expr_for(f)))
+            .collect();
+        for leaf in &flattened_leaves {
+            let key_lit = serde_json::to_string(&leaf.flat_key).unwrap_or_default();
+            let val_expr = mask_expr_for_leaf(leaf);
+            if leaf.skip_null {
+                safe_props.push(format!(
+                    "...({} != null ? {{ {key_lit}: {val_expr} }} : {{}})",
+                    leaf.access_expr
+                ));
+            } else {
+                safe_props.push(format!("{key_lit}: {val_expr}"));
+            }
+        }
+
+        let fields_obj_expr = if safe_props.is_empty() {
             "Object.freeze({})".to_owned()
         } else {
-            let props = fields
-                .iter()
-                .map(|f| format!("{}: {}", f.name, mask_expr_for(f)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("Object.freeze({{ {props} }})")
+            format!("Object.freeze({{ {} }})", safe_props.join(", "))
         };
 
-        let sig_args = if fields.is_empty() {
+        let sig_args = if !has_any_inputs {
             "sink"
         } else {
             "sink, fields"
-        };
-        let call_args = if fields.is_empty() {
-            "sink"
-        } else {
-            "sink, safeFields"
         };
 
         js_lines.push(format!(
@@ -477,7 +775,6 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
              }}",
             ev.event_id, ev.event_id
         ));
-        let _ = call_args;
     }
 
     let virtual_type_script = format!("{}\n", ts_lines.join("\n"));

@@ -1176,6 +1176,109 @@ export async function applyDiagnosticFix(
       }
       break;
     }
+    case "redact_log_pii_field": {
+      const tsSource = source!;
+      const propName = fix.propertyName?.trim();
+      if (!propName) {
+        throw new Error("redact_log_pii_field requires non-empty propertyName");
+      }
+      let targetProp: ts.PropertyAssignment | ts.ShorthandPropertyAssignment | undefined;
+      const findLogProp = (n: ts.Node): void => {
+        if (targetProp) return;
+        if (
+          (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))
+          && nameOf(n.name) === propName
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+        ) {
+          targetProp = n;
+          return;
+        }
+        ts.forEachChild(n, findLogProp);
+      };
+      findLogProp(tsSource);
+      if (!targetProp) {
+        throw new Error(`Log property '${propName}' on line ${String(fix.line)} was not found`);
+      }
+      if (ts.isPropertyAssignment(targetProp)) {
+        content = `${original.slice(0, targetProp.initializer.getStart(tsSource))}"[REDACTED]"${original.slice(targetProp.initializer.end)}`;
+      } else {
+        content = `${original.slice(0, targetProp.getStart(tsSource))}${propName}: "[REDACTED]"${original.slice(targetProp.end)}`;
+      }
+      break;
+    }
+    case "preserve_error_cause": {
+      const tsSource = source!;
+      const catchVarName = fix.catchVarName?.trim();
+      if (!catchVarName || !fix.newExprText) {
+        throw new Error("preserve_error_cause requires non-empty catchVarName and newExprText");
+      }
+      identifier(catchVarName);
+      let targetNew: ts.NewExpression | undefined;
+      const findNewExpr = (n: ts.Node): void => {
+        if (targetNew) return;
+        if (
+          ts.isNewExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.newExprText
+        ) {
+          targetNew = n;
+          return;
+        }
+        ts.forEachChild(n, findNewExpr);
+      };
+      findNewExpr(tsSource);
+      if (!targetNew || !targetNew.arguments) {
+        throw new Error(`Thrown new expression '${fix.newExprText}' on line ${String(fix.line)} was not found`);
+      }
+      if (fix.mode === "inject-cause-prop") {
+        const lastArg = targetNew.arguments[targetNew.arguments.length - 1];
+        if (!lastArg || !ts.isObjectLiteralExpression(lastArg)) {
+          throw new Error("Expected trailing options object literal for inject-cause-prop");
+        }
+        if (lastArg.properties.length === 0) {
+          content = `${original.slice(0, lastArg.getStart(tsSource))}{ cause: ${catchVarName} }${original.slice(lastArg.end)}`;
+        } else {
+          const lastProp = lastArg.properties[lastArg.properties.length - 1]!;
+          const between = original.slice(lastProp.end, lastArg.end - 1);
+          const hasTrailingComma = between.includes(",");
+          const prefix = hasTrailingComma ? "" : ",";
+          content = `${original.slice(0, lastProp.end)}${prefix} cause: ${catchVarName}${original.slice(lastProp.end)}`;
+        }
+      } else {
+        const closeParenIdx = targetNew.end - 1;
+        if (original[closeParenIdx] !== ")") {
+          throw new Error("Malformed new expression closing parenthesis");
+        }
+        const sepStr = targetNew.arguments.length > 0 ? ", " : "";
+        content = `${original.slice(0, closeParenIdx)}${sepStr}{ cause: ${catchVarName} }${original.slice(closeParenIdx)}`;
+      }
+      break;
+    }
+    case "replace_insecure_random": {
+      const tsSource = source!;
+      if (!fix.matchedText || !fix.replacementText) {
+        throw new Error("replace_insecure_random requires non-empty matchedText and replacementText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const findRandomExpr = (n: ts.Node): void => {
+        if (targetCall) return;
+        if (
+          ts.isCallExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.matchedText
+        ) {
+          targetCall = n;
+          return;
+        }
+        ts.forEachChild(n, findRandomExpr);
+      };
+      findRandomExpr(tsSource);
+      if (!targetCall) {
+        throw new Error(`Insecure random expression '${fix.matchedText}' on line ${String(fix.line)} was not found`);
+      }
+      content = `${original.slice(0, targetCall.getStart(tsSource))}${fix.replacementText}${original.slice(targetCall.end)}`;
+      break;
+    }
     default:
       throw new Error(`Diagnostic fix '${(fix as { type: string }).type}' requires a manual semantic decision; no files changed`);
   }

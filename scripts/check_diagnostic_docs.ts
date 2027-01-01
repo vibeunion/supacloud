@@ -472,6 +472,31 @@ export class SettlementService {
     this.logger.info(\`Order \${orderId} settled\`);
   }
 }`,
+  SC6022: `// schema.zmodel marks Customer.email with @pii
+@Injectable()
+export class CustomerAuditService {
+  constructor(private readonly logger: { info(msg: string, meta?: Record<string, unknown>): void }) {}
+  audit(email: string, apiSecret: string) {
+    this.logger.info("Customer loaded", { email, apiSecret });
+  }
+}`,
+  SC6023: `@Injectable()
+export class PaymentGatewayService {
+  async charge() {
+    try {
+      return await fetch("/upstream", { signal: AbortSignal.timeout(1000) });
+    } catch (err) {
+      throw new Error("Payment gateway charge failed");
+    }
+  }
+}`,
+  SC6024: `@Controller("/tokens")
+export class TokensController {
+  @Get("/nonce")
+  issueNonce() {
+    return { nonce: Math.random().toString(36).slice(2, 10) };
+  }
+}`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
   @Get("/")
@@ -1357,6 +1382,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC6019") return "Replace synchronous event-loop-blocking *Sync(...) calls inside async handlers, commands, jobs, or aspects with non-blocking async APIs such as node:fs/promises (or apply the replace_sync_io_call quickfix).";
   if (entry.code === "SC6020") return "Expose an AbortSignal or options?: { readonly signal?: AbortSignal } parameter on @Injectable async methods invoking fetch(...) or cancellable async I/O (or apply the add_abort_signal_parameter + forward_abort_signal quickfix chain).";
   if (entry.code === "SC6021") return "Pass a static string literal message template to structured logger methods and attach dynamic values as a structured context object (e.g. logger.info(\"Order settled\", { orderId })).";
+  if (entry.code === "SC6022") return "Mask or redact ZModel @pii / @deny fields and credential keys before passing them to structured loggers (via generated pii.ts redactors, .logdef logProperties compile-time flattening, or the redact_log_pii_field quickfix).";
+  if (entry.code === "SC6023") return "Do not swallow exceptions in empty catch blocks or discard original error provenance when re-wrapping errors; propagate cancellation errors and pass { cause: err } (or apply the preserve_error_cause quickfix).";
+  if (entry.code === "SC6024") return "Replace Math.random() inside governed @Controller, @Command, @Job, @Injectable, and static Aspect paths with WebCrypto CSPRNG crypto.randomUUID() or crypto.getRandomValues(...) (or apply the replace_insecure_random quickfix).";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

@@ -231,6 +231,8 @@ export type {
   HttpMethod,
   InjectableMeta,
   InjectableOptions,
+  ArchitectureReferenceKind,
+  InternalBoundaryRole,
   InternalMeta,
   InternalOptions,
   InfraResourceKind,

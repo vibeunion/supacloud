@@ -49,6 +49,11 @@
       "signature": "export declare function applyCacheSchemaVersion(baseKey: string, schemaVersion?: string | number): string;"
     },
     {
+      "name": "ArchitectureReferenceKind",
+      "kind": "type",
+      "signature": "export type ArchitectureReferenceKind = \"module-import\" | \"di-inject\" | \"value-import\" | \"type-import\" | \"new-instantiation\" | \"inheritance\";"
+    },
+    {
       "name": "Aspect",
       "kind": "type",
       "signature": "export type Aspect<TResult = unknown> = (context: AspectContext, next: AspectNext<TResult>) => TResult | Promise<TResult>;"
@@ -1274,6 +1279,11 @@
       "signature": "export declare const INTERNAL_METADATA = \"supacloud:internal\";"
     },
     {
+      "name": "InternalBoundaryRole",
+      "kind": "type",
+      "signature": "export type InternalBoundaryRole = \"controller\" | \"command\" | \"job\" | \"provider\" | \"aspect\";"
+    },
+    {
       "name": "InternalMeta",
       "kind": "type",
       "signature": "export type InternalMeta = Readonly<InternalOptions>;"
@@ -1281,7 +1291,7 @@
     {
       "name": "InternalOptions",
       "kind": "type",
-      "signature": "export interface InternalOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
+      "signature": "export interface InternalOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly allowBoundaries?: readonly InternalBoundaryRole[];\n    readonly allowReferenceKinds?: readonly ArchitectureReferenceKind[];\n}"
     },
     {
       "name": "isCancellationError",
@@ -2306,7 +2316,7 @@
     {
       "name": "StaticAspectInternalMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectInternalMeta {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
+      "signature": "export interface StaticAspectInternalMeta {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly allowBoundaries?: readonly (\"controller\" | \"command\" | \"job\" | \"provider\" | \"aspect\")[];\n    readonly allowReferenceKinds?: readonly (\"module-import\" | \"di-inject\" | \"value-import\" | \"type-import\" | \"new-instantiation\" | \"inheritance\")[];\n}"
     },
     {
       "name": "StaticAspectJsonPrimitive",
