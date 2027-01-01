@@ -1,8 +1,8 @@
-# 三档渐进式 AOT 治理与 Stage-2 二进制派生规范
+# 双模式 PublishAot 治理与 Stage-2 二进制派生规范
 
 [English](tiered-aot-governance.md) | [简体中文](tiered-aot-governance.zh-CN.md)
 
-SupaCloud 将 `.NET` `PublishAot` 工程模型扩展至 Bun 1.5 JSC 嵌入式运行时，确立渐进式三档 AOT 演进阶梯：Stage-1 单态代码生成（`route-schema-aot`、`http-decoder-aot`、`response-serializer-aot`、静态 SQL Row Mapper 与静态 DI/AOP）在所有模式下始终开启；AOT 档位控制回退严格度、编译期静态分析、Feature Switch 死分支裁剪与原生 AOT 机器码派生，同时保证应用发布包可移植、不可变且彻底零运行时动态代码生成（无 `eval`、`new Function`、`node:vm`、动态 `import()` 或方法代理）。
+SupaCloud 对齐 `.NET <PublishAot>` 工程模型并将其落到 Bun 1.5 JSC 嵌入式运行时，确立**双模式主干交付契约**（默认 `publishAot: false` -> 托管 `js-bundle` FTL JIT，对比 `publishAot: true` -> 托管 100% 静态 `native-aot`，历史三档 `l1-balanced` / `l2-strict` / `l3-native-aot` 已物理退役），同时保留可选的本地 CLI 混合诊断桥接（`publishAot: "compatible"` + `explain-aot`）用于切换 `publishAot: true` 前拆分第三方阻断项。Stage-1 单态代码生成（`route-schema-aot`、`http-decoder-aot`、`response-serializer-aot`、静态 SQL Row Mapper 与静态 DI/AOP）在所有模式下始终开启，确保应用发布包可移植、不可变且彻底零运行时动态代码生成（无 `eval`、`new Function`、`node:vm`、动态 `import()` 或方法代理）。
 
 ## 1. 四层职责契约
 
@@ -15,21 +15,22 @@ SupaCloud 将 `.NET` `PublishAot` 工程模型扩展至 Bun 1.5 JSC 嵌入式运
 
 各编译开关与 `.NET Native AOT` 一一对应：`bun-native`（`CreateSlimBuilder`）、`__SUPACLOUD_PURE_AOT__=true`（裁剪反射/动态回退）、`--disallow-code-generation-from-strings=strict`（`IsDynamicCodeSupported=false`）、`--trim-locales=en`（`InvariantGlobalization=true`）以及 `--no-compile-function-source --sourcemap=external`（`StripSymbols=true`）。
 
-## 2. 项目配置与渐进演进阶梯（`publishAot` / `aotProfile`）
+## 2. 项目双模式 `publishAot` 配置与可选本地诊断桥接
 
-在 `supacloud.config.ts` 中配置 `publishAot`（或 `aotProfile`）：
+在 `supacloud.config.ts` 中配置 `publishAot`（布尔值对齐 `.NET <PublishAot>`）：
 
 ```ts
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  // false ("compatible" JIT) -> "compatible" ("aot-compatible" 混合 AOT) -> true ("strict" 纯 Native AOT)
-  publishAot: "compatible",
+  // 双模式主契约: false (默认 js-bundle JIT) | true (100% 静态 native-aot)
+  // 可选本地 CLI 迁移诊断桥接: "compatible" (将 SC4108 硬阻断项升为 error、软慢路径保留为 warn)
+  publishAot: false,
   governance: "standard",
 });
 ```
 
-- **三步渐进迁移路径**：团队按 `publishAot: false`（`"compatible"`）-> `publishAot: "compatible"`（`"aot-compatible"`）-> `publishAot: true`（`"strict"`）平滑升级（历史 `aotProfile: "balanced"` 可通过 `supacloud-compiler migrate --write` 自动重写为 `"compatible"`）。
+- **双模式主契约 + 可选本地迁移诊断桥接**：生产托管运行时仅包含 `js-bundle`（对应 `publishAot: false`）与 `native-aot`（对应 `publishAot: true`，以及控制面配置态自动核验晋升的 `"auto"`）两种形态；存量引入未核验第三方依赖的工程在切入 `publishAot: true` 前，可在本地临时设置 `publishAot: "compatible"` 配合 `explain-aot` 逐步清零阻断项（历史 `aotProfile: "balanced"` 可通过 `supacloud-compiler migrate --write` 自动重写为 `"compatible"`）。
 - 在 `publishAot: "compatible"`（`aotProfile: "aot-compatible"`）下，任何试图关闭 `warnOnAotFallback`、`omitRuntimeSchemas`、`generateRouteValidators`、`generateRouteDecoders` 或 `generateResponseSerializers` 的弱化覆盖均直接报错；若显式开启 `pureAot: true` 则必须同步开启 `requireStaticAot: true`。
 - 在 `publishAot: true`（`aotProfile: "strict"`）下，任何试图关闭静态 AOT 不变量（`requireStaticAot: false`、`omitRuntimeSchemas: false`、`pureAot: false` 等）的配置均立即失败。
 - 使用运行期 TypeBox `Transform`/`Codec`（`SC4101`）或动态 Schema 表达式（`SC4102`）的路由，在切入 `publishAot: true` 前须迁移至静态 TypeBox `Type.*` 或 `@supacloud/host` 提供的 HTTP 强转原语（`t.Numeric`、`t.IntegerString`、`t.BooleanString`、`t.ArrayString`、`t.ObjectString`、`t.NumericEnum`）。
@@ -76,4 +77,4 @@ supacloud-compiler explain-aot ./src/index.ts --app-only --limit 20 --json
    - `AOT_ES3_NATIVE_SHIM_REGISTRY` 将 17 个历史 ES3/ES5 原型补丁包（`function-bind`、`hasown`、`has`、`object-assign`、`isarray`、`object-keys`、`object.entries`、`object.values`、`object.fromentries`、`array-includes`、`string.prototype.trim`、`setprototypeof`、`xtend`、`inherits`、`util-deprecate`、`safe-buffer`、`globalthis`）重定向至零开销 Bun/JSC 原生内建虚拟模块（同时支持 ESM 导入与 `:cjs` `require()` / `require.resolve()` 互操作）。
 2. **后端遗留包与 CJS 语法门禁（`SC4253`，与 `SC4108` 互补）**：通过 `forbid-legacy-aot-packages` / `forbidLegacyAotPackages: true` 拦截 CommonJS 语法及 22 个遗留后端包，支持 `allowModules` DI 端口隔离与纯 AST `replace_legacy_aot_import` 自动修复。
 3. **JSC 隐藏类 / Structure-ID 单态对象形状治理（`SC4254`）**：通过 `require-monomorphic-aot-shapes` / `requireMonomorphicAotShapes: true` 拦截 `delete obj.prop` 与不一致的 `return { ... }` 属性顺序，提供 `canonicalize_object_shape` AST 自动修复与 I/O 边界 `compileCanonicalObjectMaterializer`（`packages/compiler/src/typebox-aot.ts`）。
-4. **防降级治理棘轮（`SC4230` & `SC4235`）**：`SC4230` 守护三档 AOT 单调演进（`compatible` [1] -> `aot-compatible` [2] -> `strict` [3]），`SC4235` 拒绝新增未豁免路由或任务导致净 AOT 回退数超过基线。
+4. **防降级治理棘轮（`SC4230` & `SC4235`）**：`SC4230` 守护 `publishAot` 严格度单调递增（`false` [1] -> 可选诊断桥 `"compatible"` [2] -> `true` [3]），拒绝从已启用档位回退；`SC4235` 拒绝新增未豁免路由或任务导致净 AOT 回退数超过基线。

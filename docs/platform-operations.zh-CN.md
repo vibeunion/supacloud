@@ -6,9 +6,9 @@
 
 ## 首要支持组合
 
-首要生产基线为 Ubuntu 24.04 LTS（`amd64`）+ systemd，运行 Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 受管 Pingap 网关（`crates/pingap-edge`）、纯 Rust 控制与数据平面（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、每租户独立 Postrust `v6.0.0` 与 GoTrue `v2.200.0`、Edge Runtime、Web Console 及 VictoriaLogs，全部采用通过 SHA256 与构建来源证明核验的正式发布制品。
+首要生产基线为 Ubuntu 24.04 LTS（`amd64`）+ systemd，运行 Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 受管 Pingap 网关（`crates/pingap-edge`）、纯 Rust 控制与数据平面（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、共享多 Realm FerrisKey `v0.10.x`（`:3333`）、每租户独立 Postrust `v6.0.0`、Edge Runtime、Web Console 及 VictoriaLogs，全部采用通过 SHA256 与构建来源证明核验的正式发布制品。
 
-单机基线不声明跨节点高可用。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，仓库合入代码不等于生产已验收（合码≠上线）。`docker/self-host` 仅启动单实例 GoTrue 与 Postrust，不能替代多项目 Pigsty 隔离验收。
+单机基线不声明跨节点高可用。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，仓库合入代码不等于生产已验收（合码≠上线）。`docker/self-host` 仅启动单租户评估容器栈，不能替代多项目 Pigsty 与多 Realm FerrisKey 隔离验收。
 
 ## 安装前准备
 
@@ -119,7 +119,7 @@ npx @supacloud/admin ssh upgrade \
   --github_proxy direct
 ```
 
-`--artifact_transport local` 会在运维工作站下载精确 Release，核验 `SUPACLOUD-RELEASE.json`、SHA256、文件体积、源码提交与 CPU 架构后通过 SFTP 上传至原子暂存目录；服务器以 root 权限离线复验摘要，并在独立命名的临时 systemd 单元内直接启动**目标版本** `supacloud-platformd` 执行升级事务。控制面、Web Console 与 Edge Runtime 协同升级要求持久化 `EDGE_RUNTIME_MODE=external`；Pingap 与 GoTrue 保持独立升级周期。
+`--artifact_transport local` 会在运维工作站下载精确 Release，核验 `SUPACLOUD-RELEASE.json`、SHA256、文件体积、源码提交与 CPU 架构后通过 SFTP 上传至原子暂存目录；服务器以 root 权限离线复验摘要，并在独立命名的临时 systemd 单元内直接启动**目标版本** `supacloud-platformd` 执行升级事务。控制面、Web Console 与 Edge Runtime 协同升级要求持久化 `EDGE_RUNTIME_MODE=external`；Pingap 与 FerrisKey 保持独立升级周期。
 
 若宿主机具备受控公网出口且仅需升级控制面与 Web Console，可使用 `remote` 传输并省略 `--edge_runtime_version`：
 
@@ -136,8 +136,8 @@ npx @supacloud/admin ssh upgrade \
 
 ## 数据面路由、备份恢复与可观测性
 
-- **Stage-2 应用二进制派生缓存**：当应用配置 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带有 `bundle/index.aot.ts` 且已核验 `pureAotCompatible` 产物自动晋升的 `auto`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）以 `--compile --aot --no-compile-runtime` 派生共享运行时 `.aot` 产物（通过 `bun --aot-program-file` 启动），并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[三档渐进式 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)）。
-- **单轨纯 Rust 数据面**：Pingap 将 REST/GraphQL 直连每租户 Postrust（`:310x`），Auth 直连 GoTrue（`:410x`），Realtime WebSocket 路由至 `supacloud-realtime-gateway`（`:4000`，详见 [Edge Runtime 手册](edge-runtime-guide.zh-CN.md#realtime-gateway-model)），并将 `/functions/v1*` 与 `/storage/v1*` 直接交由 `supacloud-data-gateway`（`127.0.0.1:9112`）与 `supacloud-worker-supervisor`（`127.0.0.1:9114`）承载。
+- **Stage-2 应用二进制派生缓存**：当应用配置 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带有 `bundle/index.aot.ts` 且已核验 `pureAotCompatible` 产物自动晋升的 `auto`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）以 `--compile --aot --no-compile-runtime` 派生共享运行时 `.aot` 产物（通过 `bun --aot-program-file` 启动），并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[双模式 PublishAot 治理规范](architecture/tiered-aot-governance.zh-CN.md)）。
+- **单轨纯 Rust 数据面**：Pingap 将 REST/GraphQL 直连每租户 Postrust（`:310x`），Auth 路由至共享多 Realm FerrisKey（`:3333`）与 `auth-broker`，Realtime WebSocket 路由至纯 Rust `pgoutput` `supacloud-realtime-gateway`（`:4000`，详见 [Edge Runtime 手册](edge-runtime-guide.zh-CN.md#realtime-gateway-model)），并将 `/functions/v1*` 与 `/storage/v1*` 直接交由 `supacloud-data-gateway`（`127.0.0.1:9112`）与 `supacloud-worker-supervisor`（`127.0.0.1:9114`）承载。
 - **私有缓存与队列隔离**：`pgredis` 缓存与限流数据面内聚于 `supacloud-data-gateway`（见[私有缓存数据面手册](pgredis-runtime.md)），Edge Worker 仅注入短期请求作用域能力而不接触数据库凭据；PGMQ 为唯一平台队列。
 - **项目级 S3 零回退**：绑定外部 S3 的项目严格按 `projectRef` 隔离路由，后端故障直接报错，绝不静默回退共享存储（见[存储与 Candle 媒体服务手册](image-service-imgproxy-compatibility.zh-CN.md)）。
 - **备份演练与 SLO 监控**：将 `supacloud-opsd` 定时平台自动备份与 Pigsty `pgBackRest` 物理备份清册核验、异机恢复演练配合使用；VictoriaLogs 日志采集、Prometheus 指标与线上告警排查详见[可观测性手册](observability.md)与 [SLO 告警处置单](request-task-tracing.md)。

@@ -36,7 +36,7 @@
    - **第 3 级**：受控重启 `supacloud-postrust@<ref>.service` 并确认 `/ready` 与 OpenAPI 收敛后才允许激活新应用代码。
 4. **`candidates_preheated` -> `functions_activated` -> `frontend_activated` -> `schedules_converged` -> `canary_verifying` -> `reconciled`**：
    - 预热候选云函数产物，按拓扑顺序推进 CAS 权威指针，并校验冒烟探针与 Canary 5xx SLO 观察窗。
-   - 对配置了非默认 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带 `bundle/index.aot.ts` 且核验通过 `pureAotCompatible` 自动晋升的 `auto`）的受管应用目标，`supacloud-opsd`（`crates/opsd/src/stage2_derivation.rs`）预先核验 `.aot.ts` SHA-256 摘要与零 `eval` 不变量，在清空环境变量的临时隔离沙箱中调用锁定版 Bun 派生共享运行时 `.aot` 产物并缓存至 `/var/supacloud/application-derived-cache`（见[三档渐进式 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)）。
+   - 对配置了非默认 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带 `bundle/index.aot.ts` 且核验通过 `pureAotCompatible` 自动晋升的 `auto`）的受管应用目标，`supacloud-opsd`（`crates/opsd/src/stage2_derivation.rs`）预先核验 `.aot.ts` SHA-256 摘要与零 `eval` 不变量，在清空环境变量的临时隔离沙箱中调用锁定版 Bun 派生共享运行时 `.aot` 产物并缓存至 `/var/supacloud/application-derived-cache`（见[双模式 PublishAot 治理规范](architecture/tiered-aot-governance.zh-CN.md)）。
 5. **逆拓扑自动 CAS 回滚（`Schedules -> Frontend -> Functions`）**：
    - 激活后探针失败或 Canary SLO 越界且 `autoRollbackEligible == true` 时自动触发（保留兼容旧代码的增量 Expand 迁移于 `retainedExpandMigrations`）。
    - 逐项比对当前 CAS 指针与 `afterSnapshot`；若期间已有更新的热修复接管指针，回滚立即以 `STALE_AUTHORITY_SUPERSEDED` 安全中止，绝不覆盖新状态。

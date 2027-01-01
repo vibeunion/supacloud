@@ -69,6 +69,8 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4253", // arch-forbid-legacy-aot-package
   "SC4254", // aot-polymorphic-object-shape
   "SC4255", // linq-missing-composite-index
+  "SC4256", // arch-syntax-pattern-violation
+  "SC4257", // internal-dependency-usage
   "SC5001", // unused-root-provider
   "SC9001",
   "SC9002",
@@ -236,6 +238,7 @@ export async function applyDiagnosticSuppressions(input: {
         ...(ctx.ownerName ? { ownerName: ctx.ownerName } : {}),
         ...(ctx.routeHandler ? { routeHandler: ctx.routeHandler } : {}),
         code: decl.code,
+        ...(decl.target !== undefined ? { target: decl.target } : {}),
       };
 
       if (!rawCode || !isDiagnosticCodeSuppressible(rawCode)) {
@@ -261,6 +264,20 @@ export async function applyDiagnosticSuppressions(input: {
           ...(decl.line !== undefined ? { line: decl.line } : {}),
           message: `${ctx.ownerLabel} declares suppressDiagnostics for "${decl.code}" without a non-empty audit justification in reason.`,
           suggestion: `Provide an explicit non-empty reason (e.g. reason: "Legacy batch endpoint scheduled for Q2 decomposition") or remove the suppression.`,
+          fix,
+        });
+        continue;
+      }
+
+      if (decl.target !== undefined && decl.target.trim().length === 0) {
+        emittedIssues.push({
+          severity: "error",
+          code: "invalid-or-stale-diagnostic-suppression",
+          ...(meta ? { errorCode: meta.code, docsUrl: meta.docsUrl } : {}),
+          file: decl.file ?? ctx.targetFile,
+          ...(decl.line !== undefined ? { line: decl.line } : {}),
+          message: `${ctx.ownerLabel} declares suppressDiagnostics for "${decl.code}" with a blank target filter.`,
+          suggestion: `Specify a non-empty target substring (e.g. target: "legacy-sdk") or remove the target property.`,
           fix,
         });
         continue;
@@ -435,6 +452,14 @@ export async function applyDiagnosticSuppressions(input: {
       const entry = validEntries[i]!;
       if (!diagCodes.has(entry.canonicalCode)) continue;
       if (!entry.matchesDiagnostic(diag)) continue;
+      if (entry.decl.target !== undefined) {
+        const tf = entry.decl.target;
+        const matchesTarget =
+          diag.message.includes(tf)
+          || diag.code.includes(tf)
+          || normalizeFilePath(diag.file).includes(tf);
+        if (!matchesTarget) continue;
+      }
       matchedEntryIndices.add(i);
       suppressed = true;
     }
@@ -447,14 +472,15 @@ export async function applyDiagnosticSuppressions(input: {
     for (let i = 0; i < validEntries.length; i += 1) {
       if (matchedEntryIndices.has(i)) continue;
       const entry = validEntries[i]!;
+      const targetDesc = entry.decl.target !== undefined ? ` (target: "${entry.decl.target}")` : "";
       emittedIssues.push({
         severity: input.strict ? "error" : "warn",
         code: "invalid-or-stale-diagnostic-suppression",
         ...(meta ? { errorCode: meta.code, docsUrl: meta.docsUrl } : {}),
         file: entry.decl.file ?? entry.targetFile,
         ...(entry.decl.line !== undefined ? { line: entry.decl.line } : {}),
-        message: `${entry.ownerLabel} declares suppressDiagnostics for "${entry.decl.code}", but no matching diagnostic was emitted in its scope.`,
-        suggestion: `Remove the stale "${entry.decl.code}" entry from suppressDiagnostics now that the underlying issue is resolved.`,
+        message: `${entry.ownerLabel} declares suppressDiagnostics for "${entry.decl.code}"${targetDesc}, but no matching diagnostic was emitted in its scope.`,
+        suggestion: `Remove the stale "${entry.decl.code}"${targetDesc} entry from suppressDiagnostics now that the underlying issue is resolved.`,
         fix: {
           type: "remove_diagnostic_suppression",
           targetFile: entry.decl.file ?? entry.targetFile,
@@ -463,10 +489,133 @@ export async function applyDiagnosticSuppressions(input: {
           ...(entry.ownerName ? { ownerName: entry.ownerName } : {}),
           ...(entry.routeHandler ? { routeHandler: entry.routeHandler } : {}),
           code: entry.decl.code,
+          ...(entry.decl.target !== undefined ? { target: entry.decl.target } : {}),
         },
       });
     }
   }
 
   return [...remainingDiagnostics, ...emittedIssues];
+}
+
+interface SuppressionRatchetScopeState {
+  hasUnfiltered: boolean;
+  readonly targets: Set<string>;
+}
+
+interface CollectedRatchetSuppression {
+  readonly scopeCodeKey: string;
+  readonly code: string;
+  readonly target?: string;
+  readonly owner: string;
+  readonly file: string;
+  readonly line?: number;
+}
+
+function collectGraphSuppressionsForRatchet(graph: ApplicationGraph): CollectedRatchetSuppression[] {
+  const out: CollectedRatchetSuppression[] = [];
+  const norm = (c: string): string => normalizeDeclaredDiagnosticCode(c);
+  const pushList = (
+    scopePrefix: string,
+    owner: string,
+    fallbackFile: string,
+    list: readonly DiagnosticSuppressionNode[] | undefined,
+  ): void => {
+    for (const s of list ?? []) {
+      const code = norm(s.code);
+      out.push({
+        scopeCodeKey: `${scopePrefix}::${code}`,
+        code,
+        ...(s.target !== undefined ? { target: s.target } : {}),
+        owner,
+        file: s.file ?? fallbackFile,
+        ...(s.line !== undefined ? { line: s.line } : {}),
+      });
+    }
+  };
+  for (const m of graph.modules) {
+    pushList(`module:${m.name}`, `module ${m.name}`, m.file, m.suppressDiagnostics);
+    for (const c of m.controllers) {
+      pushList(`controller:${m.name}.${c.className}`, `controller ${c.className}`, c.file, c.suppressDiagnostics);
+      for (const r of c.routes) {
+        const op = `${r.method} ${joinRoutePaths(c.path, r.path)}`;
+        pushList(`route:${m.name}.${c.className}.${r.handler}`, `route ${op}`, c.file, r.suppressDiagnostics);
+      }
+    }
+    for (const cmd of m.commands) {
+      pushList(`command:${m.name}.${cmd.name}`, `command ${cmd.name}`, cmd.file ?? m.file, cmd.suppressDiagnostics);
+    }
+    for (const job of m.jobs ?? []) {
+      pushList(`job:${m.name}.${job.name}`, `job ${job.name}`, job.file ?? m.file, job.suppressDiagnostics);
+    }
+  }
+  return out;
+}
+
+/**
+ * Enforces `SC4233` (`ratchet-escape-hatch-added`) on `suppressDiagnostics`:
+ * - Rejects newly added `(scope, code)` suppressions absent from baseline.
+ * - Rejects widening a targeted suppression (`{ code, target: "axios" }` -> `{ code }` without `target`).
+ * - Rejects adding a new `target` filter not present in baseline (while allowing narrowing unfiltered -> targeted).
+ */
+export function checkDiagnosticSuppressionRatchet(
+  baseGraph: ApplicationGraph,
+  currentGraph: ApplicationGraph,
+): Diagnostic[] {
+  const baseByScopeCode = new Map<string, SuppressionRatchetScopeState>();
+  for (const item of collectGraphSuppressionsForRatchet(baseGraph)) {
+    let state = baseByScopeCode.get(item.scopeCodeKey);
+    if (!state) {
+      state = { hasUnfiltered: false, targets: new Set<string>() };
+      baseByScopeCode.set(item.scopeCodeKey, state);
+    }
+    if (item.target === undefined) state.hasUnfiltered = true;
+    else state.targets.add(item.target);
+  }
+
+  const diagnostics: Diagnostic[] = [];
+  const reported = new Set<string>();
+  for (const entry of collectGraphSuppressionsForRatchet(currentGraph)) {
+    const dedupKey = `${entry.scopeCodeKey}::${entry.target ?? "*"}`;
+    if (reported.has(dedupKey)) continue;
+    const baseState = baseByScopeCode.get(entry.scopeCodeKey);
+    if (!baseState) {
+      reported.add(dedupKey);
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-escape-hatch-added",
+        errorCode: "SC4233",
+        file: entry.file,
+        ...(entry.line !== undefined ? { line: entry.line } : {}),
+        message: `Governance ratchet rejected newly added suppressDiagnostics (${entry.code}${entry.target ? `, target: "${entry.target}"` : ""}) on ${entry.owner}.`,
+        suggestion: "Resolve the underlying diagnostic instead of adding new suppressDiagnostics escape hatches against baseline.",
+      });
+      continue;
+    }
+    if (baseState.hasUnfiltered) continue;
+    if (entry.target === undefined) {
+      reported.add(dedupKey);
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-escape-hatch-added",
+        errorCode: "SC4233",
+        file: entry.file,
+        ...(entry.line !== undefined ? { line: entry.line } : {}),
+        message: `Governance ratchet rejected widening targeted suppressDiagnostics (${entry.code}) on ${entry.owner} into an unfiltered suppression.`,
+        suggestion: `Keep the baseline target filter (${[...baseState.targets].map((t) => JSON.stringify(t)).join(", ")}) or resolve the underlying diagnostic.`,
+      });
+    } else if (!baseState.targets.has(entry.target)) {
+      reported.add(dedupKey);
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-escape-hatch-added",
+        errorCode: "SC4233",
+        file: entry.file,
+        ...(entry.line !== undefined ? { line: entry.line } : {}),
+        message: `Governance ratchet rejected newly added suppressDiagnostics target "${entry.target}" for ${entry.code} on ${entry.owner}.`,
+        suggestion: "Resolve the underlying diagnostic instead of expanding suppressDiagnostics targets against baseline.",
+      });
+    }
+  }
+  return diagnostics;
 }

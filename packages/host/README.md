@@ -2,7 +2,7 @@
 
 Zero-framework native `Bun.serve` runtime host (`bun-native`) for TypeScript applications and workers compiled with `@supacloud/compiler`.
 
-See the [Application Framework & Native Host Guide](../../docs/application-framework.md), [Static AOP Specification](../../docs/architecture/static-aop.md), and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md) for end-to-end architecture and governance rules.
+See the [Application Framework & Native Host Guide](../../docs/application-framework.md), [Static AOP Specification](../../docs/architecture/static-aop.md), and [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md) for end-to-end architecture and governance rules.
 
 ## Subpath Exports & `.aot.ts` Leading Conditions
 

@@ -771,12 +771,15 @@ export async function applyDiagnosticFix(
       }
       const normCode = (raw: string): string => (/^sc\d{4}$/i.test(raw) ? raw.toUpperCase() : raw);
       const targetNorm = normCode(targetCode);
+      const expectedTarget = fix.target;
       const kept: string[] = [];
       let removed = 0;
       for (const el of suppressProp.initializer.elements) {
         if (ts.isObjectLiteralExpression(el)) {
           const c = stringProperty(el, "code")?.trim();
-          if (c && normCode(c) === targetNorm) {
+          const elTarget = stringProperty(el, "target");
+          const targetMatches = expectedTarget === undefined ? true : elTarget === expectedTarget;
+          if (c && normCode(c) === targetNorm && targetMatches) {
             removed += 1;
             continue;
           }
@@ -992,8 +995,292 @@ export async function applyDiagnosticFix(
       parseZModelIr(content);
       break;
     }
+    case "forward_abort_signal": {
+      const tsSource = source!;
+      const signalExpr = fix.signalExpr?.trim();
+      if (!signalExpr || !fix.callText) {
+        throw new Error("forward_abort_signal requires non-empty signalExpr and callText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const findCall = (n: ts.Node): void => {
+        if (targetCall) return;
+        if (
+          ts.isCallExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.callText
+        ) {
+          targetCall = n;
+          return;
+        }
+        ts.forEachChild(n, findCall);
+      };
+      findCall(tsSource);
+      if (!targetCall) {
+        throw new Error(`Call expression matching '${fix.callText}' on line ${String(fix.line)} was not found`);
+      }
+      const propCode = fix.guaranteedDefined !== false
+        ? `signal: ${signalExpr}`
+        : `...(${signalExpr} ? { signal: ${signalExpr} } : {})`;
+      if (fix.mode === "inject-options-prop") {
+        const lastArg = targetCall.arguments[targetCall.arguments.length - 1];
+        if (!lastArg || !ts.isObjectLiteralExpression(lastArg)) {
+          throw new Error("Expected trailing object literal options argument for inject-options-prop");
+        }
+        if (lastArg.properties.length === 0) {
+          content = `${original.slice(0, lastArg.getStart(tsSource))}{ ${propCode} }${original.slice(lastArg.end)}`;
+        } else {
+          const lastProp = lastArg.properties[lastArg.properties.length - 1]!;
+          const between = original.slice(lastProp.end, lastArg.end - 1);
+          const hasTrailingComma = between.includes(",");
+          const insertAt = lastProp.end;
+          const prefix = hasTrailingComma ? "" : ",";
+          content = `${original.slice(0, insertAt)}${prefix} ${propCode}${original.slice(insertAt)}`;
+        }
+      } else {
+        const closeParenIdx = targetCall.end - 1;
+        if (original[closeParenIdx] !== ")") {
+          throw new Error("Malformed call expression closing parenthesis");
+        }
+        const appended = fix.mode === "append-direct-arg" ? signalExpr : `{ ${propCode} }`;
+        const sepStr = targetCall.arguments.length > 0 ? ", " : "";
+        content = `${original.slice(0, closeParenIdx)}${sepStr}${appended}${original.slice(closeParenIdx)}`;
+      }
+      break;
+    }
+    case "convert_to_using": {
+      const tsSource = source!;
+      const varName = fix.variableName?.trim();
+      if (!varName) throw new Error("convert_to_using requires non-empty variableName");
+      let targetStmt: ts.VariableStatement | undefined;
+      const findVarStmt = (n: ts.Node): void => {
+        if (targetStmt) return;
+        if (
+          ts.isVariableStatement(n)
+          && (n.declarationList.flags & ts.NodeFlags.Using) === 0
+          && n.declarationList.declarations.length === 1
+        ) {
+          const d = n.declarationList.declarations[0]!;
+          const dLine = tsSource.getLineAndCharacterOfPosition(d.getStart(tsSource)).line + 1;
+          if (dLine === fix.line && ts.isIdentifier(d.name) && d.name.text === varName) {
+            targetStmt = n;
+            return;
+          }
+        }
+        ts.forEachChild(n, findVarStmt);
+      };
+      findVarStmt(tsSource);
+      if (!targetStmt) {
+        throw new Error(`Variable declaration '${varName}' on line ${String(fix.line)} was not found`);
+      }
+      const listStart = targetStmt.declarationList.getStart(tsSource);
+      const declStart = targetStmt.declarationList.declarations[0]!.getStart(tsSource);
+      const replacementKw = fix.isAsync ? "await using " : "using ";
+      content = `${original.slice(0, listStart)}${replacementKw}${original.slice(declStart)}`;
+      break;
+    }
+    case "replace_syntax_pattern": {
+      if (!fix.matchedText || typeof fix.replacement !== "string") {
+        throw new Error("replace_syntax_pattern requires matchedText and replacement");
+      }
+      const lines = original.split("\n");
+      if (fix.line < 1 || fix.line > lines.length) {
+        throw new Error(`Line ${String(fix.line)} is out of bounds`);
+      }
+      let lineStartOffset = 0;
+      for (let i = 0; i < fix.line - 1; i += 1) {
+        lineStartOffset += lines[i]!.length + 1;
+      }
+      const searchFrom = fix.column && fix.column > 1 ? lineStartOffset + (fix.column - 1) : lineStartOffset;
+      let matchIdx = original.indexOf(fix.matchedText, searchFrom);
+      if (matchIdx === -1 && searchFrom > lineStartOffset) {
+        matchIdx = original.indexOf(fix.matchedText, lineStartOffset);
+      }
+      if (matchIdx === -1) {
+        throw new Error(`Syntax pattern match '${fix.matchedText}' was not found on line ${String(fix.line)}`);
+      }
+      content = `${original.slice(0, matchIdx)}${fix.replacement}${original.slice(matchIdx + fix.matchedText.length)}`;
+      break;
+    }
+    case "replace_sync_io_call": {
+      const tsSource = source!;
+      if (!fix.callText || !fix.replacementText) {
+        throw new Error("replace_sync_io_call requires non-empty callText and replacementText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const sameTextCalls: ts.CallExpression[] = [];
+      const findSyncCall = (n: ts.Node): void => {
+        if (ts.isCallExpression(n) && n.getText(tsSource) === fix.callText) {
+          sameTextCalls.push(n);
+          if (!targetCall && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line) {
+            targetCall = n;
+          }
+        }
+        ts.forEachChild(n, findSyncCall);
+      };
+      findSyncCall(tsSource);
+      if (!targetCall && sameTextCalls.length === 1) {
+        targetCall = sameTextCalls[0];
+      }
+      if (!targetCall) {
+        throw new Error(`Synchronous I/O call '${fix.callText}' on line ${String(fix.line)} was not found`);
+      }
+      const parentIsParensNeeded =
+        ts.isPropertyAccessExpression(targetCall.parent)
+        || ts.isElementAccessExpression(targetCall.parent)
+        || ts.isCallExpression(targetCall.parent);
+      const rep = parentIsParensNeeded && fix.replacementText.startsWith("await ")
+        ? `(${fix.replacementText})`
+        : fix.replacementText;
+      let edited = `${original.slice(0, targetCall.getStart(tsSource))}${rep}${original.slice(targetCall.end)}`;
+      if (fix.importPromisesSymbol) {
+        const editedSource = await parse(file, edited);
+        edited = await importSymbol(editedSource, "node:fs/promises", fix.importPromisesSymbol);
+      }
+      content = edited;
+      break;
+    }
+    case "add_abort_signal_parameter": {
+      const tsSource = source!;
+      const clsName = fix.className?.trim();
+      const methodName = fix.methodName?.trim();
+      if (!clsName || !methodName) {
+        throw new Error("add_abort_signal_parameter requires non-empty className and methodName");
+      }
+      const cls = findClass(tsSource, clsName);
+      const method = unique(
+        cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === methodName),
+        `method '${clsName}.${methodName}'`,
+      );
+      const usedParamNames = new Set(
+        method.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : "")).filter(Boolean),
+      );
+      const paramIdent = !usedParamNames.has("options") ? "options" : "abortOptions";
+      const paramDeclText = `${paramIdent}?: { readonly signal?: AbortSignal }`;
+      if (method.parameters.length === 0) {
+        const openParenIdx = original.indexOf("(", method.name.end);
+        const closeParenIdx = original.indexOf(")", openParenIdx);
+        if (openParenIdx === -1 || closeParenIdx === -1) {
+          throw new Error(`Malformed parameter list on '${clsName}.${methodName}'`);
+        }
+        content = `${original.slice(0, closeParenIdx)}${paramDeclText}${original.slice(closeParenIdx)}`;
+      } else {
+        const lastParam = method.parameters[method.parameters.length - 1]!;
+        const closeParenIdx = original.indexOf(")", lastParam.end);
+        if (closeParenIdx === -1) {
+          throw new Error(`Malformed parameter list on '${clsName}.${methodName}'`);
+        }
+        const between = original.slice(lastParam.end, closeParenIdx);
+        const hasTrailingComma = between.includes(",");
+        const sepStr = hasTrailingComma ? " " : ", ";
+        content = `${original.slice(0, lastParam.end)}${sepStr}${paramDeclText}${original.slice(lastParam.end)}`;
+      }
+      break;
+    }
+    case "redact_log_pii_field": {
+      const tsSource = source!;
+      const propName = fix.propertyName?.trim();
+      if (!propName) {
+        throw new Error("redact_log_pii_field requires non-empty propertyName");
+      }
+      let targetProp: ts.PropertyAssignment | ts.ShorthandPropertyAssignment | undefined;
+      const findLogProp = (n: ts.Node): void => {
+        if (targetProp) return;
+        if (
+          (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))
+          && nameOf(n.name) === propName
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+        ) {
+          targetProp = n;
+          return;
+        }
+        ts.forEachChild(n, findLogProp);
+      };
+      findLogProp(tsSource);
+      if (!targetProp) {
+        throw new Error(`Log property '${propName}' on line ${String(fix.line)} was not found`);
+      }
+      if (ts.isPropertyAssignment(targetProp)) {
+        content = `${original.slice(0, targetProp.initializer.getStart(tsSource))}"[REDACTED]"${original.slice(targetProp.initializer.end)}`;
+      } else {
+        content = `${original.slice(0, targetProp.getStart(tsSource))}${propName}: "[REDACTED]"${original.slice(targetProp.end)}`;
+      }
+      break;
+    }
+    case "preserve_error_cause": {
+      const tsSource = source!;
+      const catchVarName = fix.catchVarName?.trim();
+      if (!catchVarName || !fix.newExprText) {
+        throw new Error("preserve_error_cause requires non-empty catchVarName and newExprText");
+      }
+      identifier(catchVarName);
+      let targetNew: ts.NewExpression | undefined;
+      const findNewExpr = (n: ts.Node): void => {
+        if (targetNew) return;
+        if (
+          ts.isNewExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.newExprText
+        ) {
+          targetNew = n;
+          return;
+        }
+        ts.forEachChild(n, findNewExpr);
+      };
+      findNewExpr(tsSource);
+      if (!targetNew || !targetNew.arguments) {
+        throw new Error(`Thrown new expression '${fix.newExprText}' on line ${String(fix.line)} was not found`);
+      }
+      if (fix.mode === "inject-cause-prop") {
+        const lastArg = targetNew.arguments[targetNew.arguments.length - 1];
+        if (!lastArg || !ts.isObjectLiteralExpression(lastArg)) {
+          throw new Error("Expected trailing options object literal for inject-cause-prop");
+        }
+        if (lastArg.properties.length === 0) {
+          content = `${original.slice(0, lastArg.getStart(tsSource))}{ cause: ${catchVarName} }${original.slice(lastArg.end)}`;
+        } else {
+          const lastProp = lastArg.properties[lastArg.properties.length - 1]!;
+          const between = original.slice(lastProp.end, lastArg.end - 1);
+          const hasTrailingComma = between.includes(",");
+          const prefix = hasTrailingComma ? "" : ",";
+          content = `${original.slice(0, lastProp.end)}${prefix} cause: ${catchVarName}${original.slice(lastProp.end)}`;
+        }
+      } else {
+        const closeParenIdx = targetNew.end - 1;
+        if (original[closeParenIdx] !== ")") {
+          throw new Error("Malformed new expression closing parenthesis");
+        }
+        const sepStr = targetNew.arguments.length > 0 ? ", " : "";
+        content = `${original.slice(0, closeParenIdx)}${sepStr}{ cause: ${catchVarName} }${original.slice(closeParenIdx)}`;
+      }
+      break;
+    }
+    case "replace_insecure_random": {
+      const tsSource = source!;
+      if (!fix.matchedText || !fix.replacementText) {
+        throw new Error("replace_insecure_random requires non-empty matchedText and replacementText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const findRandomExpr = (n: ts.Node): void => {
+        if (targetCall) return;
+        if (
+          ts.isCallExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.matchedText
+        ) {
+          targetCall = n;
+          return;
+        }
+        ts.forEachChild(n, findRandomExpr);
+      };
+      findRandomExpr(tsSource);
+      if (!targetCall) {
+        throw new Error(`Insecure random expression '${fix.matchedText}' on line ${String(fix.line)} was not found`);
+      }
+      content = `${original.slice(0, targetCall.getStart(tsSource))}${fix.replacementText}${original.slice(targetCall.end)}`;
+      break;
+    }
     default:
-      throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
+      throw new Error(`Diagnostic fix '${(fix as { type: string }).type}' requires a manual semantic decision; no files changed`);
   }
   if (shouldParseTs) {
     await parse(file, content);

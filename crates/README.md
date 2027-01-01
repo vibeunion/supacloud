@@ -10,10 +10,10 @@ All production crates enforce `#![forbid(unsafe_code)]` (except isolated optiona
 | Crate | Binary / Library | Role |
 | --- | --- | --- |
 | `crates/platformd` | `supacloud-platformd` (`supacloud`) | Multicall platform binary dispatching `role-api`, `role-opsd`, `role-dataplane`, `role-edge`, `role-standalone`, `role-clis`, and `role-ops-tooling` personalities |
-| `crates/control-bff` | Library (`supacloud_control_bff`) | Multi-tenant project lifecycle, collaborator RBAC, Auth/Functions/Storage/AI BFF routes, and Pingap route reconciliation |
+| `crates/control-bff` | Library (`supacloud_control_bff`) | Multi-tenant project lifecycle, collaborator RBAC, Zero-Fork FerrisKey `v0.10.x` multi-realm OIDC & HMAC webhook projection sync, zero-middleware `PeerMesh` + PG 19 CAS cluster coordination, Auth/Functions/Storage/AI BFF routes, and Pingap route reconciliation |
 | `crates/studio-host` | Library (`supacloud_studio_host`) | Web Console static/SPA host, OpenAPI surface, and control-plane HTTP listener (`:8080` / `:9090`) |
 | `crates/meta-db` | Library (`supacloud_meta_db`) | Control-plane metadata schema migrations, `supacloud_commands.receipts` bootstrap ledger, and AES-256-GCM encrypted tenant secret store |
-| `crates/auth-broker` | Library (`supacloud_auth_broker`) | Collaborator session tokens, capability allowlists, OAuth/SSO brokering, and constant-time key verification |
+| `crates/auth-broker` | Library (`supacloud_auth_broker`) | Collaborator session tokens, capability allowlists, Abyss OIDC federation bridge (WeChat/Alipay/DingTalk/WeCom/Feishu), native WeChat Mini-Program & Tencent Cloud SMS OTP via RFC 8693 Token Exchange, and constant-time key verification |
 | `crates/opsd` | `supacloud-opsd` (`:9110`) | Unified Release Saga v2 (`supacloud.release-control.v2`), `project_mutations` fencing leases, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, scheduled backups, and `postrust_watchdog` |
 | `crates/ops-tooling` | Library (`supacloud_ops_tooling`) | `supacloudctl`, `pg-major-upgrade`, Ed25519/Sigstore offline bundle build & verify, `patch-pigsty-hba`, `backup-acceptance`, `doctor` / `health`, and host upgrade locks |
 | `crates/installer` | Library (`supacloud_installer`) | Host installation, systemd unit generation, and configuration switchers |
@@ -22,14 +22,14 @@ All production crates enforce `#![forbid(unsafe_code)]` (except isolated optiona
 ### High-Throughput Data Plane, Gateways & Supervisors
 | Crate | Binary / Library | Role |
 | --- | --- | --- |
-| `crates/data-gateway` | `supacloud-data-gateway` (`:9112`) | Lock-free signed snapshot tenant router (`arc-swap`), JWT & `sb_*` opaque key auth, consolidated `pgredis` L1 + `LISTEN/NOTIFY` cache & rate-limiters, distributed locks & 4-state idempotency barriers, Storage/TUS/vectors, SSE tail, and remote `dev-sessions` |
+| `crates/data-gateway` | `supacloud-data-gateway` (`:9112`) | Lock-free signed snapshot tenant router (`arc-swap`), headerless custom-domain & asymmetric JWKS / `sb_*` auth, causal `x-supacloud-min-lsn` read-replica routing, `pgredis` L1 + `LISTEN/NOTIFY` `{hashTag}` cache & rate-limiters, pure-Rust `RMQTT 5.0` -> sharded PGMQ IoT bridge, locks & 4-state idempotency barriers, Storage/TUS/vectors, SSE tail, and remote `dev-sessions` |
 | `crates/dataplane-core` | Library (`supacloud_dataplane_core`) | Shared storage engine, tenant pool routing, and protocol primitives reused across `data-gateway` and `standalone` |
 | `crates/worker-supervisor` | `supacloud-worker-supervisor` (`:9114`) | Edge Worker pool state machine, fair-share `429` backpressure, `compat_epoch` admission, `SIGKILL` quarantine, Async Background Functions + DLQ, Cron/One-Shot scheduler, and `v1=` HMAC-SHA256 Webhook Outbox dispatcher |
 | `crates/edge-supervisor` | Library (`supacloud_edge_supervisor`) | Local/external Bun Edge Runtime process supervision and health probes |
-| `crates/pingap-edge` | `supacloud-edge-gateway` | Managed Pingap HTTP/TLS ingress gateway with Admin API JSON config, per-project rate limits, `zstd`/`gzip`, and Pages `file_server` |
+| `crates/pingap-edge` | `supacloud-edge-gateway` | Managed Pingap HTTP/TLS ingress gateway with Admin API JSON config, distributed ACME/TLS & static CAS sync, headerless custom-domain routing, per-project rate limits, `zstd`/`gzip`, and Pages `file_server` |
 | `crates/ai-gateway` | Library (`supacloud_ai_gateway`) | Multi-provider LLM & embedding data plane (OpenAI Chat/Responses, Anthropic Messages, Gemini) with Virtual Keys, weighted pools, circuit breakers, TPM reconciliation, SSE usage tap, and governance hooks |
 | `crates/jit-gateway` | `supacloud-jit-gateway` | Ephemeral CIDR-allowlisted Just-In-Time PostgreSQL proxy bindings with TTL auto-revocation and wake-on-connect |
-| `crates/realtime-gateway` & `realtime-core` | `supacloud-realtime-gateway` (`:4000`) | Pure-Rust Realtime WebSocket server, `wal2json` logical replication CDC consumer, `realtime.messages` RLS authorization, Broadcast, and Presence |
+| `crates/realtime-gateway` & `realtime-core` | `supacloud-realtime-gateway` (`:4000`) | Pure-Rust Realtime WebSocket server, native PostgreSQL `pgoutput` v1 `CopyBoth` CDC consumer (zero `wal2json`, sub-100ms `PeerMesh` WAL slot handoff), row-free `table_invalidated` ticks, Local-First `Shapes`, `yrs` CRDT, asymmetric FerrisKey JWKS & `realtime.messages` RLS authorization, Broadcast, and Presence |
 
 ### Media, Document Helpers, CLIs & Shared Primitives
 | Crate | Binary / Library | Role |

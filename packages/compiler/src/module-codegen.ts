@@ -10,6 +10,7 @@ import type {
   StaticAspectJsonValue,
 } from "./types";
 import { camelName, joinRoutePaths } from "./util";
+import { compileRouteMonomorphicCacheKeyExtractor } from "./cache-and-invariant-aot";
 import { canonical } from "./delivery-files";
 import { featureTransitionForRoute } from "./feature";
 import { collectModuleWovenAspects, dependencyFlags, resolveDependency } from "./di-resolution";
@@ -259,6 +260,17 @@ export class ModuleGenerator {
           `cacheTags: ${cacheTagsExpr}`,
           `invalidateTags: ${invalidateTagsExpr}`,
         ];
+        const cacheKeyExtractorCode = compileRouteMonomorphicCacheKeyExtractor({
+          graph: this.graph,
+          module: this.module,
+          controller,
+          route,
+        });
+        if (cacheKeyExtractorCode) {
+          const cacheKeyVar = `__cacheKey_${this.pascal}_${idx + 1}`;
+          this.targetConstantLines.push(`const ${cacheKeyVar} = ${cacheKeyExtractorCode};`);
+          fields.push(`compiledCacheKey: ${cacheKeyVar}`);
+        }
         registerConst(`route:${opName}`, fields);
       }
     }

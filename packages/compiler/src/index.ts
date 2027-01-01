@@ -1005,6 +1005,7 @@ export type {
 export {
   SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES,
   applyDiagnosticSuppressions,
+  checkDiagnosticSuppressionRatchet,
   graphHasDiagnosticSuppressions,
   isDiagnosticCodeSuppressible,
 } from "./diagnostic-suppressions";
@@ -1050,9 +1051,168 @@ export type {
   CompiledStructuredTelemetryArtifact,
   LinqCatalogLike,
   StructuredLogEventSpec,
+  StructuredLogFieldTypeHint,
   StructuredLogManifest,
+  StructuredLogPropertiesSpec,
+  StructuredLogPropertyFieldSpec,
   StructuredTelemetryRecord,
   StructuredTelemetrySink,
   TelemetryDisposableScope,
   TelemetryLogLevel,
 } from "./structured-telemetry-aot";
+export {
+  compileRouteMonomorphicCacheKeyExtractor,
+  expandSchemaBoundInvariantSpecs,
+  validateReadCacheKeyContracts,
+} from "./cache-and-invariant-aot";
+export { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
+export { scanRoslynAsyncAndLoggingSemantics } from "./roslyn-async-log-analyzers";
+export {
+  parseZModelDataTaxonomy,
+  scanRoslynComplianceAndReliabilitySemantics,
+} from "./roslyn-compliance-analyzers";
+export type { ZModelDataTaxonomy } from "./roslyn-compliance-analyzers";
+export {
+  buildAspectIntrospectionManifest,
+  formatAspectIntrospectionText,
+  queryAspectIntrospectionManifest,
+  renderAspectIntrospectionJson,
+} from "./aspect-introspection";
+export type {
+  AspectIntrospectionManifest,
+  AspectIntrospectionModuleEntry,
+  AspectIntrospectionProvenanceEntry,
+  AspectIntrospectionQueryFilter,
+  AspectIntrospectionSuppressionEntry,
+  AspectIntrospectionTargetEntry,
+} from "./aspect-introspection";
+export {
+  extractInternalVisibilityFromClass,
+  extractInternalVisibilityFromMetaObject,
+  parseInternalVisibilityExpression,
+  validateInternalDependencies,
+  validateInternalReferenceKindsFromSources,
+} from "./internal-visibility";
+export type { InternalVisibilityContract } from "./types";
+export {
+  archPredicates,
+  classifyModuleProviderBoundaryRole,
+  evaluateArchitectureCallerPredicate,
+  expandDerivedTargetTokens,
+  scanSourceSymbolReferenceKinds,
+  scanSourceSymbolReferenceKindsSync,
+} from "./architecture-reference-predicates";
+export type {
+  ArchitectureCallerPredicate,
+  ArchitectureLeafCallerPredicate,
+  ArchitectureReferenceContext,
+  ArchitectureReferenceKind,
+  CanOnlyBeUsedFromArchitectureRule,
+  CannotBeUsedFromArchitectureRule,
+  InternalBoundaryRole,
+  SourceSymbolSyntaxUsage,
+} from "./architecture-reference-predicates";
+export {
+  parseDeclarativeAspectTestFile,
+  runAspectTestDirectory,
+  runDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
+export type {
+  AspectTestDirectoryInput,
+  AspectTestDirectoryReport,
+  DeclarativeAspectTestInput,
+  DeclarativeAspectTestResult,
+  ExpectedInlineDiagnostic,
+  ParsedDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
+export {
+  buildAspectDeclarationCodeLenses,
+  buildAspectExplorerTree,
+  collectWovenAspectTargetLocations,
+  findStaticAspectDeclarations,
+} from "./lsp-aspect-explorer";
+export type {
+  AspectExplorerAspectNode,
+  AspectExplorerModuleGroup,
+  AspectExplorerTargetLeaf,
+  AspectExplorerTreeReport,
+  LspCodeLensEntry,
+  LspLocationEntry,
+  StaticAspectSourceDeclaration,
+} from "./lsp-aspect-explorer";
+export {
+  hasSyntaxPatternsWeakened,
+  lintSyntaxPatternArchitectureRule,
+  lowerFabricSyntaxPatterns,
+  type SyntaxPatternArchitectureRule,
+  type SyntaxPatternRuleConfig,
+} from "./syntax-pattern-governance";
+export {
+  applyCompileTimeCacheProfiles,
+  expandCompileTimeCacheTags,
+  validateCacheGovernanceConfig,
+  type CacheLockTimeoutMode,
+  type CacheProfileContractSpec,
+} from "./infra-governance";
+export {
+  isHighCardinalityMetricTagKey,
+  type StructuredMetricEnumLiteral,
+  type StructuredMetricInstrumentSpec,
+  type StructuredMetricSample,
+  type StructuredMetricSink,
+  type StructuredMetricTagDetailSpec,
+  type StructuredMetricTagEntry,
+  type TelemetryMetricKind,
+} from "./structured-metrics-aot";
+export {
+  createSarifReport,
+  createSarifReportWithFixes,
+  serializeSarifReport,
+  type CreateSarifReportOptions,
+  type SarifArtifactChange,
+  type SarifArtifactLocation,
+  type SarifFix,
+  type SarifLevel,
+  type SarifLocation,
+  type SarifLog,
+  type SarifMessage,
+  type SarifPhysicalLocation,
+  type SarifRegion,
+  type SarifReplacement,
+  type SarifResult,
+  type SarifRuleDescriptor,
+  type SarifRun,
+} from "./sarif-report";
+export {
+  renderAspectHtmlReport,
+  type RenderAspectHtmlReportOptions,
+} from "./aspect-html-report";
+export {
+  analyzeStaticRegexReDoS,
+  type StaticRegexReDoSFinding,
+} from "./static-regex-redos";
+export {
+  lintDerivedNamingConventionRule,
+  validateClosedAndInternalImplementContracts,
+  type ClosedImplementationContract,
+  type DerivedNamingConventionArchitectureRule,
+  type InternalOnlyImplementArchitectureRule,
+} from "./internal-only-implement";
+export {
+  COMPILER_MCP_TOOL_DEFINITIONS,
+  SUPACLOUD_COMPILER_VERSION,
+  aggregateWorkspaceAspectIntrospection,
+  executeCompilerMcpTool,
+  explainCompilerDiagnostic,
+  formatWorkspaceAspectIntrospectionText,
+  validatePlatformRequirements,
+  validatePlatformRequirementsConfig,
+  verifyVcsCleanSourceTree,
+  type CompilerMcpToolDefinition,
+  type DiagnosticEncyclopediaExplanation,
+  type PlatformRequirementsConfig,
+  type PlatformRuntimeActuals,
+  type VcsCleanCheckResult,
+  type WorkspaceApplicationAspectEntry,
+  type WorkspaceAspectIntrospectionReport,
+} from "./workspace-and-platform";

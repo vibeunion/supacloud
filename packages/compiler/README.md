@@ -134,7 +134,7 @@ serve PostgREST-compatible REST. It is not the schema owner. Only `postrust`
 sets `servesPublicRest`; `lite` stays false in this catalog version. That flag is not the hosted REST deployment record. Recording
 `postrust` is not SDK parity evidence,
 and the catalog does not select another GraphQL dialect. The generated
-`data-catalog.json` records one model inventory, GoTrue JWT roles `anon`,
+`data-catalog.json` records one model inventory, Supabase/FerrisKey JWT roles `anon`,
 `authenticated`, and `service_role`, and PostgreSQL `GRANT` plus RLS as the
 shared enforcement. It does not emit REST types, OpenAPI, GraphQL SDL, or
 `GRANT`. Public GraphQL is `/graphql/v1` (Postrust Hasura, rewritten to
@@ -960,16 +960,17 @@ metadata, not an authorization boundary.
 When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with `/_supacloud/runtime-config.json` overlay priority) and `generated/vite-env.d.ts`, enforcing `SC4246` (no scattered `import.meta.env` reads), `SC4247` (no bare CJS default imports in client/Svelte modules), and `SC4248` (`vite-env.d.ts` drift check). Pair frontend builds with `supacloudVitePlugin` from `@supacloud/compiler/vite` to unify `define` bindings, enforce dev/build byte-parity for `/llms.txt` and `/.well-known/model-context.json`, fail on unlisted bundler warnings, and cap per-chunk JS size. See [Frontend Hosting](../../docs/frontend-hosting.md).
 
 
-## Progressive AOT Governance (`publishAot` / `aotProfile`), Stage-2 `derive-binary` & `explain-aot`
+## Two-Mode `.NET PublishAot` Governance (`publishAot`), Optional Hybrid CLI Diagnostics, Stage-2 `derive-binary` & `explain-aot`
 
-`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes a progressive three-step AOT governance ladder in `supacloud.config.ts`:
+`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and mirrors `.NET <PublishAot>` with a two-mode primary delivery contract (`publishAot: false` vs. `publishAot: true` -> hosted `js-bundle` vs. `native-aot`), paired with an optional local CLI diagnostic bridge (`publishAot: "compatible"` / `explain-aot`) for auditing third-party slow paths before enabling strict Native AOT:
 
 ```ts
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  // false ("compatible") -> "compatible" ("aot-compatible") -> true ("strict")
-  publishAot: "compatible",
+  // Two-mode primary contract: false (default js-bundle JIT) | true (strict 100% static native-aot)
+  // Optional local CLI migration diagnostic bridge: "compatible" (splits SC4108 hard blockers vs soft slow-paths)
+  publishAot: false,
   governance: "standard",
 });
 ```
@@ -990,7 +991,7 @@ supacloud-compiler derive-binary <bundlePath> \
 supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
 ```
 
-See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
+See [DELIVERY.md](./DELIVERY.md) and [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## Rust Oxc AST Engine (`crates/app-compiler`), TypeScript 7.1 `contentMapper` & `SC4255` Query Verification
 
@@ -1002,13 +1003,28 @@ See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architec
 
 See [Application Framework Guide](../../docs/application-framework.md), [Database Governance](../../docs/database-governance.md), and [Framework Architecture Comparison](../../docs/framework-comparison.md).
 
+## Metalama 2027.0 / Roslyn Waves 2–6 Governance, Offline HTML Workbench, SARIF 2.1.0 & 6 Compiler MCP Tools
+
+`@supacloud/compiler` enforces **260** cataloged `SC1xxx`–`SC8xxx` diagnostics across its 8-tier Metalama Fabric cascade while strictly preserving the 5 frozen zero-reflection / zero-eval architectural ceilings:
+
+- **Architecture-as-Code & Caching Governance**: `@Internal` (`SC4257`), `@Closed()` / `internal-only-implement` (`SC4258`), `includeDerivedTypes: true` transitive reference propagation (`SC4240`/`SC4251`), `@Immutable()` (`SC4256`/`SC6016`), `CachingProfile` compile-time folding (`SC4056`), cycle-checked `tagDependencies` cascading invalidation DAGs (`SC4057`), platform compatibility matrix (`SC4058`), and Roslyn security/correctness gates (`SC6017`–`SC6028`).
+- **Zero-JS Offline Dual-Pane HTML Weaving Report (`aspects --html`) & OASIS SARIF 2.1.0 (`--sarif`)**:
+  ```sh
+  supacloud-compiler aspects --html ./reports/aspects-review.html
+  supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+  ```
+  `aspects --html` emits a self-contained, zero-script HTML5 workbench combining `.mlsym` semantic hashes, Reverse Aspect Usage Index, 8-tier provenance, Authored vs. Woven side-by-side code panes, and audited `skipAspects` / `suppressDiagnostics` exemptions. `--sarif` emits OASIS SARIF 2.1.0 JSON enriched with precomputed dry-run `fixes[].artifactChanges[]` patches ready for `github/codeql-action/upload-sarif@v3` and IDE SARIF viewers.
+- **Six `Metalama.Mcp`-Aligned Read-Only Compiler MCP Tools (`mcp-tool`)**: `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif`, `app_diagnostic_explain` (offline lookup across all 260 `docs/errors/SC*.md` guides), and `app_code_metrics` (cyclomatic complexity & DI fan-in).
+
+See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md), [Unified CLI & MCP Reference](../../docs/cli-guide.md), and [5-Framework AOP Matrix & Side-by-Side Syntax Comparison](../../docs/framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison).
+
 ## Complete CLI Subcommand Reference (`supacloud-compiler`)
 
 | Group | Subcommands |
 | --- | --- |
-| Compilation & Watch | `compile [rootDir]`, `check [rootDir] [--strict-deprecations] [--offline]`, `dev [rootDir] [--debounce <ms>]` |
-| Graph, Diagnostics & AI Context | `diagnostics [--json]`, `doctor [--production]`, `graph`, `health-graph [--json]`, `explain <name>`, `context <name>`, `dev-context`, `environment-bindings` |
-| Metalama Fabrics, Lens & Repair | `aspects [--target <name>] [--diff] [--materialize] [--strip-config] [--write]`, `lens [--detail]`, `semantic-diff <base.json> <current.json>`, `preview-fix`, `fix <fix.json> [--write]`, `migrate [--write]`, `migration-assess` |
+| Compilation & Watch | `compile [rootDir] [--vcs-clean] [--sarif <file\|->]`, `check [rootDir] [--strict-deprecations] [--vcs-clean] [--offline] [--sarif <file\|->]`, `dev [rootDir] [--debounce <ms>]` |
+| Graph, Diagnostics & AI Context | `diagnostics [--sarif <file\|->] [--json]`, `doctor [--production]`, `graph`, `health-graph [--json]`, `explain <name>`, `context <name>`, `dev-context`, `environment-bindings`, `mcp-tool <toolName> [--project <dir>] [--args <json>]` |
+| Metalama Fabrics, Lens & Repair | `aspects [--target <name>] [--introspect] [--workspace] [--diff] [--ade] [--html <file\|->] [--materialize] [--strip-config] [--write]`, `lens [--detail]`, `semantic-diff <base.json> <current.json>`, `preview-fix`, `fix <fix.json> [--write]`, `migrate [--write]`, `migration-assess` |
 | AOT, Delivery & Edge Bundling | `aot [--target <name>] [--zmodel <path>]`, `explain-aot <entry> [--app-only]`, `plan`, `build-delivery`, `derive-binary <bundlePath> --expected-sha256 <hex> --out <file> [--tier ...] [--pgo-auto]`, `release-evidence`, `bundle-edge <entry> [--verify-zero-eval]` |
 | Contracts, SDKs & Language Services | `openapi-export <module> <out.json>`, `openapi-diff <base.json> <current.json>`, `graphql-schema`, `graphql <compatibility\|diff\|roles>`, `database-contracts <config.json> [--check]`, `client-sdk --lang <python\|go\|dart>`, `lsp [--root <dir>]`, `content-mapper` |
 

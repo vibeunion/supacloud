@@ -10,13 +10,20 @@ import type { AotDependencyPolicyConfig } from "./aot-compat-lint";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type { ContractValidatorSpec } from "./contract-codegen";
+import { lowerFabricSyntaxPatterns, validateSyntaxPatternRuleObject, validateSyntaxPatternsArrayConfig } from "./syntax-pattern-governance";
 import { collectModuleConsumers } from "./di-resolution";
-import type {
-  CacheGovernanceOptions,
-  ImagePresetSpec,
-  QueueGovernanceOptions,
-  StorageBucketContractSpec,
+import {
+  validateCacheGovernanceConfig,
+  type CacheGovernanceOptions,
+  type CacheLockTimeoutMode,
+  type CacheProfileContractSpec,
+  type ImagePresetSpec,
+  type QueueGovernanceOptions,
+  type StorageBucketContractSpec,
 } from "./infra-governance";
+import { validateWave6ArchitectureRule } from "./internal-only-implement";
+import { validatePlatformRequirementsConfig, type PlatformRequirementsConfig } from "./platform-requirements";
+export type { CacheLockTimeoutMode, CacheProfileContractSpec };
 import type {
   ApplicationGraph,
   AspectEligibilityConfig,
@@ -88,6 +95,7 @@ export interface SupaCloudConfig {
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateAspectIntrospection?: boolean;
   generateFsm?: boolean;
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
@@ -141,6 +149,7 @@ export interface SupaCloudConfig {
   cacheGovernance?: CacheGovernanceOptions;
   queueGovernance?: QueueGovernanceOptions;
   imagePresets?: readonly ImagePresetSpec[];
+  platformRequirements?: PlatformRequirementsConfig;
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -148,14 +157,14 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
   | "zmodel" | "generateFeatureManifest" | "generateCommandContracts" | "generateFactories"
-  | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
+  | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest" | "generateAspectIntrospection"
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts" | "generateSqlRowMappers"
   | "publishAot" | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot" | "aotDependencies"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "platformRequirements" | "permissions" | "strictDeprecations"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -600,6 +609,7 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      architectureRules.push(...lowerFabricSyntaxPatterns(`fabric:${fabricId}`, fabric.verify.syntaxPatterns, { ...(modules ? { modules } : {}), ...(tags ? { matchTags: tags } : {}) }, severity));
     }
 
     for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
@@ -914,6 +924,7 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             severity,
           });
         }
+        architectureRules.push(...lowerFabricSyntaxPatterns(`module-fabric:${mod.name}`, fabric.verify.syntaxPatterns, { modules: targetModules }, severity));
       }
     }
 
@@ -1121,6 +1132,7 @@ export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
             ...msgField,
           });
         }
+        architectureRules.push(...lowerFabricSyntaxPatterns(fabricId, fabric.verify.syntaxPatterns, { modules: [mod.name], controllers: [ctrl.className], ...(fabric.verify.message ? { fallbackMessage: fabric.verify.message } : {}) }, severity));
       }
 
       for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
@@ -1270,6 +1282,7 @@ function validateGovernanceConfig(config: {
   cacheGovernance?: unknown;
   queueGovernance?: unknown;
   imagePresets?: unknown;
+  platformRequirements?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;
@@ -1277,6 +1290,7 @@ function validateGovernanceConfig(config: {
   generateUiCatalog?: unknown;
   generateRlsMatrixTests?: unknown;
   generateAiDigest?: unknown;
+  generateAspectIntrospection?: unknown;
   generateFsm?: unknown;
   generateHybridSearch?: unknown;
   generateDevPersonas?: unknown;
@@ -1359,7 +1373,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts string arrays exclude and allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateAspectIntrospection", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.publishAot !== undefined && typeof config.publishAot !== "boolean" && config.publishAot !== "compatible") {
@@ -1505,32 +1519,17 @@ function validateGovernanceConfig(config: {
         throw new Error("Each architectureRules entry requires string id and kind.");
       }
       if (![
-        "forbid-import",
-        "require-command-governance",
-        "forbid-controller-write-sql",
-        "forbid-shared-business-io",
-        "forbid-unowned-src-files",
-        "forbid-client-write-bypass",
-        "forbid-cross-feature-table-write",
-        "forbid-cross-feature-deep-import",
-        "forbid-unguarded-mutation-route",
-        "module-dependency",
-        "require-naming-convention",
-        "can-only-be-used-from",
-        "cannot-be-used-from",
-        "require-operation-aspects",
-        "experimental-api",
-        "naming-convention",
-        "forbid-sync-heavy-media",
-        "forbid-legacy-aot-packages",
-        "require-monomorphic-aot-shapes",
-        "require-queue-governance",
-        "code-metrics",
-        "layer-architecture",
-        "implement-contract",
+        "forbid-import", "require-command-governance", "forbid-controller-write-sql", "forbid-shared-business-io",
+        "forbid-unowned-src-files", "forbid-client-write-bypass", "forbid-cross-feature-table-write", "forbid-cross-feature-deep-import",
+        "forbid-unguarded-mutation-route", "module-dependency", "require-naming-convention", "can-only-be-used-from",
+        "cannot-be-used-from", "require-operation-aspects", "experimental-api", "naming-convention", "forbid-sync-heavy-media",
+        "forbid-legacy-aot-packages", "require-monomorphic-aot-shapes", "require-queue-governance", "code-metrics",
+        "layer-architecture", "implement-contract", "syntax-pattern", "internal-only-implement", "derived-naming-convention",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
+      if (rule["kind"] === "syntax-pattern") validateSyntaxPatternRuleObject(rule, `architectureRules "${rule["id"]}"`, true);
+      validateWave6ArchitectureRule(rule, isStrings);
       if (rule["kind"] === "forbid-legacy-aot-packages") {
         for (const listKey of ["allowModules", "allowPackages", "controllers"] as const) {
           if (rule[listKey] !== undefined && !isStrings(rule[listKey])) {
@@ -2056,29 +2055,15 @@ function validateGovernanceConfig(config: {
         if (
           !isPlainRecord(verify)
           || Object.keys(verify).some((k) => ![
-            "forbidImports",
-            "onlyDependOnModules",
-            "forbidDependOnModules",
-            "onlyDependOnModulesWithTags",
-            "forbidDependOnModulesWithTags",
-            "requireCommandGovernance",
-            "requireOperationAspects",
-            "requireRebacGovernance",
-            "requireCacheGovernance",
-            "requireQueueGovernance",
-            "forbidSyncHeavyMedia",
-            "forbidLegacyAotPackages",
-            "requireMonomorphicAotShapes",
-            "codeMetrics",
-            "requireImplementContracts",
-            "namingConventions",
-            "forbidControllerWriteSql",
-            "forbidUnguardedMutationRoute",
-            "severity",
+            "forbidImports", "onlyDependOnModules", "forbidDependOnModules", "onlyDependOnModulesWithTags", "forbidDependOnModulesWithTags",
+            "requireCommandGovernance", "requireOperationAspects", "requireRebacGovernance", "requireCacheGovernance", "requireQueueGovernance",
+            "forbidSyncHeavyMedia", "forbidLegacyAotPackages", "requireMonomorphicAotShapes", "codeMetrics", "requireImplementContracts",
+            "syntaxPatterns", "namingConventions", "forbidControllerWriteSql", "forbidUnguardedMutationRoute", "severity",
           ].includes(k))
         ) {
           throw new Error(`fabrics "${fabricId}" verify contains unsupported properties.`);
         }
+        if (verify["syntaxPatterns"] !== undefined) validateSyntaxPatternsArrayConfig(verify["syntaxPatterns"], `fabrics "${fabricId}" verify`);
         if (verify["forbidImports"] !== undefined) {
           if (!isStrings(verify["forbidImports"]) || verify["forbidImports"].length === 0) {
             throw new Error(`fabrics "${fabricId}" verify.forbidImports must be a non-empty array of regex pattern strings.`);
@@ -2354,6 +2339,8 @@ function validateGovernanceConfig(config: {
       }
     }
   }
+  if (config.cacheGovernance !== undefined) validateCacheGovernanceConfig(config.cacheGovernance);
+  if (config.platformRequirements !== undefined) validatePlatformRequirementsConfig(config.platformRequirements);
   if (config.envSchema !== undefined) {
     if (!isRecord(config.envSchema)) {
       throw new Error("envSchema must be a record of variable rules.");
@@ -2397,6 +2384,7 @@ export function resolveSupacloudConfig(
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateAspectIntrospection?: boolean;
   generateFsm?: boolean;
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
@@ -2475,6 +2463,7 @@ export function resolveSupacloudConfig(
     ...(resolved.generateUiCatalog === undefined ? {} : { generateUiCatalog: resolved.generateUiCatalog }),
     ...(resolved.generateRlsMatrixTests === undefined ? {} : { generateRlsMatrixTests: resolved.generateRlsMatrixTests }),
     ...(resolved.generateAiDigest === undefined ? {} : { generateAiDigest: resolved.generateAiDigest }),
+    ...(resolved.generateAspectIntrospection === undefined ? {} : { generateAspectIntrospection: resolved.generateAspectIntrospection }),
     ...(resolved.generateFsm === undefined ? {} : { generateFsm: resolved.generateFsm }),
     ...(resolved.generateHybridSearch === undefined ? {} : { generateHybridSearch: resolved.generateHybridSearch }),
     ...(resolved.generateDevPersonas === undefined ? {} : { generateDevPersonas: resolved.generateDevPersonas }),
@@ -2519,6 +2508,7 @@ export function resolveSupacloudConfig(
     ...(resolved.cacheGovernance !== undefined ? { cacheGovernance: resolved.cacheGovernance } : {}),
     ...(resolved.queueGovernance !== undefined ? { queueGovernance: resolved.queueGovernance } : {}),
     ...(resolved.imagePresets !== undefined ? { imagePresets: resolved.imagePresets } : {}),
+    ...(resolved.platformRequirements !== undefined ? { platformRequirements: resolved.platformRequirements } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

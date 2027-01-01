@@ -5,7 +5,7 @@ Managed Pingap HTTP/TLS ingress gateway library compiling project route tables, 
 ## Responsibilities & Invariants
 
 - Reconciles authoritative project origins, custom domains, `zstd`/`gzip` precompression, `.avif`/`.webp` content-negotiated sidecars (`static_release_plugin.rs`), and per-project GCRA rate limits (`admin_plugin.rs`, `compiler/`).
-- Routes REST/GraphQL to tenant Postrust (`:310x`), Auth to GoTrue (`:410x`), Realtime to `supacloud-realtime-gateway` (`:4000`), and Functions/Storage to `supacloud-data-gateway` (`:9112`).
+- Resolves headerless custom domains and distributed CAS-synced ACME/TLS assets, routing REST/GraphQL to tenant Postrust (`:310x`), Auth (`/auth/v1/*` & `/realms/{ref}/*`) to shared multi-realm FerrisKey (`:3333`) & `auth-broker`, Realtime to pure-Rust `pgoutput` `supacloud-realtime-gateway` (`:4000`), and Functions/Storage to `supacloud-data-gateway` (`:9112`).
 
 ## Crate Metadata
 

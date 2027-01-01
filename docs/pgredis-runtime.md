@@ -72,7 +72,40 @@ export class CatalogController {
 - **`SC4035` / `SC4105`**: Rejects weaving read-cache aspects onto non-`GET` routes or `@Command` write boundaries; ensures cache invalidation executes strictly after `next()` succeeds while preserving `Object.is` Command return identity.
 - **`SC4044` (`cache-missing-tenant-vary`)**: Fails compilation when a multi-tenant route enables read caching without tenant scoping (`varyBy: "tenant"` / verified tenant identity). At runtime, missing identity fails closed with `ASPECT_CACHE_IDENTITY_REQUIRED` instead of falling back to a shared global key.
 - **`SC4045` (`cache-tag-mismatch`)**: Cross-checks cache tag syntax and verifies that every invalidated tag corresponds to a declared read tag in the project catalog (and vice versa under `requireCacheGovernance`).
-- **`DeterministicCacheKeyOptions`**: Projects `[CacheKey]` / `[NotCacheKey]` field projections (`includeFields`, `excludeFields`, `ignoreUndefined`) into canonical key builders so harmless telemetry fields do not fragment cache hit rates.
+- **`DeterministicCacheKeyOptions`, `compiledCacheKey` (`SC4055`) & 128-Char Key Compression**: Hoists monomorphic cache-key projectors honoring `{ "x-cache-key": false }` while blocking credential/public-`@pii` leaks (`SC4055`), compresses keys above 128 chars via `compressLongCacheKey` (preserving `{slot}:` and `tenant:` prefixes), and supports `schemaVersion` plus deep-frozen L1 `freezeSnapshots`.
+
+### 2.1 `CachingProfile` Registries, Two-Tier L1+L2 `LayeredReadCacheStore`, Cascading Tag DAG (`SC4057`), & Cluster `{hashTag}` Co-location
+
+For read-heavy multi-tenant workloads, `@supacloud/app` and `@supacloud/compiler` provide full compile-time and runtime multi-tier caching topologies (`Metalama.Patterns.Caching 2026.1`–`2027.0` parity):
+
+1. **Named `CachingProfile` & Stampede Lock Budgets (`SC4056`)**: Declare profiles under `supacloud.config.ts#cacheGovernance.profiles` and bind `CACHING_PROFILES` + `CACHE_LOCK_MANAGER`. `profileReadCacheAspect({ profile: "hot-catalog" })` folds profile defaults at compile time (`SC4056`) while supporting `isEnabled` bypass, `slidingExpirationSeconds`, `isOverloaded` SWR refresh backoff, and double-checked `acquireLockTimeoutMs` + `onLockTimeout: "throw" | "bypass" | "serve-stale"`.
+2. **Two-Tier L1+L2 `createLayeredReadCacheStore` & Cascading Tag Dependency DAG (`SC4057`)**: Mounts a short-TTL in-process L1 hot shield in front of distributed `pgredis` L2 (defaulting to `readPreference: "prefer-primary"` so lagging replicas never repopulate L1 with stale reads, and evicting L2 strictly before L1). `cacheGovernance.tagDependencies` is checked at compile time for DAG cycles and `requireTagClosure` orphan tags (`SC4057`), expanding dependent tags both statically and at runtime (`expandTransitiveCacheTags`) with bounded concurrency.
+3. **Sharded Cluster `{hashTag}` Slot Co-location & Storage Write Retry**: `createPgRedisCacheStore(client, { clusterHashTag: "catalog-shard", writeRetryAttempts: 2, writeRetryDelayMs: 5 })` co-locates data keys (`{catalog-shard}:<key>`) and tag-set keys (`{catalog-shard}:tag:<tag>`) into the exact same CRC16 hash slot—eliminating `CROSSSLOT` errors during multi-key `invalidateTag` `DEL` operations on sharded Redis / `pgredis` clusters—and absorbs transient storage I/O glitches without ever re-invoking aspect `next()`.
+
+```ts
+import {
+  createInMemoryReadCacheStore,
+  createLayeredReadCacheStore,
+  createPgRedisCacheStore,
+} from "@supacloud/app";
+
+const l2 = createPgRedisCacheStore(pgRedisClient, {
+  clusterHashTag: "catalog-shard",
+  writeRetryAttempts: 2,
+  writeRetryDelayMs: 5,
+});
+
+export const layeredCacheStore = createLayeredReadCacheStore({
+  l1: createInMemoryReadCacheStore({ freezeSnapshots: true }),
+  l2,
+  l1MaxTtlSeconds: 3,
+  readPreference: "prefer-primary",
+  invalidationMaxConcurrency: 8,
+  tagDependencies: {
+    "catalog:root": ["catalog:items", "catalog:featured"],
+  },
+});
+```
 
 ## 3. Web Console & Operator Runbook
 

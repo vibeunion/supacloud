@@ -14,7 +14,7 @@ It **does not** provide multi-node container scheduling, automatic cross-host fa
 
 ## 2. Preconditions for Moving to `pigsty` or `cluster`
 
-Transition off `podman` single-node when you require multi-host database HA, dedicated per-project `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` systemd isolation, or Kubernetes/OpenShift horizontal worker scaling.
+Transition off `podman` single-node when you require multi-host database HA, dedicated per-project `supacloud-postrust@<ref>` + shared multi-realm `supacloud-ferriskey` systemd isolation, or Kubernetes/OpenShift horizontal worker scaling.
 
 Prepare the target environment before scheduling cutover:
 

@@ -1,8 +1,8 @@
-# Tiered AOT Governance & Stage-2 Binary Derivation
+# Two-Mode PublishAot Governance & Stage-2 Binary Derivation
 
 [English](tiered-aot-governance.md) | [简体中文](tiered-aot-governance.zh-CN.md)
 
-SupaCloud aligns AOT governance with a progressive three-step adoption ladder that extends the `.NET` `PublishAot` model to Bun 1.5 JSC's embedded runtime: Stage-1 monomorphic codegen (`route-schema-aot`, `http-decoder-aot`, `response-serializer-aot`, static DI/AOP) runs in every mode; the setting governs fallback strictness, build-time static analysis, Feature Switch trimming, and native AOT compilation while keeping application releases portable, immutable, and free of runtime dynamic code generation (`eval`, `new Function`, `node:vm`, dynamic `import()`, or method proxies).
+SupaCloud mirrors the `.NET <PublishAot>` model on Bun 1.5 JSC's embedded runtime with a **two-mode primary delivery contract** (`publishAot: false` -> hosted `js-bundle` FTL JIT vs. `publishAot: true` -> hosted 100% static `native-aot`; legacy 3-tier `l1-balanced` / `l2-strict` / `l3-native-aot` is physically retired), paired with an optional local CLI migration diagnostic bridge (`publishAot: "compatible"` + `explain-aot`) for isolating third-party slow paths before flipping `publishAot: true`. Stage-1 monomorphic codegen (`route-schema-aot`, `http-decoder-aot`, `response-serializer-aot`, static SQL row mappers, and static DI/AOP) runs in every mode while keeping application releases portable, immutable, and free of runtime dynamic code generation (`eval`, `new Function`, `node:vm`, dynamic `import()`, or method proxies).
 
 ## 1. Layered Architecture
 
@@ -15,21 +15,22 @@ SupaCloud aligns AOT governance with a progressive three-step adoption ladder th
 
 Feature switches map directly to `.NET Native AOT` equivalents: `bun-native` (`CreateSlimBuilder`), `__SUPACLOUD_PURE_AOT__=true` (no reflection fallback), `--disallow-code-generation-from-strings=strict` (`IsDynamicCodeSupported=false`), `--trim-locales=en` (`InvariantGlobalization=true`), and `--no-compile-function-source --sourcemap=external` (`StripSymbols=true`).
 
-## 2. Project Configuration (`publishAot` / `aotProfile`)
+## 2. Two-Mode Project Configuration (`publishAot`) & Optional Local Diagnostic Bridge
 
-Configure `publishAot` (or `aotProfile`) in `supacloud.config.ts`:
+Configure `publishAot` in `supacloud.config.ts` (boolean contract aligned with `.NET <PublishAot>`):
 
 ```ts
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  // false ("compatible" JIT) -> "compatible" ("aot-compatible" Hybrid AOT) -> true ("strict" Native AOT)
-  publishAot: "compatible",
+  // Two-mode primary contract: false (default js-bundle JIT) | true (100% static native-aot)
+  // Optional local CLI migration diagnostic bridge: "compatible" (splits SC4108 hard blockers vs soft slow-paths)
+  publishAot: false,
   governance: "standard",
 });
 ```
 
-- **Progressive 3-step adoption ladder**: teams migrate `publishAot: false` (`"compatible"`) -> `publishAot: "compatible"` (`"aot-compatible"`) -> `publishAot: true` (`"strict"`).
+- **Two-mode hosted delivery + optional local migration diagnostic bridge**: hosted production targets execute strictly in two modes—`js-bundle` (`publishAot: false`) or `native-aot` (`publishAot: true`, plus config-time `"auto"` promotion when `bundle/index.aot.ts` is verified); projects auditing unverified third-party dependencies locally before enabling `publishAot: true` can temporarily set `publishAot: "compatible"` alongside `explain-aot`.
 - Under `publishAot: "compatible"` (`aotProfile: "aot-compatible"`), weakening `warnOnAotFallback`, `omitRuntimeSchemas`, `generateRouteValidators`, `generateRouteDecoders`, or `generateResponseSerializers` fails validation immediately; setting `pureAot: true` also requires `requireStaticAot: true`.
 - Under `publishAot: true` (`aotProfile: "strict"`), weakening any static AOT invariant (`requireStaticAot: false`, `omitRuntimeSchemas: false`, `pureAot: false`, `generateRouteValidators: false`, `generateRouteDecoders: false`, `generateResponseSerializers: false`) fails configuration validation immediately.
 - Conflicting combinations (`publishAot: true` with `"compatible"`/`"aot-compatible"`, `publishAot: "compatible"` with `"compatible"`/`"strict"`, or `publishAot: false` with `"aot-compatible"`/`"strict"`) fail validation immediately.
@@ -83,7 +84,7 @@ Alongside the closed zero-eval platform shim allowlist (`KNOWN_ZERO_EVAL_PACKAGE
    - Configured via `ArchitectureRule` `kind: "require-monomorphic-aot-shapes"` or `fabric.verify.requireMonomorphicAotShapes: true`.
    - Flags `delete obj.prop` dictionary-mode transitions and divergent `return { ... }` property key ordering within a function scope, offering side-effect-checked `canonicalize_object_shape` AST quickfixes plus `compileCanonicalObjectMaterializer` (`packages/compiler/src/typebox-aot.ts`) for I/O boundaries.
 4. **Anti-Weakening Ratchets (`SC4230` & `SC4235`)**:
-   - `SC4230` enforces monotonic 3-step AOT progression (`compatible`/`publishAot: false` [1] -> `aot-compatible`/`publishAot: "compatible"` [2] -> `strict`/`publishAot: true` [3]), rejecting any downgrade from rank >= 2, disabling `pureAot` / `requireStaticAot` / `warnOnAotFallback`, weakening `forbid-legacy-aot-packages` / `require-monomorphic-aot-shapes` rules (or widening `allowPackages` / `allowModules`), or dropping `forbidLegacyAotPackages` / `requireMonomorphicAotShapes` from project/`@Module`/`@Controller` fabrics.
+   - `SC4230` enforces monotonic `publishAot` strictness progression (`publishAot: false` [1] -> optional diagnostic bridge `publishAot: "compatible"` [2] -> `publishAot: true` [3]), rejecting any downgrade from rank >= 2, disabling `pureAot` / `requireStaticAot` / `warnOnAotFallback`, weakening `forbid-legacy-aot-packages` / `require-monomorphic-aot-shapes` rules (or widening `allowPackages` / `allowModules`), or dropping `forbidLegacyAotPackages` / `requireMonomorphicAotShapes` from project/`@Module`/`@Controller` fabrics.
    - `SC4235` rejects newly added non-waived routes/jobs that raise the net AOT fallback count against baseline.
 
 Enforcing references: `packages/compiler/src/config.ts` (`resolveEffectiveAotGovernanceProfile`), `packages/compiler/src/delivery-bundle.ts` (`tryEmitPureAotTsBundle`), `packages/compiler/src/standalone-binary.ts` (`AOT_DELIVERY_TIERS`, `compileDerivedDeliveryBinary`, `checkBunAotCompatibility`, `explainBunAotSlowPaths`, `parseBunAotExplainJsonOutput`), `packages/compiler/src/zero-eval-package-shims.ts` (`KNOWN_ZERO_EVAL_PACKAGE_SHIMS`), `packages/compiler/src/aot-compat-lint.ts` (`SC4108`, `isHardAotRuntimeBlockerPackage`), `packages/compiler/src/aot-compat-registry.ts` (`AOT_ESM_FIRST_CONDITIONS`, `AOT_ES3_NATIVE_SHIM_REGISTRY`, `BACKEND_LEGACY_AOT_PACKAGE_CATALOG`), `packages/compiler/src/typebox-aot.ts` (`compileCanonicalObjectMaterializer`), `packages/compiler/src/governance-ratchet.ts` (`SC4230`, `SC4235`), `crates/opsd/src/application_release.rs` (`ReleaseTargetAotCapability`), and `crates/opsd/src/stage2_derivation.rs` (`ApplicationDeliveryTier`).

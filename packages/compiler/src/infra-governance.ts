@@ -4,15 +4,26 @@ import {
   type DeclarativeStorageBucketSpec,
   type OutboxModelSpec,
 } from "@supacloud/db";
+import { validateReadCacheKeyContracts } from "./cache-and-invariant-aot";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
 import { routeSchemaGraphKey } from "./route-schema-aot";
-import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode } from "./types";
-import { joinRoutePaths } from "./util";
+import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode, StaticAspectJsonValue } from "./types";
+import { findClosestMatch, joinRoutePaths } from "./util";
 
-const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect", "injectableReadCacheAspect"]);
+const READ_CACHE_ASPECT_NAMES = new Set([
+  "readCacheAspect",
+  "createReadCacheAspect",
+  "injectableReadCacheAspect",
+  "profileReadCacheAspect",
+  "requestMemoizeAspect",
+  "createRequestMemoizeAspect",
+]);
 const CACHE_INVALIDATION_ASPECT_NAMES = new Set(["cacheInvalidationAspect", "createCacheInvalidationAspect", "injectableCacheInvalidationAspect"]);
 const IMAGE_PRESET_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const CACHE_PROFILE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const VALID_CACHE_LOCK_TIMEOUT_MODES = new Set(["throw", "bypass", "serve-stale"]);
+const VALID_CACHE_VARY_BY = new Set(["tenant", "principal", "public"]);
 const BUCKET_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 const CACHE_TAG_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const MIME_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/(?:[a-z0-9!#$&^_.+-]+|\*)$/i;
@@ -44,11 +55,43 @@ export interface ImagePresetSpec {
 
 export type StorageBucketContractSpec = DeclarativeStorageBucketSpec;
 
+export type CacheLockTimeoutMode = "throw" | "bypass" | "serve-stale";
+
+/**
+ * Compile-time `CachingProfile` contract (`Metalama.Patterns.Caching.CachingProfile` alignment)
+ * verified by `SC4056` (`invalid-cache-profile`) and `SC4230` governance ratchet.
+ */
+export interface CacheProfileContractSpec {
+  readonly isEnabled?: boolean;
+  readonly ttlSeconds?: number;
+  readonly slidingExpirationSeconds?: number;
+  readonly staleWhileRevalidateSeconds?: number;
+  readonly staleIfError?: boolean;
+  readonly singleflight?: boolean;
+  readonly varyBy?: "tenant" | "principal" | "public";
+  readonly allowSharedPublicCache?: boolean;
+  readonly tags?: readonly string[];
+  readonly maxKeyLength?: number;
+  readonly schemaVersion?: string | number;
+  readonly freezeSnapshots?: boolean;
+  readonly onStoreError?: "bypass" | "throw";
+  readonly acquireLockTimeoutMs?: number;
+  readonly onLockTimeout?: CacheLockTimeoutMode;
+}
+
 export interface CacheGovernanceOptions {
   /** Require invalidated cache tags to resolve to a read tag, allowed tag, or catalog model/table tag (`SC4045`). */
   readonly requireTagClosure?: boolean;
   /** Additional known cache tag names/prefixes recognized by `requireTagClosure`. */
   readonly allowedTags?: readonly string[];
+  /** Named `CachingProfile` contracts verified by `SC4056` and statically merged into matching `profile` aspect options. */
+  readonly profiles?: Readonly<Record<string, CacheProfileContractSpec>>;
+  /**
+   * Directed acyclic cache tag dependency graph (`parentTag -> dependentTags`) (`Metalama.Patterns.Caching`
+   * `CacheItem.Dependencies` equivalent). Validated for DAG acyclicity (`SC4057`) and statically expanded
+   * across `invalidateTags` / `cacheInvalidationAspect` before AOT codegen.
+   */
+  readonly tagDependencies?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface QueueGovernanceOptions {
@@ -140,9 +183,81 @@ function validateCacheTagToken(
   }
 }
 
+export function expandCompileTimeCacheTags(
+  rootTags: readonly string[],
+  tagDependencies: Readonly<Record<string, readonly string[]>> | undefined,
+): string[] {
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  for (const raw of rootTags) {
+    const tag = raw.trim();
+    if (tag.length > 0 && !visited.has(tag)) {
+      visited.add(tag);
+      queue.push(tag);
+    }
+  }
+  if (!tagDependencies) return queue;
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++]!;
+    const children = Object.hasOwn(tagDependencies, current) ? tagDependencies[current] : undefined;
+    if (!children) continue;
+    for (const rawChild of children) {
+      const child = rawChild.trim();
+      if (child.length > 0 && !visited.has(child)) {
+        visited.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return queue;
+}
+
+function detectCacheTagDependencyCycles(
+  tagDependencies: Readonly<Record<string, readonly string[]>>,
+): string[][] {
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+  const seenCycleKeys = new Set<string>();
+
+  const visit = (node: string): void => {
+    state.set(node, 1);
+    stack.push(node);
+    const children = Object.hasOwn(tagDependencies, node) ? (tagDependencies[node] ?? []) : [];
+    for (const rawChild of children) {
+      const child = rawChild.trim();
+      if (!child) continue;
+      const childState = state.get(child) ?? 0;
+      if (childState === 1) {
+        const idx = stack.indexOf(child);
+        const cyclePath = [...stack.slice(idx >= 0 ? idx : 0), child];
+        const canonical = cyclePath.join("->");
+        if (!seenCycleKeys.has(canonical)) {
+          seenCycleKeys.add(canonical);
+          cycles.push(cyclePath);
+        }
+      } else if (childState === 0 && Object.hasOwn(tagDependencies, child)) {
+        visit(child);
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+  };
+
+  for (const key of Object.keys(tagDependencies).sort()) {
+    const trimmed = key.trim();
+    if (!trimmed) continue;
+    if ((state.get(trimmed) ?? 0) === 0) {
+      visit(trimmed);
+    }
+  }
+  return cycles;
+}
+
 /**
  * Compile-time infrastructure contract validation executed inside `validateGraph`
- * (`SC4044`, `SC4045` syntax pass, `SC4046`, `SC4047`, `SC4050`).
+ * (`SC4044`, `SC4045` syntax pass, `SC4046`, `SC4047`, `SC4050`, `SC4057`).
  */
 export function validateInfraOperationContracts(
   graph: ApplicationGraph,
@@ -152,6 +267,65 @@ export function validateInfraOperationContracts(
   const resourceKindByName = new Map(
     (graph.resources ?? []).map((r) => [r.name, r.kind] as const),
   );
+  const declaredTagDependencies = options?.cacheGovernance?.tagDependencies;
+  if (declaredTagDependencies !== undefined) {
+    for (const [parentTag, dependents] of Object.entries(declaredTagDependencies)) {
+      if (parentTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(parentTag) || parentTag.includes("*")) {
+        pushDiag(
+          diagnostics,
+          "cache-tag-dependency-cycle",
+          "SC4057",
+          `cacheGovernance.tagDependencies declares invalid parent cache tag ${JSON.stringify(parentTag)}.`,
+          "Use non-empty literal cache tags without wildcards (\"*\") or control characters.",
+          "supacloud.config.ts",
+        );
+      }
+      for (const childTag of dependents) {
+        if (childTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(childTag) || childTag.includes("*")) {
+          pushDiag(
+            diagnostics,
+            "cache-tag-dependency-cycle",
+            "SC4057",
+            `cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] declares invalid dependent cache tag ${JSON.stringify(childTag)}.`,
+            "Use non-empty literal cache tags without wildcards (\"*\") or control characters.",
+            "supacloud.config.ts",
+          );
+        }
+      }
+    }
+    for (const cycle of detectCacheTagDependencyCycles(declaredTagDependencies)) {
+      pushDiag(
+        diagnostics,
+        "cache-tag-dependency-cycle",
+        "SC4057",
+        `cacheGovernance.tagDependencies contains a dependency cycle: ${cycle.join(" -> ")}.`,
+        "Break the cycle so cacheGovernance.tagDependencies forms a strict directed acyclic graph (DAG).",
+        "supacloud.config.ts",
+      );
+    }
+  }
+  const declaredCacheProfiles = options?.cacheGovernance?.profiles;
+  const declaredProfileNames = declaredCacheProfiles ? Object.keys(declaredCacheProfiles) : [];
+  if (declaredCacheProfiles !== undefined) {
+    for (const [profileName, spec] of Object.entries(declaredCacheProfiles)) {
+      if (!CACHE_PROFILE_NAME_RE.test(profileName)) {
+        pushDiag(
+          diagnostics,
+          "invalid-cache-profile",
+          "SC4056",
+          `cacheGovernance.profiles declares invalid profile name ${JSON.stringify(profileName)}.`,
+          "Use 1-64 characters matching [A-Za-z_][A-Za-z0-9_.-]* (e.g. \"catalog\" or \"shortLived\").",
+          "supacloud.config.ts",
+        );
+      }
+      validateCacheProfileSpecFields(
+        `cacheGovernance.profiles[${JSON.stringify(profileName)}]`,
+        spec as unknown as Record<string, unknown>,
+        "supacloud.config.ts",
+        diagnostics,
+      );
+    }
+  }
 
   for (const mod of graph.modules) {
     const modAspects = mod.aspects ?? [];
@@ -205,8 +379,50 @@ export function validateInfraOperationContracts(
                 asp.file ?? ctrl.file,
               );
             }
+            if (cfg) {
+              validateCacheProfileSpecFields(
+                `${opLabel} (${asp.name})`,
+                cfg,
+                asp.file ?? ctrl.file,
+                diagnostics,
+                true,
+              );
+            }
+            const rawProfile = cfg?.["profile"];
+            let matchedProfile: CacheProfileContractSpec | undefined;
+            if (rawProfile !== undefined) {
+              if (typeof rawProfile !== "string" || !CACHE_PROFILE_NAME_RE.test(rawProfile.trim())) {
+                pushDiag(
+                  diagnostics,
+                  "invalid-cache-profile",
+                  "SC4056",
+                  `${opLabel} (${asp.name}) configures invalid cache profile identifier ${JSON.stringify(rawProfile)}.`,
+                  "Specify a non-empty profile identifier matching [A-Za-z_][A-Za-z0-9_.-]* declared in cacheGovernance.profiles.",
+                  asp.file ?? ctrl.file,
+                );
+              } else {
+                const trimmedProfile = rawProfile.trim();
+                if (declaredCacheProfiles !== undefined) {
+                  if (!Object.hasOwn(declaredCacheProfiles, trimmedProfile)) {
+                    const closest = findClosestMatch(trimmedProfile, declaredProfileNames);
+                    const hint = closest ? ` Did you mean "${closest}"?` : "";
+                    pushDiag(
+                      diagnostics,
+                      "invalid-cache-profile",
+                      "SC4056",
+                      `${opLabel} (${asp.name}) references undeclared cache profile "${trimmedProfile}".${hint}`,
+                      `Register "${trimmedProfile}" in cacheGovernance.profiles in supacloud.config.ts or fix the profile name.`,
+                      asp.file ?? ctrl.file,
+                    );
+                  } else {
+                    matchedProfile = declaredCacheProfiles[trimmedProfile];
+                  }
+                }
+              }
+            }
             const varyBy = cfg?.["varyBy"];
-            const allowShared = cfg?.["allowSharedPublicCache"] === true;
+            const allowShared =
+              cfg?.["allowSharedPublicCache"] === true || matchedProfile?.allowSharedPublicCache === true;
             if (effectiveAuth !== "public" && varyBy === "public" && !allowShared) {
               pushDiag(
                 diagnostics,
@@ -214,6 +430,20 @@ export function validateInfraOperationContracts(
                 "SC4044",
                 `${opLabel} (auth="${effectiveAuth}") sets read-cache varyBy: "public" without allowSharedPublicCache: true, risking cross-tenant cache poisoning.`,
                 `Use varyBy: "tenant" or "principal", or explicitly opt in with allowSharedPublicCache: true only for strictly non-sensitive shared payloads.`,
+                asp.file ?? ctrl.file,
+              );
+            } else if (
+              effectiveAuth !== "public"
+              && varyBy === undefined
+              && matchedProfile?.varyBy === "public"
+              && !allowShared
+            ) {
+              pushDiag(
+                diagnostics,
+                "invalid-cache-profile",
+                "SC4056",
+                `${opLabel} (auth="${effectiveAuth}") inherits varyBy: "public" from cache profile "${String(rawProfile)}" without allowSharedPublicCache: true.`,
+                `Override varyBy: "tenant" / "principal" on ${asp.name}, use a tenant-scoped profile, or explicitly set allowSharedPublicCache: true.`,
                 asp.file ?? ctrl.file,
               );
             }
@@ -501,6 +731,7 @@ export function validateInfraOperationContracts(
     }
   }
 
+  diagnostics.push(...validateReadCacheKeyContracts(graph));
   return diagnostics;
 }
 
@@ -594,6 +825,14 @@ export function validateInfraDeepGovernance(input: {
   const { graph, options, catalog, zmodelText } = input;
   const zmodelFile = input.zmodelFile ?? "schema.zmodel";
   const diagnostics: Diagnostic[] = [];
+  if (catalog || zmodelText) {
+    diagnostics.push(
+      ...validateReadCacheKeyContracts(graph, catalog, {
+        catalogPiiOnly: true,
+        ...(zmodelText !== undefined ? { zmodelSource: zmodelText } : {}),
+      }),
+    );
+  }
 
   // 1. SC4045 closure check
   const moduleEnablesTagClosure = graph.modules.some((mod) => {
@@ -602,6 +841,11 @@ export function validateInfraDeepGovernance(input: {
   });
   if (options?.cacheGovernance?.requireTagClosure === true || moduleEnablesTagClosure) {
     const readTags = new Set<string>(options?.cacheGovernance?.allowedTags ?? []);
+    for (const profileSpec of Object.values(options?.cacheGovernance?.profiles ?? {})) {
+      for (const t of profileSpec.tags ?? []) {
+        if (t.trim().length > 0) readTags.add(t);
+      }
+    }
     const catalogTableNames = new Set<string>();
     for (const model of catalog?.models ?? []) {
       if (model.ignored) continue;
@@ -624,6 +868,44 @@ export function validateInfraDeepGovernance(input: {
               }
             }
           }
+        }
+      }
+    }
+
+    const tagDeps = options?.cacheGovernance?.tagDependencies;
+    if (tagDeps !== undefined) {
+      for (const [parentTag, dependents] of Object.entries(tagDeps)) {
+        const trimmedParent = parentTag.trim();
+        const nonEmptyChildren = dependents.map((d) => d.trim()).filter((d) => d.length > 0);
+        if (
+          trimmedParent.length > 0
+          && nonEmptyChildren.length === 0
+          && !tagMatchesKnownReadTags(trimmedParent, readTags, catalogTableNames)
+        ) {
+          pushDiag(
+            diagnostics,
+            "cache-tag-dependency-cycle",
+            "SC4057",
+            `cacheGovernance.tagDependencies declares orphan parent tag "${trimmedParent}" with no dependent tags and no matching read tag, allowedTags entry, or catalog table/model.`,
+            `Bind "${trimmedParent}" to valid read cache tags, add it to cacheGovernance.allowedTags, or remove the empty entry.`,
+            "supacloud.config.ts",
+          );
+        }
+        for (const child of nonEmptyChildren) {
+          const isIntermediateParent = Object.hasOwn(tagDeps, child) && (tagDeps[child]?.length ?? 0) > 0;
+          if (!isIntermediateParent && !tagMatchesKnownReadTags(child, readTags, catalogTableNames)) {
+            pushDiag(
+              diagnostics,
+              "cache-tag-dependency-cycle",
+              "SC4057",
+              `cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] references orphan dependent tag "${child}", which matches no declared read tag, allowedTags entry, or catalog table/model.`,
+              `Attach "${child}" to a read route / readCacheAspect, register it in cacheGovernance.allowedTags, or fix the typo.`,
+              "supacloud.config.ts",
+            );
+          }
+        }
+        if (trimmedParent.length > 0 && nonEmptyChildren.length > 0) {
+          readTags.add(trimmedParent);
         }
       }
     }
@@ -1105,4 +1387,228 @@ export function renderImagePresetsModule(presets: readonly ImagePresetSpec[]): s
     "}",
     "",
   ].join("\n");
+}
+
+function validateCacheProfileSpecFields(
+  ownerLabel: string,
+  spec: Record<string, unknown>,
+  file: string,
+  diagnostics: Diagnostic[],
+  skipLegacyTtlAndSwr = false,
+): void {
+  if (!skipLegacyTtlAndSwr) {
+    const ttl = spec["ttlSeconds"];
+    if (ttl !== undefined && (typeof ttl !== "number" || !Number.isFinite(ttl) || ttl <= 0)) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid ttlSeconds (${String(ttl)}).`,
+        "Set ttlSeconds to a finite positive number (e.g. 60).",
+        file,
+      );
+    }
+    const swr = spec["staleWhileRevalidateSeconds"];
+    if (swr !== undefined && (typeof swr !== "number" || !Number.isFinite(swr) || swr < 0)) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid staleWhileRevalidateSeconds (${String(swr)}).`,
+        "Set staleWhileRevalidateSeconds to a non-negative finite number.",
+        file,
+      );
+    }
+    const varyBy = spec["varyBy"];
+    if (varyBy !== undefined && (typeof varyBy !== "string" || !VALID_CACHE_VARY_BY.has(varyBy))) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid varyBy (${JSON.stringify(varyBy)}).`,
+        'Use varyBy: "tenant" | "principal" | "public".',
+        file,
+      );
+    }
+    for (const tag of readStaticTags(spec)) {
+      validateCacheTagToken(tag, ownerLabel, file, undefined, diagnostics);
+    }
+  }
+  const sliding = spec["slidingExpirationSeconds"];
+  if (sliding !== undefined && (typeof sliding !== "number" || !Number.isFinite(sliding) || sliding <= 0)) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid slidingExpirationSeconds (${String(sliding)}).`,
+      "Set slidingExpirationSeconds to a finite positive number (e.g. 30).",
+      file,
+    );
+  }
+  const lockTimeout = spec["acquireLockTimeoutMs"];
+  if (lockTimeout !== undefined && (typeof lockTimeout !== "number" || !Number.isFinite(lockTimeout) || lockTimeout < 0)) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid acquireLockTimeoutMs (${String(lockTimeout)}).`,
+      "Set acquireLockTimeoutMs to a non-negative finite millisecond budget.",
+      file,
+    );
+  }
+  const onLockTimeout = spec["onLockTimeout"];
+  if (
+    onLockTimeout !== undefined
+    && (typeof onLockTimeout !== "string" || !VALID_CACHE_LOCK_TIMEOUT_MODES.has(onLockTimeout))
+  ) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid onLockTimeout (${JSON.stringify(onLockTimeout)}).`,
+      'Use onLockTimeout: "throw" | "bypass" | "serve-stale".',
+      file,
+    );
+  }
+}
+
+export function validateCacheGovernanceConfig(raw: unknown): void {
+  if (!isPlainRecord(raw)) {
+    throw new Error("cacheGovernance must be a plain object.");
+  }
+  const profiles = raw["profiles"];
+  if (profiles !== undefined) {
+    if (!isPlainRecord(profiles)) {
+      throw new Error("cacheGovernance.profiles must be a record mapping profile names to CacheProfileContractSpec.");
+    }
+    for (const [name, spec] of Object.entries(profiles)) {
+      if (!CACHE_PROFILE_NAME_RE.test(name)) {
+        throw new Error(`Invalid cacheGovernance.profiles key ${JSON.stringify(name)}.`);
+      }
+      if (!isPlainRecord(spec)) {
+        throw new Error(`cacheGovernance.profiles[${JSON.stringify(name)}] must be an object.`);
+      }
+    }
+  }
+  const tagDependencies = raw["tagDependencies"];
+  if (tagDependencies !== undefined) {
+    if (!isPlainRecord(tagDependencies)) {
+      throw new Error("cacheGovernance.tagDependencies must be a plain object mapping parent tags to string[] dependent tags.");
+    }
+    for (const [parentTag, children] of Object.entries(tagDependencies)) {
+      if (parentTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(parentTag) || parentTag.includes("*")) {
+        throw new Error(`Invalid parent cache tag ${JSON.stringify(parentTag)} in cacheGovernance.tagDependencies.`);
+      }
+      if (!Array.isArray(children) || !children.every((c) => typeof c === "string" && c.trim().length > 0 && !CACHE_TAG_CONTROL_RE.test(c) && !c.includes("*"))) {
+        throw new Error(`cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] must be an array of valid non-wildcard tag strings.`);
+      }
+    }
+  }
+}
+
+function mergeProfileIntoAspectRef(
+  asp: AspectRefNode,
+  profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined,
+  tagDependencies: Readonly<Record<string, readonly string[]>> | undefined,
+): AspectRefNode {
+  let next = asp;
+  if (profiles && READ_CACHE_ASPECT_NAMES.has(next.name)) {
+    const cfg = readAspectConfigRecord(next);
+    const rawProfile = cfg?.["profile"];
+    if (typeof rawProfile === "string") {
+      const profileName = rawProfile.trim();
+      if (Object.hasOwn(profiles, profileName)) {
+        const profileSpec = profiles[profileName];
+        if (profileSpec) {
+          const mergedRecord: Record<string, StaticAspectJsonValue> = {};
+          for (const [k, v] of Object.entries(profileSpec)) {
+            if (v !== undefined) {
+              mergedRecord[k] = Array.isArray(v) ? [...v] : (v as StaticAspectJsonValue);
+            }
+          }
+          for (const [k, v] of Object.entries(cfg ?? {})) {
+            if (v !== undefined) {
+              mergedRecord[k] = v as StaticAspectJsonValue;
+            }
+          }
+          const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(next.factoryArgs?.slice(1) ?? [])];
+          next = {
+            ...next,
+            factoryArgs: nextArgs,
+            expression: `${next.name}(${JSON.stringify(mergedRecord)})`,
+          };
+        }
+      }
+    }
+  }
+  if (tagDependencies && Object.keys(tagDependencies).length > 0 && CACHE_INVALIDATION_ASPECT_NAMES.has(next.name)) {
+    const cfg = readAspectConfigRecord(next);
+    const staticTags = readStaticTags(cfg);
+    if (cfg && staticTags.length > 0) {
+      const expanded = expandCompileTimeCacheTags(staticTags, tagDependencies);
+      if (expanded.length !== staticTags.length || expanded.some((t, idx) => t !== staticTags[idx])) {
+        const mergedRecord: Record<string, StaticAspectJsonValue> = {};
+        for (const [k, v] of Object.entries(cfg)) {
+          if (v !== undefined) {
+            mergedRecord[k] = v as StaticAspectJsonValue;
+          }
+        }
+        mergedRecord["tags"] = expanded;
+        const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(next.factoryArgs?.slice(1) ?? [])];
+        next = {
+          ...next,
+          factoryArgs: nextArgs,
+          expression: `${next.name}(${JSON.stringify(mergedRecord)})`,
+        };
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * Statically folds `cacheGovernance.profiles[profile]` defaults and transitively
+ * expands `cacheGovernance.tagDependencies` across `route.invalidateTags` and
+ * `cacheInvalidationAspect({ tags })` before AOT codegen.
+ */
+export function applyCompileTimeCacheProfiles(
+  graph: ApplicationGraph,
+  profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined,
+  tagDependencies?: Readonly<Record<string, readonly string[]>>,
+): ApplicationGraph {
+  const hasProfiles = Boolean(profiles && Object.keys(profiles).length > 0);
+  const hasTagDeps = Boolean(tagDependencies && Object.keys(tagDependencies).length > 0);
+  if (!hasProfiles && !hasTagDeps) return graph;
+  const transformAspects = (aspects: readonly AspectRefNode[] | undefined) =>
+    aspects ? aspects.map((a) => mergeProfileIntoAspectRef(a, profiles, tagDependencies)) : undefined;
+  return {
+    ...graph,
+    modules: graph.modules.map((mod) => ({
+      ...mod,
+      ...(mod.aspects ? { aspects: transformAspects(mod.aspects)! } : {}),
+      controllers: mod.controllers.map((ctrl) => ({
+        ...ctrl,
+        ...(ctrl.aspects ? { aspects: transformAspects(ctrl.aspects)! } : {}),
+        routes: ctrl.routes.map((route) => ({
+          ...route,
+          ...(hasTagDeps && route.invalidateTags && route.invalidateTags.length > 0
+            ? { invalidateTags: expandCompileTimeCacheTags(route.invalidateTags, tagDependencies) }
+            : {}),
+          ...(route.aspects ? { aspects: transformAspects(route.aspects)! } : {}),
+        })),
+      })),
+      commands: mod.commands.map((cmd) => ({
+        ...cmd,
+        ...(cmd.aspects ? { aspects: transformAspects(cmd.aspects)! } : {}),
+      })),
+      ...(mod.jobs
+        ? {
+            jobs: mod.jobs.map((job) => ({
+              ...job,
+              ...(job.aspects ? { aspects: transformAspects(job.aspects)! } : {}),
+            })),
+          }
+        : {}),
+    })),
+  };
 }

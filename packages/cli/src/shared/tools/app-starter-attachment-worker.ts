@@ -131,12 +131,11 @@ export async function createDeliveryWorker(modules: CompiledModule[], lifecycle:
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
   const host = createBunSqlHost({ max: 4, connectionTimeout: 5 });
-  const pool = host.pool;
   let closing: Promise<void> | undefined;
   const closePool = () => closing ??= host.close();
   try {
     const worker = await createReviewAttachmentWorker({
-      database: createBunCommandDatabase(pool), service, projectId: settings.projectId,
+      database: createBunCommandDatabase(host.pool), service, projectId: settings.projectId,
       tenantId: settings.tenantId, modules, workerId: settings.workerId,
       workflows: new SupaCloudWorkflowsClient(service), queueOwnership: "exclusive-review-attachments",
       onExecution: createReviewWorkerObserver(settings.workerId),

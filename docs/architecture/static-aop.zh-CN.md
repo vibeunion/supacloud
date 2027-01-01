@@ -4,7 +4,7 @@
 
 状态：**FROZEN**。已实现的静态切面与 Angular 风格构造器依赖注入契约保持语义冻结，禁止新增运行期切点发现、方法代理、反射容器或新的 Angular 浏览器面 API。`@supacloud/app` 与 `@supacloud/app/core` 不导入 `@angular/core`；打包期 external 兼容桥仅隔离在 `@supacloud/app/runtime`。`createApplication` 不包含 `injector` 字段。
 
-日常功能开发请从[应用开发框架手册](../application-framework.zh-CN.md)进入；编译期 Fabric、7 层级联与架构上限见 [metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)；三档渐进式 AOT 交付规范见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)。
+日常功能开发请从[应用开发框架手册](../application-framework.zh-CN.md)进入；编译期 Fabric、8 层级联与架构上限见 [metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)；与 `.NET Metalama`、`NestJS`、`AdonisJS`、`Elysia + IoC` 的 16 维 AOP 对比及同场景代码对照见[框架架构对比第 5 节](../framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)；双模式 PublishAot 与 Stage-2 二进制派生规范见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)。
 
 ## 设计基准
 
@@ -19,7 +19,7 @@ Bun Standalone 默认字节码模式（`--compile --bytecode --trim --format=esm
 
 | 参考体系 | 落地范围 | 明确排除项 |
 | --- | --- | --- |
-| **Metalama（主参考）** | 7 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric`（`match -> verify + weave`）、`defineStaticAspect`、`defineInjectableAspect`、`ctx.target`、`requires`、拓扑排序与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
+| **Metalama（主参考）** | 8 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric` / `defineControllerFabric`（`match -> verify + weave`）、`defineStaticAspect*`、`defineInjectableAspect*`、`ctx.target`、`requires`、`conflictsWith`、拓扑排序、机械化证伪与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
 | Micronaut（辅助） | 编译期语义分析、依赖图校验、直接 `new` 工厂与固定切面调用链 | 不引入 JVM 动态代理类或透明私有方法拦截 |
 | NestJS | 按业务领域组织 `@Module` / Provider / `@Controller`，默认私有、显式 `exports` | 不引入运行时反射容器或服务端 RxJS 拦截器管道 |
 | Angular | 构造参数 Token、`@Optional()` / `@Self()` / `@SkipSelf()`、`providedIn: "root"`、`useExisting`、`multi: true` 与确定性销毁钩子 | 不在服务端请求路径使用 DOM injector、运行期 `inject()` 或跨模块隐式作用域冒泡 |
@@ -69,5 +69,6 @@ HTTP / Worker / 可信 CLI
 ## 关联实现与验证入口
 
 - 执行期 continuation 与生命周期实现：`packages/app/EXECUTION.md`
-- 编译器静态 DI / AOP 回归套件：`packages/compiler/src/framework-architecture.test.ts`、`packages/compiler/src/static-di-aop.test.ts`
-- Metalama 编译期对齐与硬架构上限：[metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)
+- 编译器静态 DI / AOP 与 Metalama Waves 2–6 回归套件：`packages/compiler/src/framework-architecture.test.ts`、`packages/compiler/src/static-di-aop.test.ts`、`packages/compiler/src/metalama-ecosystem-wave2.test.ts` 至 `metalama-ecosystem-wave6.test.ts`
+- Metalama 编译期对齐与硬架构上限（260 项编译诊断 + 6 项只读编译器 MCP 工具）：[metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)
+- 五框架 16 维 AOP 支持矩阵与同场景代码对照：[framework-comparison.zh-CN.md](../framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)

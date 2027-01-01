@@ -531,3 +531,17 @@ export async function runAspectTestScenario(
     await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
+
+export {
+  parseDeclarativeAspectTestFile,
+  runAspectTestDirectory,
+  runDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
+export type {
+  AspectTestDirectoryInput,
+  AspectTestDirectoryReport,
+  DeclarativeAspectTestInput,
+  DeclarativeAspectTestResult,
+  ExpectedInlineDiagnostic,
+  ParsedDeclarativeAspectTest,
+} from "./aspect-snapshot-harness";
