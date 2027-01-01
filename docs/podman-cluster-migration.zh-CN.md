@@ -14,7 +14,7 @@ SupaCloud 的 `podman` 部署档次使用 systemd Quadlet 单元（`podman/self-
 
 ## 2. 演进至 `pigsty` 或 `cluster` 档次的前置条件
 
-当业务需要多主机数据库高可用、每项目独立的 `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` systemd 进程隔离，或基于 Kubernetes/OpenShift 的水平 Worker 扩缩容时，应按计划从 `podman` 单机档次迁出。
+当业务需要多主机数据库高可用、每项目独立的 `supacloud-postrust@<ref>` 与共享多 Realm `supacloud-ferriskey` systemd 进程隔离，或基于 Kubernetes/OpenShift 的水平 Worker 扩缩容时，应按计划从 `podman` 单机档次迁出。
 
 预约切流窗口前需先备妥目标环境：
 

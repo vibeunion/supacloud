@@ -10,8 +10,8 @@ SupaCloud is a **self-hosted multi-project application platform** for provisioni
 
 Whereas upstream self-hosted Supabase focuses on booting a single Compose project, SupaCloud closes the full multi-tenant platform engineering loop:
 
-- Every project gets its own PostgreSQL 19 database (`supa_<ref>`), dedicated database roles, isolated Postrust and GoTrue processes, `enc:v2:` HKDF-SHA256 + AAD cryptographic secret envelopes, and Pingap edge routes;
-- Pure-Rust control and data planes (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`) separate tenant lifecycle orchestration, atomic Release Sagas, zero-control-plane data routing, and background execution supervision into independent systemd cgroups;
+- Every project gets its own PostgreSQL 19 database (`supa_<ref>`, with `pgvector` enabled by default), dedicated database roles, isolated Postrust process, Zero-Fork multi-realm FerrisKey `v0.10.x` OIDC boundary (`/realms/{project_ref}`), `enc:v2:` HKDF-SHA256 + AAD cryptographic secret envelopes, and headerless custom-domain Pingap edge routes;
+- Pure-Rust control and data planes (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`, `realtime-gateway`) separate tenant lifecycle orchestration, atomic Release Sagas, zero-middleware `PeerMesh` + PG 19 CAS multi-node coordination, `pgoutput` Realtime (`Shapes` + `yrs` CRDT), `RMQTT 5.0` -> sharded PGMQ IoT ingestion, and background execution supervision into independent systemd cgroups;
 - Web Console (Svelte 5 + `@svadmin/*`) and Rust-by-default developer/operator CLIs (`supacloud`, `supacloud-admin`, `supacloudctl`) cover everyday delivery and four-plane SSH-free Day-2 operations;
 - An optional compile-time application engineering stack (`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel) shifts architecture boundaries, static DI, Metalama-style compile-time Fabrics, `.linq`/`.logdef` language extensions, 260 `SCxxxx` diagnostics (including `SC4255` B-tree index & `EXPLAIN` gates), and `FORCE ROW LEVEL SECURITY` catalog reconciliation into build time;
 - An independent pure-Rust single-file runtime (`supacloud-standalone`) embeds private Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and an `SCR1` Bun Worker inside a single portable executable for local development, per-worktree CI, and compact single-project edge hosts.
@@ -63,9 +63,9 @@ These surfaces serve distinct operational boundaries rather than interchangeable
      │  └──────┬─────────────────────────────┘
      ▼         ▼
 ┌─────────────────────┐  ┌─────────────────────────┐  ┌──────────────────────┐
-│ Postrust (:310x)    │  │ GoTrue v2.200 (:410x)   │  │ Rust Specialized Svc │
-│ Per-project process │  │ Local or SupAuth JWKS   │  │ ├─ realtime-gateway  │
-│ REST + RO GraphQL   │  │ OAuth 2.1 / China OAuth │  │ ├─ image-gateway     │
+│ Postrust (:310x)    │  │ FerrisKey v0.10 (:3333) │  │ Rust Specialized Svc │
+│ Per-project process │  │ Zero-Fork Multi-Realm   │  │ ├─ realtime-gateway  │
+│ REST + RO GraphQL   │  │ OIDC & Abyss Federation │  │ ├─ image-gateway     │
 └──────────┬──────────┘  └────────────┬────────────┘  │ └─ jit / ai-gateway  │
            ▼                          ▼               └──────────┬───────────┘
 ┌────────────────────────────────────────────────────────────────▼───────────┐
@@ -74,37 +74,37 @@ These surfaces serve distinct operational boundaries rather than interchangeable
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 3.1 Pure-Rust Control & Data Planes (`crates/*` — 29 Crates)
+### 3.1 Pure-Rust Control & Data Planes (`crates/*` — 30 Crates)
 
 The `crates/` workspace compiles with `#![forbid(unsafe_code)]` into static Linux `musl` binaries (`mimalloc` global allocator, 2 MiB thread stack); production hosts never install `rustc` or `cargo`:
 
 | Group | Core Crates | Responsibility Boundary |
 | --- | --- | --- |
-| Unified Host & Control Plane | `platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker` | Multicall platform binary, project/org RBAC BFF (`600 MiB` multi-file function bundle cap), Web Console static host, metadata DB migrations, and `enc:v2:` HKDF-SHA256 + AAD secret encryption |
-| Autonomous Release & Ops | `opsd`, `ops-tooling`, `installer`, `repo-doctor` | `127.0.0.1:9110` Release Saga v2 state machine, Stage-2 node-local binary derivation, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, host upgrade locks, Sigstore/Ed25519 verification, and pgBackRest drills |
-| High-Throughput Data Gateway | `data-gateway`, `dataplane-core`, `fs-authority` | `127.0.0.1:9112` lock-free signed tenant snapshots, constant-time `sb_*` / JWT verification, canonical `x-supacloud-project-ref`, consolidated `pgredis` zero-copy L1 cache and 4 rate limiters, Storage / TUS / Vector buckets, and `O_NOFOLLOW` atomic filesystem authority |
-| Execution & Edge Gateways | `worker-supervisor`, `edge-supervisor`, `pingap-edge`, `jit-gateway`, `ai-gateway` | `127.0.0.1:9114` worker pool supervision & quarantine (`compat_epoch >= 2`), async background jobs, Cron schedules, Webhook Outbox, managed Pingap gateway, ephemeral JIT DB proxy, and AI gateway |
-| Realtime & Media Services | `realtime-gateway`, `realtime-core`, `image-gateway`, `image-core`, `pdf-helper`, `office-converter` | Default `:4000` Rust logical-replication CDC & WebSocket Realtime gateway, imgproxy-compatible transforms, pure-Rust `candle` safetensors vision inference (zero ONNX Runtime / glibc coupling), and optional `pdfium` / Office conversion |
-| Native CLIs & Standalone | `cli`, `admin-cli`, `db-governance`, `standalone`, `contracts`, `runtime-core` | Rust-by-default `supacloud`, `supacloud-admin`, and `supacloudctl` CLIs (bridging `app *` to project-local `@supacloud/compiler`), SQL impact & DB governance CLI, single-binary `supacloud-standalone`, and cross-language wire contracts |
+| Unified Host & Control Plane | `platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker` | Multicall platform binary, project/org RBAC BFF, Zero-Fork multi-realm FerrisKey OIDC reconciliation & Abyss/WeChat/SMS RFC 8693 federation bridge, `PeerMesh` + PG 19 CAS cluster coordination, Web Console host, metadata DB migrations, and `enc:v2:` HKDF-SHA256 + AAD secret vault |
+| Autonomous Release & Ops | `opsd`, `ops-tooling`, `installer`, `repo-doctor` | `127.0.0.1:9110` Release Saga v2 state machine, two-mode Stage-2 node-local `.aot` derivation, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, host upgrade locks, Sigstore/Ed25519 verification, and pgBackRest drills |
+| High-Throughput Data Gateway | `data-gateway`, `dataplane-core`, `fs-authority` | `127.0.0.1:9112` lock-free signed tenant snapshots, headerless custom-domain & asymmetric JWKS / `sb_*` verification, causal `x-supacloud-min-lsn` read-replica offload, `pgredis` L1 + `{hashTag}` cache/rate-limits, pure-Rust `RMQTT 5.0` -> sharded PGMQ IoT bridge, Storage / TUS / Vector buckets, and `O_NOFOLLOW` atomic filesystem authority |
+| Execution & Edge Gateways | `worker-supervisor`, `edge-supervisor`, `pingap-edge`, `jit-gateway`, `ai-gateway` | `127.0.0.1:9114` region-affine worker supervision & quarantine (`compat_epoch >= 2`), async background jobs, Cron schedules, Webhook Outbox, distributed ACME/TLS CAS-synced Pingap gateway, singleflight JIT DB proxy, and CRDT usage-gossiping AI gateway |
+| Realtime & Media Services | `realtime-gateway`, `realtime-core`, `image-gateway`, `image-core`, `pdf-helper`, `office-converter` | Default `:4000` pure-Rust `pgoutput` v1 `CopyBoth` logical-replication Realtime gateway (zero `wal2json`, sub-100ms `PeerMesh` WAL slot handoff, `Shapes`, and `yrs` CRDT), imgproxy transforms, pure-Rust `candle` safetensors vision inference, and optional `pdfium` / Office conversion |
+| Native CLIs, Oxc Compiler & Standalone | `cli`, `admin-cli`, `db-governance`, `app-compiler`, `standalone`, `contracts`, `runtime-core` | Rust-by-default `supacloud`, `supacloud-admin`, and `supacloudctl` CLIs, multi-threaded Rust Oxc AST governance & `.linq`/`.logdef` lowering engine (`app-compiler`), SQL impact & DB governance CLI, single-binary `supacloud-standalone`, and cross-language wire contracts |
 
 ### 3.2 TypeScript Application Stack, Console & Runtime (`packages/*` — 22 Packages)
 
 | Group | Core Packages | Responsibility Boundary |
 | --- | --- | --- |
-| Application Declarations & Static Compiler | `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, `@supacloud/delivery`, `@supacloud/testing` | Module/Controller/Command/Job decorators, `production: true` startup gate, cancellation guards, and static aspect primitives; compatible & Native AOT codegen (`bundle/index.aot.ts` sidecar enforcement), `doctor --production`, Metalama 8-tier Fabric cascade, mechanized falsification & semantic diff, and LSP; zero-Elysia `Bun.serve` host (`@supacloud/host`); `DeliveryObject` & Stage-2 `delivery_tier` contracts |
+| Application Declarations & Static Compiler | `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, `@supacloud/delivery`, `@supacloud/testing` | Module/Controller/Command/Job decorators, `production: true` startup gate, cancellation guards, and static aspect primitives; two-mode `PublishAot` codegen (`publishAot: false | true`, `bundle/index.aot.ts` sidecar enforcement for `native-aot`), offline `aspects --html` / SARIF 2.1.0, 6 read-only compiler MCP tools, `doctor --production`, Metalama 2027.0 8-tier Fabric cascade, mechanized falsification & semantic diff, and LSP; zero-Elysia `Bun.serve` host (`@supacloud/host`); `DeliveryObject` & Stage-2 `delivery_tier` contracts |
 | Database Governance & Durable Workflows | `@supacloud/db`, `@supacloud/db-zenstack`, `@supacloud/model-tooling`, `@supacloud/commands`, `@supacloud/contracts`, `@supacloud/approval`, `@supacloud/worker` | Zero-eval runtime DB primitives split from lazy `libpg-query` offline governance; ZenStack v3 ZModelIR, schema-bound `($N::text)::jsonb` parameter normalization, & `FORCE ROW LEVEL SECURITY` compilation; 4-state durable transactional Commands & audit ledger; Maker-Checker approval state machines and PGMQ workers |
 | Edge Runtime, Console & Client SDKs | `@supacloud/edge-runtime`, `@supacloud/function-adapter`, `@supacloud/web-console`, `@supacloud/cli`, `@supacloud/admin`, `supacloud`, `@supacloud/supacloud-js`, `@supacloud/query`, `@supacloud/app-svelte`, `vscode-extension` | Bun Worker Thread Pool runtime; Svelte 5 + Tailwind CSS v4 + `@svadmin/*` Web Console; native-first CLI npm launchers (with built-in zero-eval `zod`/`function-bind` bundling, unified zero-downtime deploy Saga, CAS platform cutover, MCP & AI Skill); platform client SDK, TanStack Query tag/Realtime invalidation, and VS Code extension |
 
 ## 4. Core Architectural Mechanisms
 
-### 4.1 Hard Per-Tenant Isolation & Dual Authentication Modes
+### 4.1 Hard Per-Tenant Isolation & Zero-Fork Multi-Realm FerrisKey OIDC
 
-Every project provisions a dedicated database `supa_<ref>`, login role `role_<ref>`, and Postrust role `authenticator_<ref>` with `CONNECT` revoked from `PUBLIC` and `supabase_realtime_admin`. On Pigsty PostgreSQL 19, `ensure_pigsty_tenant_hba_rule` creates a matching `NOLOGIN` database-named role and enforces `db: samerole` loopback pairing so `authenticator_A` cannot authenticate against `supa_B`.
+Every project provisions a dedicated database `supa_<ref>` (with `pgvector` enabled by default), login role `role_<ref>`, and Postrust role `authenticator_<ref>` (`supacloud-postrust@<ref>.service` `:310x`) with `CONNECT` revoked from `PUBLIC` and `supabase_realtime_admin`. On Pigsty PostgreSQL 19, `ensure_pigsty_tenant_hba_rule` creates a matching `NOLOGIN` database-named role and enforces `db: samerole` loopback pairing so `authenticator_A` cannot authenticate against `supa_B`.
 
-Authentication supports two explicit modes:
+Authentication converges on a Zero-Fork pure-Rust multi-realm authority with optional external federation:
 
-- **Local Mode (default)**: Dedicated `supacloud-gotrue@<ref>.service` (`GoTrue v2.200.0`, ports `>= 4100`) and `supacloud-postrust@<ref>.service` (`Postrust v6.0.0`, ports `>= 3100`) per project, backed by `enc:v2:` encrypted secrets and asymmetric ES256 `JWT_KEYS`.
-- **SupAuth Shared Authority Mode**: Delegates identity issuance to one owner project enforcing asymmetric ES256/RS256 signing; subordinate projects skip local GoTrue, verify tokens via public JWKS, and keep full local ownership of domain tables, memberships, and PostgreSQL RLS.
+- **Zero-Fork Multi-Realm FerrisKey `v0.10.x` (Default Mainline)**: A single shared `supacloud-ferriskey.service` (`:3333`, isolated `supacloud_iam` DB) isolates project end users by OIDC realm (`/realms/{project_ref}`, mapped seamlessly under `/auth/v1/*`), supporting asymmetric ES256/RS256 JWKS, Passkey/WebAuthn, TOTP MFA, DCR, and RFC 8693 Token Exchange. Tenant databases (`supa_<ref>`) maintain read-only `auth.users` / `auth.identities` projections via HMAC-SHA256-signed webhooks so `auth.uid()` RLS policies and foreign keys work unchanged, with zero-password-reset migration from legacy GoTrue `$2a$/$2b$/$2y$` bcrypt hashes.
+- **Domestic Identity Bridge (`crates/auth-broker`) & Optional SupAuth JWKS**: Bridges WeChat Web/MP, Alipay, DingTalk, WeCom, and Feishu via the Abyss OIDC federation adapter and serves native WeChat Mini-Program + Tencent Cloud SMS OTP over RFC 8693; cross-application SSO can also federate against an external asymmetric JWKS authority (`SupAuth`).
 
 ### 4.2 Unified Release Saga & Reverse-Topological Auto-Rollback
 
@@ -115,7 +115,7 @@ Authentication supports two explicit modes:
 3. Preheats candidate function bundles, advances CAS pointers in topological order (`Functions -> Frontend -> Schedules`), and monitors post-activation smoke and Canary 5xx SLO probes;
 4. Automatically rolls CAS pointers back in reverse-topological order (`Schedules -> Frontend -> Functions`) on eligible post-activation breaches, halting safely with `STALE_AUTHORITY_SUPERSEDED` if a newer hotfix has already advanced the pointer.
 
-### 4.3 Three-Tier Progressive AOT Codegen & Compile-Time Fabrics
+### 4.3 Two-Mode PublishAot Codegen & Compile-Time 8-Tier Fabrics
 
 To power both Bun Standalone bytecode (`--compile --bytecode --trim`) and Native AOT (`--compile --aot --trim`, requiring the verified `bundle/index.aot.ts` sidecar and supporting `--pgo-auto`), `@supacloud/compiler` enforces `verifyZeroEval` across all emitted bundles (`eval`, `new Function`, `node:vm`, dynamic `import()`, and runtime `Proxy` are forbidden):
 
@@ -135,7 +135,7 @@ Platform provisioning receipts (`supacloud_commands.receipts` in `crates/meta-db
 | **Native systemd + Pigsty (Primary Baseline)** | Multi-project production on owned Linux hosts | Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19, pure-Rust planes, Pingap, VictoriaLogs; single-host baseline does not claim multi-host HA |
 | **Podman Single-Node (Fresh-Host Default)** | Single-server self-hosting without Pigsty | Quadlet / systemd container units + local or external PostgreSQL 19; does not substitute for Gate 2 Pigsty isolation evidence |
 | **Signed Air-Gap Offline Bundle** | Disconnected enterprise/government Linux networks | Ed25519-signed `linux-amd64` / `linux-arm64` `.run` and `.tar.xz` bundles with embedded static `unxz` and offline verification |
-| **Docker Compose (`docker/self-host`)** | Containerized evaluation & single-tenant local integration | Single GoTrue and Postrust instance; not multi-project isolation evidence |
+| **Docker Compose (`docker/self-host`)** | Containerized evaluation & single-tenant local integration | Single-tenant evaluation stack; not multi-project Pigsty HBA or multi-realm FerrisKey isolation evidence |
 | **Standalone Single-File (`crates/standalone`)** | Local Vibecoding, per-worktree CI, compact single-project edge host | Single executable hosting private `0700` Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and embedded `SCR1` Bun Worker |
 
 ## 6. Explicit Non-Goals & Operational Boundaries
@@ -152,5 +152,5 @@ Platform provisioning receipts (`supacloud_commands.receipts` in `crates/meta-db
 | Baseline & Competitor Comparisons | [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) · [SupaCloud vs Supabase & BaaS](./supacloud-vs-supabase.md) · [Framework Comparison (NestJS / AdonisJS / Elysia / Fastify)](./framework-comparison.md) |
 | Multi-Tenant & Rust Ops Architecture | [Multi-Tenant Architecture](./architecture-multi-tenant.md) · [Rust Ops & Release Saga](./rust-ops-cutover.md) |
 | Install, Upgrades, Env & Monitoring | [Deployment Profiles](./deployment-profiles.md) · [Offline Air-Gap Delivery](./offline-airgap-delivery.md) · [Platform Operations](./platform-operations.md) · [Environment Reference](./environment-reference.md) · [PostgreSQL 19 Upgrade](./postgres-major-upgrade.md) · [Observability](./observability.md) |
-| App Engineering, AOP & Database | [Vibecoding Golden Paths](./vibecoding-golden-paths.md) · [Application Framework](./application-framework.md) · [Static AOP Spec](./architecture/static-aop.md) · [Tiered AOT Governance](./architecture/tiered-aot-governance.md) · [Metalama Alignment](./architecture/metalama-alignment.md) · [Database Governance](./database-governance.md) |
+| App Engineering, AOP & Database | [Vibecoding Golden Paths](./vibecoding-golden-paths.md) · [Application Framework](./application-framework.md) · [Static AOP Spec](./architecture/static-aop.md) · [Two-Mode AOT Governance](./architecture/tiered-aot-governance.md) · [Metalama Alignment](./architecture/metalama-alignment.md) · [Database Governance](./database-governance.md) |
 | Runtime, Security, Media & SDKs | [Unified CLI & MCP Guide](./cli-guide.md) · [Edge Runtime & Queues](./edge-runtime-guide.md) · [Frontend Hosting](./frontend-hosting.md) · [Auth & ReBAC v1.2](./authorization-boundary.md) · [Storage & Candle Media](./image-service-imgproxy-compatibility.md) · [@supacloud/js SDK](./supacloud-js.md) |

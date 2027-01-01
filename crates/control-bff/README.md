@@ -4,7 +4,7 @@ Native Rust Axum control-plane BFF router managing organizations, multi-tenant p
 
 ## Responsibilities & Invariants
 
-- Owns project provisioning (`supa_<ref>` database isolation), 2-phase GoTrue user deletion fences, `sqlparser`-guarded SQL Studio execution (`database_sql.rs`), and Edge Function / Application release orchestration (`project_functions`, `project_applications`).
+- Owns project provisioning (`supa_<ref>` database isolation with default `pgvector`), Zero-Fork FerrisKey `v0.10.x` multi-realm OIDC & HMAC-SHA256 webhook user-projection sync, `PeerMesh` + PG 19 CAS cluster coordination, `sqlparser`-guarded SQL Studio execution (`database_sql.rs`), and Edge Function / Application release orchestration (`project_functions`, `project_applications`).
 - Exposes Stage-2 application `delivery_tier` (`js-bundle`, `native-aot`, `auto`) selection and delegates fenced mutations to `supacloud-opsd`.
 
 ## Crate Metadata
@@ -23,4 +23,4 @@ cargo test --manifest-path crates/Cargo.toml -p supacloud-control-bff --locked
 
 ## Related Specifications
 
-[Multi-Tenant Control & Data Plane Architecture](../../docs/architecture-multi-tenant.md) · [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md) · [Rust Workspace Inventory](../README.md)
+[Multi-Tenant Control & Data Plane Architecture](../../docs/architecture-multi-tenant.md) · [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md) · [Rust Workspace Inventory](../README.md)

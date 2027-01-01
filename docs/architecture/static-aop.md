@@ -4,7 +4,7 @@
 
 Status: **FROZEN**. The implemented static aspect pipeline and Angular-style constructor dependency-injection semantics are frozen: runtime pointcut discovery, method proxies, reflection containers, and browser-surface Angular APIs are permanently excluded. `@supacloud/app` and `@supacloud/app/core` never import `@angular/core`; the bundler external compatibility bridge is isolated inside `@supacloud/app/runtime`, and `createApplication` exposes no `injector` property.
 
-Start from the [Application Framework & Native Host Guide](../application-framework.md) for day-to-day feature engineering; see [metalama-alignment.md](metalama-alignment.md) for the 8-tier compile-time Fabric cascade and ceiling proofs, [framework-comparison.md Section 5](../framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison) for the 16-dimension AOP matrix and side-by-side syntax comparison against `.NET Metalama`, `NestJS`, `AdonisJS`, and `Elysia + IoC`, and [tiered-aot-governance.md](tiered-aot-governance.md) for 3-tier AOT delivery rules.
+Start from the [Application Framework & Native Host Guide](../application-framework.md) for day-to-day feature engineering; see [metalama-alignment.md](metalama-alignment.md) for the 8-tier compile-time Fabric cascade and ceiling proofs, [framework-comparison.md Section 5](../framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison) for the 16-dimension AOP matrix and side-by-side syntax comparison against `.NET Metalama`, `NestJS`, `AdonisJS`, and `Elysia + IoC`, and [tiered-aot-governance.md](tiered-aot-governance.md) for two-mode PublishAot and Stage-2 binary derivation rules.
 
 ## Architectural Baseline
 

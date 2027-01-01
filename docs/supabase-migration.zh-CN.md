@@ -10,7 +10,7 @@
 
 | 维度 | 第一阶段：零端侧改动平迁（切流日） | 第二阶段：平滑升级原生体系（后续常规发版） |
 | --- | --- | --- |
-| **认证运行模式** | **本地模式 GoTrue**（`supacloud-gotrue@<ref>.service`，完整保留 `supa_<ref>.auth`） | **本地模式 GoTrue** + 纯 Rust 原生微信认证 Broker（`/auth/v1/wechat/*`），或按需接入 SupAuth OIDC |
+| **认证运行模式** | **双轨导入过渡 + 零分叉多 Realm FerrisKey `v0.10.x`**（原样兼容旧 HS256 JWT，并经 `migrate-ferriskey` 零改密导入原 `auth.users` UUID 与 bcrypt 哈希） | **共享多 Realm FerrisKey OIDC**（`/realms/{ref}` 兼容 `/auth/v1/*`）+ 纯 Rust 原生微信认证 Broker（`/auth/v1/wechat/*`，RFC 8693），或按需接入外部 SupAuth OIDC |
 | **JWT 与 API 密钥** | 原样导入旧 `GOTRUE_JWT_SECRET`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY`（自动启用 `legacy_jwt_ref` 跨项目 `ref` 别名校验），同时下发新 `sb_publishable_*` / `sb_secret_*` | 新版客户端切换至 `sb_publishable_*`；待 `observed_legacy_uses_total == 0` 后一键退役旧静态 HS256 密钥 |
 | **微信登录链路** | 原样保留现有 `wechat_login` Edge Function（或直接切至 `/auth/v1/wechat/miniprogram`）；`auth.users` UUID 与 `@wechat.com` / `@wechat.local` 存量数据零改动 | 小程序切换至 `POST /auth/v1/wechat/miniprogram`；自动识别存量 `@wechat.com` / `@wechat.local` 伪邮箱与 `unionid`，零重复建号 |
 | **REST / RPC 与 RLS** | `/rest/v1/*` 与 `/rest/v1/rpc/*` 在 Postrust `v6.0.0` 原样运行，`auth.uid()` 与 RLS 策略 100% 一致 | 按需将高频复杂写操作渐进演进至 `@supacloud/app` `@Command` 持久化事务边界 |
@@ -18,7 +18,7 @@
 
 ### 本地模式（Local Mode）与 SupAuth 共享模式选型准则
 
-- **存量 Supabase 项目迁移必须使用本地模式（默认）**：每个迁移项目独占独立的 `supa_<ref>` 数据库与 `supacloud-gotrue@<ref>.service` 进程，1:1 保留 `auth.users`、`auth.identities`、`auth.refresh_tokens`、指向 `auth.users(id)` 的业务外键以及依赖 `auth.uid()` 的全部 RLS 策略。
+- **存量 Supabase 项目迁移默认采用项目独立 Realm 模式（`local`）**：每个迁移项目独占独立的 `supa_<ref>` 数据库与专属 FerrisKey OIDC Realm（`/realms/{ref}`），通过 `POST /v1/projects/{ref}/auth/migrate-ferriskey`（`ferris-ctl realm import --from supabase --source-preserve-ids`）1:1 保留原 `auth.users` UUID `sub` 与 `$2a$/$2b$/$2y$` bcrypt 哈希（首次登录自动无感升级为 `Argon2id`），并通过 HMAC 签名 Webhook 保持只读投影表、指向 `auth.users(id)` 的业务外键以及 `auth.uid()` RLS 策略零断层。
 - **SupAuth 共享模式（`SUPACLOUD_AUTH_RUNTIME_OWNER_REF`）仅用于新建多应用统一身份套件**：共享模式由主项目以 ES256/RS256 非对称密钥统一签发跨应用 SSO 令牌，仅在完成跨系统用户 UUID 归一治理后再行启用。
 
 ## 2. 第一阶段：100% 零端侧改动平迁操作单
@@ -54,7 +54,7 @@ curl -X POST "https://console.example.com/v1/projects/seagoo/auth/import-supabas
   }'
 ```
 
-导入完成后，SupaCloud 自动以 `enc:v2:` AES-256-GCM 信封加密落盘至 `public.projects`，原子同步 `<ref>.env`、`<ref>.conf` 与 `<ref>_gotrue.d/runtime.env`，广播 `NOTIFY supacloud_gateway_sync` 并热重载 `data-gateway`、`postrust` 与 `gotrue`。
+导入完成后，SupaCloud 自动以 `enc:v2:` AES-256-GCM 信封加密落盘至 `public.projects`，原子同步 `<ref>.env` 与 `<ref>.conf`，广播 `NOTIFY supacloud_gateway_sync` 并热重载 `data-gateway`、`postrust` 与项目认证 Realm 配置。
 
 ### 步骤 1.2 迁移 PostgreSQL `auth`、`public` 与 `storage` 全量数据
 
@@ -132,7 +132,7 @@ SupaCloud 内置纯 Rust 微信认证 Broker（`supacloud-auth-broker::wechat`�
 
 #### 微信小程序客户端升级代码示例
 
-将原先调用自定义 `wechat_login` 云函数 + `signInWithPassword` 的两步伪邮箱登录，替换为单次原生 `/auth/v1/wechat/miniprogram` 请求，并将返回的标准 GoTrue 会话直接注入 `supabase.auth.setSession`：
+将原先调用自定义 `wechat_login` 云函数 + `signInWithPassword` 的两步伪邮箱登录，替换为单次原生 `/auth/v1/wechat/miniprogram` 请求（由 `auth-broker` 经 RFC 8693 向 FerrisKey 兑换令牌），并将返回的兼容会话直接注入 `supabase.auth.setSession`：
 
 ```ts
 const { code } = await wx.login();
@@ -166,7 +166,7 @@ await supabase.auth.setSession({
 
 1. **跨端 `unionid` 与 `openid` 元数据优先合一**：优先在 `auth.users` 中匹配 `user_metadata.unionid`（实现小程序、公众号、网页扫码同一微信主体自动归并至同一用户 UUID）或精确匹配 `user_metadata.openid`。
 2. **大小写感知的存量伪邮箱自动匹配**：微信 `openid` 含大小写混合字符，而 GoTrue 落盘 `auth.users.email` 时统一转为小写。SupaCloud 会按序检索 `${openid_lower}@<pseudo_email_domain>`、`${openid_lower}@wechat.com` 与 `${openid_lower}@wechat.local`，并通过已存 `user_metadata.openid` 防范极小概率的大小写哈希碰撞。
-3. **保留原 UUID 并签发原生 GoTrue 会话**：命中老用户后，100% 保留其原有 `auth.users.id` UUID（业务表外键与历史订单零断链），自动补全 `openid`、`unionid` 与已验证手机号，通过 GoTrue 原生签发写入 `auth.sessions` 与 `auth.refresh_tokens` 的真实会话，并在响应中返回 `"wechat": { "legacy_user_matched": true }`。
+3. **保留原 UUID 并经 RFC 8693 签发正式 OIDC 会话**：命中老用户后，100% 保留其原有 `auth.users.id` UUID（业务表外键与历史订单零断链），自动补全 `openid`、`unionid` 与已验证手机号，通过 RFC 8693 Token Exchange 由 FerrisKey 签发正式会话并同步只读投影，在响应中返回 `"wechat": { "legacy_user_matched": true }`。
 
 ### 步骤 2.2 双轨切换 `sb_publishable_*` / `sb_secret_*` 并安全退役旧静态密钥
 
@@ -187,4 +187,4 @@ curl -X PATCH "https://console.example.com/v1/projects/seagoo/api-keys/legacy-po
   -d '{ "legacy_api_keys_enabled": false }'
 ```
 
-若切流后发现个别遗留终端仍在使用旧密钥，随时发送 `{"legacy_api_keys_enabled": true}` 即可在数秒内跨 `pingap-edge`、`data-gateway` 与 `realtime-gateway` 热恢复，无需重启数据库或 GoTrue。
+若切流后发现个别遗留终端仍在使用旧密钥，随时发送 `{"legacy_api_keys_enabled": true}` 即可在数秒内跨 `pingap-edge`、`data-gateway` 与 `realtime-gateway` 热恢复，无需重启数据库或 FerrisKey 认证服务。

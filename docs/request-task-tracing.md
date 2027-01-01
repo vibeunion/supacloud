@@ -61,7 +61,7 @@ This reference documents end-to-end correlation propagation across HTTP, durable
 - **Trigger**: Logical restore or automated off-host recovery verification failed schema, checksum, or health validation.
 - **Triage & Recovery**:
   1. Keep live DNS/Pingap routes pointed away from any incomplete restore target.
-  2. Review the restore receipt deviation log, verify `SECRETS_ENCRYPTION_KEY` parity, PostgreSQL 19 extension versions (`pgvector`, `pgmq`, `wal2json`), and S3 object counts, then re-run recovery into a clean database.
+  2. Review the restore receipt deviation log, verify `SECRETS_ENCRYPTION_KEY` parity, PostgreSQL 19 extension versions (`pgvector`, `pgmq`) plus native `pgoutput` logical replication parameters, and S3 object counts, then re-run recovery into a clean database.
 
 <a id="log-ingestion-delay"></a>
 ### Log Ingestion Delay (`#log-ingestion-delay`)
@@ -96,15 +96,15 @@ This reference documents end-to-end correlation propagation across HTTP, durable
 - **Triage & Recovery**:
   1. Inspect active connections and topics at `http://127.0.0.1:4000/healthcheck` and check tenant broadcast frequency.
   2. Narrow overly broad Postgres CDC publications or reduce payload fan-out on noisy channels so slow mobile/browser clients keep up.
-  3. If the Rust gateway itself shows abnormal drop growth across healthy clients, follow the Realtime rollback procedure in Section 3.
+  3. If the Rust gateway itself shows abnormal drop growth or stalled `pgoutput` slots across healthy clients, run the Realtime slot & unit recovery procedure in Section 3.
 
 ## 3. Top-5 Emergency 3-Command Stop-Bleeding Runbooks
 
-### 1. Realtime `:4000` Fault → Explicit Container Engine Rollback
+### 1. Realtime `:4000` Fault → `pgoutput` Replication Slot Audit & Gateway Restart
 
 ```bash
-sudo sed -i 's/^SUPACLOUD_REALTIME_ENGINE=.*/SUPACLOUD_REALTIME_ENGINE=container/' /etc/supabase/install.env
-sudo systemctl restart supacloud-realtime.service
+sudo -u postgres psql -c "SELECT slot_name, plugin, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal FROM pg_replication_slots;"
+sudo systemctl restart supacloud-realtime-gateway.service
 curl -fsS http://127.0.0.1:4000/healthcheck
 ```
 

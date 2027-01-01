@@ -4,7 +4,7 @@
 
 状态：**FROZEN**。已实现的静态切面与 Angular 风格构造器依赖注入契约保持语义冻结，禁止新增运行期切点发现、方法代理、反射容器或新的 Angular 浏览器面 API。`@supacloud/app` 与 `@supacloud/app/core` 不导入 `@angular/core`；打包期 external 兼容桥仅隔离在 `@supacloud/app/runtime`。`createApplication` 不包含 `injector` 字段。
 
-日常功能开发请从[应用开发框架手册](../application-framework.zh-CN.md)进入；编译期 Fabric、8 层级联与架构上限见 [metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)；与 `.NET Metalama`、`NestJS`、`AdonisJS`、`Elysia + IoC` 的 16 维 AOP 对比及同场景代码对照见[框架架构对比第 5 节](../framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)；三档渐进式 AOT 交付规范见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)。
+日常功能开发请从[应用开发框架手册](../application-framework.zh-CN.md)进入；编译期 Fabric、8 层级联与架构上限见 [metalama-alignment.zh-CN.md](metalama-alignment.zh-CN.md)；与 `.NET Metalama`、`NestJS`、`AdonisJS`、`Elysia + IoC` 的 16 维 AOP 对比及同场景代码对照见[框架架构对比第 5 节](../framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)；双模式 PublishAot 与 Stage-2 二进制派生规范见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)。
 
 ## 设计基准
 

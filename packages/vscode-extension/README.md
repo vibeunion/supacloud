@@ -2,7 +2,7 @@
 
 Integrates `@supacloud/compiler`'s zero-dependency Language Server Protocol 3.17 server (`SupaCloudLanguageServer`, `supacloud-compiler lsp`) with VS Code, Cursor, Windsurf, Zed, Neovim, and any LSP-compatible editor.
 
-See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md), [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md), and [Vibecoding Golden Paths](../../docs/vibecoding-golden-paths.md).
+See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md), [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md), and [Vibecoding Golden Paths](../../docs/vibecoding-golden-paths.md).
 
 ## Capabilities
 

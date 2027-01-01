@@ -6,10 +6,10 @@
 
 SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust (`30` crates puros en Rust) con
 una capa opcional de ingeniería de aplicaciones en tiempo de compilación (`22` paquetes TypeScript). La
-plataforma gestiona el aislamiento por proyecto en PostgreSQL 19, Release Sagas
-atómicas, enrutamiento con Pingap, observabilidad, actualizaciones y
-recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval, 260
-diagnósticos del compilador (`SC1xxx`–`SC8xxx`), verificación de índices compuestos `SC4255` + `EXPLAIN` y validación acotada al alcance modificado.
+plataforma gestiona el aislamiento por proyecto en PostgreSQL 19 (`pgvector` predeterminado), FerrisKey `v0.10.x` OIDC multi-realm sin forks (`:3333`), Realtime `pgoutput` en Rust (`Shapes` + `yrs` CRDT + lecturas causales `x-supacloud-min-lsn`), coordinación de clúster `PeerMesh` + CAS en PG 19 sin middleware, puente IoT `RMQTT 5.0` -> PGMQ fragmentado, Release Sagas
+atómicas, dominios personalizados sin cabeceras en Pingap, observabilidad, actualizaciones y
+recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval (`publishAot: false | true` de dos modos), Fabrics Metalama 2027.0 de 8 niveles, 260
+diagnósticos del compilador (`SC1xxx`–`SC8xxx`), verificación de índices compuestos `SC4255` + `EXPLAIN`, informes offline `aspects --html` / SARIF 2.1.0 (`--sarif`), 6 herramientas MCP de solo lectura y validación acotada al alcance modificado.
 
 [Empezar con vibecoding](#inicio-rápido) · [Elegir un límite](#elige-tu-límite) · [Entender la arquitectura](#arquitectura) · [Leer la documentación](#documentación)
 
@@ -34,10 +34,9 @@ control de su propia infraestructura.
 | Operar proyectos aislados | Plano de control y datos en Rust (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`), Pingap, Web Console y flujos PITR. |
 
 La aplicación posee las reglas de dominio, relaciones y autorización sobre
-objetos. La plataforma posee el aislamiento por tenant (`supa_<ref>`), los
+objetos. La plataforma posee el aislamiento por tenant (`supa_<ref>`), FerrisKey `v0.10.x` OIDC multi-realm sin forks (`/realms/{project_ref}` compatible con `/auth/v1/*`, JWKS asimétrico ES256/RS256 y proyecciones `supa_<ref>.auth.users` firmadas con HMAC), los
 límites criptográficos, la activación inmutable de artefactos y la operación del
-host. SupAuth sigue disponible como autoridad externa de identidad mediante JWKS
-asimétrico para no duplicar directorios de usuarios.
+host. La federación externa con SupAuth mediante JWKS sigue disponible opcionalmente para SSO entre aplicaciones.
 
 <!-- section:choose -->
 ## Elige tu límite
@@ -52,8 +51,8 @@ Estas capacidades cubren ámbitos operativos distintos y complementarios; no son
 | Construir una aplicación modular y tipada | [Framework de aplicaciones](docs/application-framework.md) | Pila opcional `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel; el starter local no es un despliegue productivo. |
 | Ejecutar un backend local-first o de un proyecto | [SupaCloud Standalone](#supacloud-lite) | Binario único en Rust (`crates/standalone`) + PostgreSQL por Unix Socket privado + worker `SCR1` Bun integrado y `/_studio`. |
 
-Elige Full Platform cuando necesites aislamiento multi-proyecto, ciclo de vida
-independiente de GoTrue/Postrust o gobernanza operativa compartida. Elige
+Elige Full Platform cuando necesites aislamiento multi-proyecto, FerrisKey OIDC
+multi-realm y ciclo de vida independiente de Postrust o gobernanza operativa compartida. Elige
 Standalone cuando un único proceso autónomo encaje con desarrollo local,
 worktrees de CI o un host pequeño de un solo proyecto.
 
@@ -126,7 +125,7 @@ sigue la [guía de entrega offline air-gap](docs/offline-airgap-delivery.md).
 
 Usa una versión publicada de `@supacloud/cli` con las versiones alineadas del
 framework. Consulta el [manual del framework](docs/application-framework.md)
-para elegir plantilla (`minimal`, `client`, `command`, `model-command`) y nivel
+para elegir plantilla (`minimal`, `client`, `command`, `model-command`, `fullstack`, `enterprise-vibecoding`) y nivel
 de gobernanza (`starter`, `standard`, `enterprise`).
 
 ```bash
@@ -137,7 +136,7 @@ bun install
 bun run check
 ```
 
-El `app init` predeterminado (`minimal`, alias `app`) instala `@supacloud/app`,
+El `app init` predeterminado (`minimal`) instala `@supacloud/app`,
 `@supacloud/compiler`, `@supacloud/host` (host nativo `Bun.serve` sin Elysia) y
 Effect, manteniendo `@supabase/supabase-js` como cliente del plano de datos.
 Para un directorio solo de cliente usa `supacloud app init --template client`.
@@ -191,11 +190,11 @@ La precedencia de credenciales y los modos MCP se detallan en la
 Las lecturas ordinarias y el CRUD de bajo riesgo usan `@supabase/supabase-js`
 contra Postrust y PostgreSQL RLS. En el carril compilado de aplicación,
 `@supacloud/app` declara módulos, controladores, comandos durables, jobs y
-aspectos estáticos; `@supacloud/compiler` aplica Fabrics de arquitectura
-(`SC1xxx`–`SC9xxx`) y emite fábricas monomórficas zero-eval, decodificadores
+aspectos estáticos; `@supacloud/compiler` aplica Fabrics Metalama de 8 niveles con `260` diagnósticos activos
+(`SC1xxx`–`SC8xxx`) y emite fábricas monomórficas zero-eval, decodificadores
 TypeBox AOT, serializadores JSON de una pasada, row mappers SQL estáticos y clientes tipados;
 `@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`
-con gobernanza `publishAot` progresiva de tres niveles (`false` -> `"compatible"` -> `true` / `aotProfile`: `"compatible"` | `"aot-compatible"` | `"strict"`) y derivación Stage-2 (`compatible` / `aot-compatible` / `native-aot`, o `js-bundle` / `native-aot` / `auto` en plataforma). Ver
+bajo un contrato `.NET PublishAot` de dos modos (`publishAot: false` predeterminado JSC FTL JIT `js-bundle` frente a `publishAot: true` `native-aot` 100% estático sobre `bundle/index.aot.ts` verificado, con promoción `"auto"` en plataforma y diagnóstico CLI local opcional `publishAot: "compatible"` / `explain-aot`). Ver
 [static-aop.md](docs/architecture/static-aop.md),
 [tiered-aot-governance.md](docs/architecture/tiered-aot-governance.md) y
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
@@ -249,9 +248,9 @@ SupaCloud integra verticalmente dos planos que normalmente se ensamblan por sepa
 | Dimensión | SupaCloud (Full Platform y Standalone) | Supabase (Cloud / Docker autoalojado) | Appwrite | PocketBase | Convex / Firebase |
 | --- | --- | --- | --- | --- | --- |
 | **Aislamiento multi-proyecto** | PG 19 `supa_<ref>` por proyecto, roles dedicados, HBA `samerole`, secretos `enc:v2:` y `data-gateway` Rust sin bloqueos en un mismo host Linux | SaaS en nube o 1 pila Docker Compose por proyecto autoalojado | Esquemas MariaDB compartidos en pila PHP/Swoole multi-contenedor | Un archivo SQLite embebido por binario Go | Nube propietaria cerrada sin plano multi-tenant autoalojado completo |
-| **Dependencia de middleware** | **Cero middleware externo** (solo `Rust + PostgreSQL 19 + Bun`; caché/límites `pgredis` L1 + `LISTEN/NOTIFY` y colas PGMQ integradas) | Kong, GoTrue, PostgREST, Elixir Realtime, Vector, Supavisor, imgproxy (12+ contenedores) | MariaDB, Redis, workers Swoole, Traefik, ClamAV | Cero middleware externo (SQLite de un solo escritor) | Almacenamiento y motor de consultas propietarios en la nube |
-| **Releases atómicos multi-superficie** | `opsd` Release Saga v2 coordina DDL SQL, recarga Postrust, Functions, Pages y Cron con rollback Auto-CAS inverso | Despliegues CLI separados para BD y Functions; Pages requiere hosting externo | Despliegues separados sin saga transaccional BD + código | Actualización manual de binario y migraciones | Push atómico en nube atado a un motor propietario fuera del ecosistema PostgreSQL |
-| **Air-gap, binario único y Auth empresarial** | Instaladores offline `.run` firmados con Ed25519 + binario `SCR1` Standalone sin Docker + OAuth WeChat/Alipay/DingTalk, SMS y SupAuth JWKS | Cloud exige internet; Docker exige espejado manual e integraciones Auth propias | Dependiente de Docker; sin instalador offline de binario único | Binario único Go, pero limitado a SQLite sin `FORCE RLS` de PG 19 | Bloqueado en nube pública; sin entrega on-premise air-gap |
+| **Dependencia de middleware y clúster** | **Cero middleware externo** (solo `Rust + PostgreSQL 19 + Bun`: `PeerMesh` integrado + leases/CAS en PG 19, Realtime `pgoutput` en Rust `Shapes` + `yrs` CRDT + `x-supacloud-min-lsn`, `pgredis` L1 + `LISTEN/NOTIFY` `{hashTag}`, PGMQ fragmentado + `RMQTT 5.0` IoT, `pgvector` por defecto) | Kong, GoTrue, PostgREST, Elixir Realtime, Vector, Supavisor, imgproxy (12+ contenedores) | MariaDB, Redis, workers Swoole, Traefik, ClamAV | Cero middleware externo (SQLite de un solo escritor) | Almacenamiento y motor de consultas propietarios en la nube |
+| **Releases atómicos multi-superficie** | `opsd` Release Saga v2 coordina DDL SQL, recarga Postrust, Functions, Pages, Cron y sincronización CAS de ACME/TLS y dominios personalizados sin cabeceras en Pingap con rollback Auto-CAS inverso | Despliegues CLI separados para BD y Functions; Pages requiere hosting externo | Despliegues separados sin saga transaccional BD + código | Actualización manual de binario y migraciones | Push atómico en nube atado a un motor propietario fuera del ecosistema PostgreSQL |
+| **Air-gap, binario único y Auth empresarial** | Instaladores offline `.run` firmados con Ed25519 + binario `SCR1` Standalone sin Docker + FerrisKey `v0.10.x` OIDC multi-realm sin forks (`:3333`, Passkey/TOTP/DCR/RFC 8693 y migración GoTrue sin cambio de clave), puente OIDC Abyss (WeChat/Alipay/DingTalk/WeCom/Feishu), Mini-Program y SMS OTP | Cloud exige internet; Docker exige espejado manual e integraciones Auth propias | Dependiente de Docker; sin instalador offline de binario único | Binario único Go, pero limitado a SQLite sin `FORCE RLS` de PG 19 | Bloqueado en nube pública; sin entrega on-premise air-gap |
 
 Consulta [SupaCloud frente a Supabase y alternativas BaaS](docs/supacloud-vs-supabase.md) para revisar la compatibilidad de protocolos y criterios de elección.
 
@@ -259,24 +258,24 @@ Consulta [SupaCloud frente a Supabase y alternativas BaaS](docs/supacloud-vs-sup
 
 | Dimensión | SupaCloud (`app` + `compiler` + `host` + `db`) | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 |
 | --- | --- | --- | --- | --- | --- |
-| **DI y límites modulares** | Fábricas monomórficas sin contenedor resueltas con `ts.TypeChecker`; bloqueo en compilación de ciclos (`SC1001`), fugas de alcance (`SC1002`) y cruces de módulos (`SC1003`) | Contenedor dinámico con `reflect-metadata`; errores de alcance suelen aparecer al arrancar o en ejecución | Contenedor IoC en runtime; sin prueba estática del DAG de alcances | Encadenamiento `.decorate()` / `.derive()`; sin contenedor DI modular | Encapsulación `avvio` y decoradores; sin DI modular estático |
-| **AOP, Zero-Eval y Native AOT** | Fabrics Metalama de 8 niveles + TypeBox `Code()` estático + serializador `O(K)` de una pasada; **100% zero-eval** y Stage-2 Native AOT | Guards/Interceptors/Pipes en runtime + RxJS + reflexión `class-validator` dificultan AOT estático | Middleware en runtime + VineJS sobre Node.js; sin pipeline Native AOT de binario único | `TypeCompiler` invoca `new Function` en runtime, fallando bajo políticas estrictas zero-eval / AOT | `ajv` y `fast-json-stringify` usan `new Function` en runtime salvo precompilación externa |
-| **Extensiones de lenguaje sin codegen en disco** | `contentMapper` TS 7.1 + Rust Oxc importan directamente `.zmodel`, `.linq` (`groupBy`/`having`/cursores keyset), `.logdef` (`Symbol.dispose`), `.read.sql` y `.graphql` | Solo `.ts`; Prisma/GraphQL requieren pasos previos de generación en disco | Solo `.ts` + plantillas HTML Edge | Solo `.ts` (genéricos encadenados profundos penalizan `tsc` en monolitos grandes) | Solo `.ts` / `.js` |
+| **DI y límites modulares** | Fábricas monomórficas sin contenedor resueltas con `ts.TypeChecker`; bloqueo en compilación de ciclos (`SC1001`), fugas de alcance (`SC1002`), cruces de módulos (`SC1003`), visibilidad `@Internal`/`@Closed` (`SC4257`/`SC4258`) y herencia `includeDerivedTypes` | Contenedor dinámico con `reflect-metadata`; errores de alcance suelen aparecer al arrancar o en ejecución | Contenedor IoC en runtime; sin prueba estática del DAG de alcances | Encadenamiento `.decorate()` / `.derive()`; sin contenedor DI modular | Encapsulación `avvio` y decoradores; sin DI modular estático |
+| **AOP, Zero-Eval y Native AOT** | Fabrics Metalama de 8 niveles, `CachingProfile` (`L1+L2` + `{hashTag}`), TypeBox `Code()` estático, serializador `O(K)`, `publishAot: false | true` de dos modos (`js-bundle` / `native-aot`), `aspects --html` y SARIF 2.1.0 offline y 6 herramientas MCP del compilador (**100% zero-eval**) | Guards/Interceptors/Pipes en runtime + RxJS + reflexión `class-validator` dificultan AOT estático | Middleware en runtime + VineJS sobre Node.js; sin pipeline Native AOT de binario único | `TypeCompiler` invoca `new Function` en runtime, fallando bajo políticas estrictas zero-eval / AOT | `ajv` y `fast-json-stringify` usan `new Function` en runtime salvo precompilación externa |
+| **Extensiones de lenguaje sin codegen en disco** | `contentMapper` TS 7.1 + Rust Oxc importan directamente `.zmodel`, `.linq` (`groupBy`/`having`/cursores keyset), `.logdef` (`Symbol.dispose` + métricas tipadas `Counter`/`Histogram` `SC6025`), `.read.sql` y `.graphql` | Solo `.ts`; Prisma/GraphQL requieren pasos previos de generación en disco | Solo `.ts` + plantillas HTML Edge | Solo `.ts` (genéricos encadenados profundos penalizan `tsc` en monolitos grandes) | Solo `.ts` / `.js` |
 | **Seguridad BD, índices y comandos durables** | ZModel -> PG 19 `FORCE RLS` (`SC4235`), QuickFix de índices B-tree `SC4255` + validación `EXPLAIN` en PGlite, ledger `@Command` CTE en 1 RTT y contratos `Effect` exhaustivos | Delegado a ORMs externos sin prueba en compilación de RLS ni índices B-tree | ORM Lucid ActiveRecord en runtime sin verificación estática de RLS o índices; colas sobre Redis | Sin capa de datos integrada, ledger durable ni puerta `EXPLAIN` en compilación | Micro-kernel HTTP; gobernanza de dominio y BD a cargo del usuario |
 
-Consulta [Comparativa de arquitectura: SupaCloud frente a NestJS, AdonisJS, Elysia, Fastify y .NET / Metalama](docs/framework-comparison.md) para el análisis detallado de 10 dimensiones.
+Consulta [Comparativa de arquitectura: SupaCloud frente a NestJS, AdonisJS, Elysia, Fastify y .NET / Metalama](docs/framework-comparison.md) para el análisis de 10 dimensiones y la matriz AOP de 16 dimensiones con comparativa sintáctica entre 5 frameworks.
 
 <!-- section:compatibility -->
 ## Garantías y evidencia
 
 | Límite | Cómo interpretarlo |
 | --- | --- |
-| Repositorio frente a releases | Fusionar en `main` no implica publicación de paquetes ni despliegue en producción (`合码≠上线`). `docker/self-host` ejecuta un único GoTrue y Postrust y no demuestra aislamiento multi-proyecto en Pigsty. Las puertas 2–4 y HA exigen evidencia fechada en un host real; consulta el [baseline estable](docs/self-hosted-stable-baseline.md). |
+| Repositorio frente a releases | Fusionar en `main` no implica publicación de paquetes ni despliegue en producción (`合码≠上线`). `docker/self-host` ejecuta una pila Compose de evaluación de un solo tenant y no demuestra aislamiento multi-proyecto en Pigsty ni multi-realm en FerrisKey. Las puertas 2–4 y HA exigen evidencia fechada en un host real; consulta el [baseline estable](docs/self-hosted-stable-baseline.md). |
 | Baseline Pigsty y PostgreSQL | Las instalaciones nuevas fijan Pigsty `v4.7.0` con PostgreSQL 19 (`PG_VERSION=19`). Sigue la [guía de actualización de PostgreSQL y Pigsty](docs/postgres-major-upgrade.md). |
 | Compatibilidad y retirada | Las retiradas automáticas por versión del compilador (codemods `supacloud-compiler migrate --write` para `SC9001`–`SC9009`), épocas de Edge Runtime e interruptores de tráfico cero siguen la [política de compatibilidad y deprecación](docs/compatibility-and-deprecation-policy.md). |
 | Contratos generados | Actualiza juntos `@supacloud/compiler`, `@supacloud/app`, `@supacloud/host`, `@supacloud/db` y `generated/`, verificando ausencia de deriva con `supacloud-compiler check`. |
 | Clientes y CLI de Supabase | La compatibilidad cubre los protocolos REST, Auth, Storage, Realtime, Functions y PGMQ documentados y probados, no todos los servicios comerciales de Supabase Cloud. |
-| Standalone | Auth en proceso de Standalone está orientado a desarrollo local y despliegues de un proyecto; usa Full Platform cuando requieras un runtime GoTrue independiente. |
+| Standalone | OIDC `dev_auth` en proceso de Standalone está orientado a desarrollo local y despliegues de un proyecto; usa Full Platform cuando requieras FerrisKey OIDC multi-realm, federación Abyss y aislamiento multi-proyecto. |
 | Garantías de ejecución | Las pruebas en memoria no demuestran atomicidad de PostgreSQL ni proveedores S3 reales. El precalentamiento y los reintentos mitigan fallos transitorios sin prometer latencia cero incondicional. |
 
 <!-- section:docs -->
@@ -285,7 +284,7 @@ Consulta [Comparativa de arquitectura: SupaCloud frente a NestJS, AdonisJS, Elys
 | Área | Empieza con |
 | --- | --- |
 | Visión general y comparativas | [Introducción al proyecto](docs/project-introduction.md) · [Baseline estable](docs/self-hosted-stable-baseline.md) · [SupaCloud frente a Supabase y BaaS](docs/supacloud-vs-supabase.md) · [Comparativa de frameworks](docs/framework-comparison.md) |
-| Arquitectura y plano Rust | [Arquitectura multi-tenant](docs/architecture-multi-tenant.md) · [Operaciones Rust y Release Saga](docs/rust-ops-cutover.md) · [AOP estático](docs/architecture/static-aop.md) · [Fabrics Metalama](docs/architecture/metalama-alignment.md) |
+| Arquitectura y plano Rust | [Arquitectura multi-tenant](docs/architecture-multi-tenant.md) · [Operaciones Rust y Release Saga](docs/rust-ops-cutover.md) · [AOP estático](docs/architecture/static-aop.md) · [AOT de dos modos](docs/architecture/tiered-aot-governance.md) · [Fabrics Metalama](docs/architecture/metalama-alignment.md) |
 | Instalación y operación | [Perfiles de despliegue](docs/deployment-profiles.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Operaciones de plataforma](docs/platform-operations.md) · [Referencia de entorno](docs/environment-reference.md) · [Actualización a PostgreSQL 19](docs/postgres-major-upgrade.md) |
 | Aplicación y base de datos | [Rutas doradas Vibecoding](docs/vibecoding-golden-paths.md) · [Framework de aplicaciones](docs/application-framework.md) · [Gobernanza de base de datos](docs/database-governance.md) · [Comparativa de frameworks](docs/framework-comparison.md) · [Códigos diagnósticos](docs/errors/README.md) |
 | Runtime, entrega y SDKs | [Guía CLI y MCP](docs/cli-guide.md) · [Edge Runtime y colas](docs/edge-runtime-guide.md) · [Alojamiento frontend](docs/frontend-hosting.md) · [Aprobaciones durables](docs/approval-durable.md) · [SDK @supacloud/js](docs/supacloud-js.md) |

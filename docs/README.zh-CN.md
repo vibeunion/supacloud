@@ -16,7 +16,7 @@
 
 - [Rust 工作区与 30 个 Crates 参考手册](../crates/README.md) — 全部 30 个纯 Rust Crate（含 `crates/app-compiler` Oxc AST 引擎）职责、端口、`supacloud-platformd` 多角色特性门控、静态 musl 构建约束与聚焦 Cargo 测试命令
 - [TypeScript 工作区与 22 个 Packages 参考手册](../packages/README.md) — 全部 22 个 TypeScript 包分层边界、依赖铁律、已退役包替代映射与单包校验命令
-- [多租户控制与数据面架构](./architecture-multi-tenant.zh-CN.md) — `platformd` / `control-bff`、`opsd`（`:9110`）、`data-gateway`（`:9112`）、`worker-supervisor`（`:9114`）、Rust AI 网关与 JIT 数据库代理、Pingap 网关 Admin API、每租户 Postrust（`:310x`）/ GoTrue（`:410x`）、`enc:v2:` 密钥信封与 `pg_hba.conf` `samerole` 隔离机制 ([English](./architecture-multi-tenant.md))
+- [多租户控制与数据面架构](./architecture-multi-tenant.zh-CN.md) — `platformd` / `control-bff`、`opsd`（`:9110`）、`data-gateway`（`:9112`）、`worker-supervisor`（`:9114`）、纯 Rust `pgoutput` Realtime（`Shapes` + `yrs` CRDT）、零中间件 `PeerMesh` + PG 19 CAS 集群协同、`RMQTT 5.0` -> 分片 PGMQ、无 Header 自定义域名 Pingap、共享多 Realm FerrisKey `v0.10.x`（`:3333`）与每租户 Postrust（`:310x`）、`enc:v2:` 密钥信封与 `pg_hba.conf` `samerole` 隔离机制 ([English](./architecture-multi-tenant.md))
 - [Rust 自治运维与 Release Saga（`supacloud.release-control.v2`）](./rust-ops-cutover.zh-CN.md) — 统一发布状态机、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、静态 musl 构建产物与停机切流操作单 ([English](./rust-ops-cutover.md))
 - [静态 DI、双层 AOT 代码生成与边界 AOP 规范](./architecture/static-aop.zh-CN.md) — 冻结运行期契约、Angular 风格构造器静态依赖注入语义、单态零反射代码生成与单一持久化 Command 边界 ([English](./architecture/static-aop.md))
 - [双模式 AOT 治理与 Stage-2 二进制派生规范](./architecture/tiered-aot-governance.zh-CN.md) — 兼容模式 JSC 字节码与类型保留 Native AOT（强制 `bundle/index.aot.ts` 侧车）、`derive-binary --tier`（`compatible` | `aot-compatible` | `native-aot`、`--pgo-auto`）及 `opsd` Stage-2 节点沙箱派生 ([English](./architecture/tiered-aot-governance.md))
@@ -47,7 +47,7 @@
 
 ## 5. 应用工程、Vibecoding 与数据库治理
 
-- [应用开发框架与原生宿主手册](./application-framework.zh-CN.md) — `crates/app-compiler`（Rust Oxc 数据面）、`@supacloud/app`、`@supacloud/compiler`（TS 7.1 `contentMapper` `.linq`/`.logdef`）、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、`production: true` 启动门禁、Effect 错误契约、三档渐进式 AOT 及 `@supacloud/testing` ([English](./application-framework.md))
+- [应用开发框架与原生宿主手册](./application-framework.zh-CN.md) — `crates/app-compiler`（Rust Oxc 数据面）、`@supacloud/app`、`@supacloud/compiler`（TS 7.1 `contentMapper` `.linq`/`.logdef` 强类型指标）、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、`production: true` 启动门禁、Effect 错误契约、双模式 `PublishAot`（`publishAot: false | true`）及 `@supacloud/testing` ([English](./application-framework.md))
 - [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、6 项只读编译器 MCP 工具、`aspects --html` / `--sarif` 离线审查、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
 - [数据库治理、ZModel RLS 与环境晋级](./database-governance.zh-CN.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`FORCE ROW LEVEL SECURITY`、`SC4255` B-tree 复合索引 QuickFix 与 PGlite/PG `EXPLAIN` 退化检测及迁移晋级流 ([English](./database-governance.md))
 - [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.zh-CN.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime `compat_epoch >= 2` 窗口、`enc:v2:` 密钥重封装及网关零流量切换门禁 ([English](./compatibility-and-deprecation-policy.md))
@@ -55,7 +55,7 @@
 
 ## 6. 身份鉴权、私有缓存、存储媒体与客户端 SDK
 
-- [身份认证、OAuth 2.1 / OIDC、国内登录与 ReBAC v1.2 授权边界](./authorization-boundary.zh-CN.md) — GoTrue `v2.200.0`、本地模式与 SupAuth 非对称 JWKS 共享认证、项目级 OAuth 2.1/OIDC 服务端、微信/支付宝/钉钉与腾讯云短信、协作者 RBAC 及编译期 ReBAC v1.2（`SC4040`–`SC4043`） ([English](./authorization-boundary.md))
+- [身份认证、零分叉 FerrisKey OIDC、国内登录与 ReBAC v1.2 授权边界](./authorization-boundary.zh-CN.md) — 共享多 Realm FerrisKey `v0.10.x`（`:3333`，支持存量 GoTrue 零改密平迁）、Passkey/TOTP/DCR/RFC 8693、Abyss 联邦桥（微信/支付宝/钉钉/企微/飞书）、小程序与腾讯云短信 OTP、可选外部 SupAuth JWKS、协作者 RBAC 及编译期 ReBAC v1.2（`SC4040`–`SC4043`） ([English](./authorization-boundary.md))
 - [私有缓存与限流数据面（`pgredis`）](./pgredis-runtime.zh-CN.md) — 内聚于 `supacloud-data-gateway` 的零拷贝 L1 缓存、PostgreSQL `LISTEN/NOTIFY` 事务一致性失效、命名 `CachingProfile` 二级 `L1+L2` 容错缓存、`clusterHashTag` 同槽标签内聚与四类限流器 ([English](./pgredis-runtime.md))
 - [对象存储、项目级 S3 与纯 Rust Candle 媒体服务](./image-service-imgproxy-compatibility.zh-CN.md) — 项目级外部 S3 绑定、TUS 断点续传、向量桶、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型及可选 `pdfium` / Office 文档转换 ([English](./image-service-imgproxy-compatibility.md))
 - [客户端与前端 SDK 集成手册](./supacloud-js.zh-CN.md) — 基于 `@supabase/supabase-js` 的 `@supacloud/js`、强类型生成客户端、`@supacloud/query` 标签与 Realtime 自动失效、`@supacloud/app-svelte` 及 SVAdmin 零 `any` 数据源对接 ([English](./supacloud-js.md))

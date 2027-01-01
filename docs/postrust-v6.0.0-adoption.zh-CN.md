@@ -28,7 +28,7 @@ SupaCloud 使用从源码确定性构建的 **Postrust `v6.0.0`** 二进制（�
 每个项目在确定性的本机回环端口（`>= 3100`）上运行独立的 `supacloud-postrust@<ref>.service` systemd 单元：
 
 - 仅以 `authenticator_<ref>` 角色连接对应的 `supa_<ref>` 数据库（受 Pigsty HBA `db: samerole` 配对规则强制约束），并在验签项目 JWT（或 SupAuth 统一认证源 JWKS）后通过 `SET LOCAL ROLE` 切换至 `anon`、`authenticated` 或 `service_role`。
-- 组件期望状态（`active` 与 `paused`）按项目独立持久化并与 GoTrue 解耦对账，确保 REST 维护或 Schema 重载绝不中断活跃的 Auth 登录会话。
+- 组件期望状态（`active` 与 `paused`）按项目独立持久化并与 FerrisKey 认证服务解耦对账，确保 REST 维护或 Schema 重载绝不中断活跃的 Auth 登录会话。
 - 在每次 `supacloud-opsd` Release Saga 执行期间（`postrust_schema_synced` 阶段），在 Postrust 通过以下三级递进门禁完成 SQL 迁移收敛前，新的 Edge Functions 与 Pages 前端版本均禁止提前激活：
   1. **第一级（`NOTIFY` 通知）**：发送 `SELECT pg_notify('pgrst', 'reload schema')`，并轮询 Postrust OpenAPI 根文档直至匹配预期的表与 RPC Schema 指纹。
   2. **第二级（`SIGUSR1` 信号）**：比对 `/proc/<pid>/stat` 进程 `starttime` 时钟滴答与 `<ref>_postrust.current`，当 `NOTIFY` 监听滞后时精准投递 `SIGUSR1` 触发重载。

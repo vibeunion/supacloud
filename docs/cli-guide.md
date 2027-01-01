@@ -11,7 +11,7 @@ SupaCloud partitions developer (`supacloud`), static-compiler (`supacloud-compil
 | Command / Script | Package / Crate | Audience & Scope |
 | --- | --- | --- |
 | `supacloud` | `crates/cli` default + `@supacloud/cli` launcher | Project developers & AI agents: pure-Rust control plane (`project`, `logs`/`tail`, `secrets`, `gateway`, `storage`, `edge_functions`, `scheduled_functions`, `frontend`, `release`/`mutations`/`ship`/`deploy`, `remote-dev`, `database`/`db`/`supabase`, `auth`, `oauth_clients`, `queue`, `branch`, `workspace`, `lite`, `ai`, `completion`, `mcp`), delegating `app *` & Edge bundling to `@supacloud/compiler` |
-| `supacloud-compiler` | `@supacloud/compiler` | Static application compiler, Metalama Fabric weaver, `260` `SC1xxx`–`SC8xxx` diagnostics, 3-step `publishAot` / Stage-2 `derive-binary` & `explain-aot` analyzer, `doctor --production`, OpenAPI 3.1 / GraphQL / polyglot `client-sdk` emitter, `migrate` codemods, and stdio `lsp` server |
+| `supacloud-compiler` | `@supacloud/compiler` | Static application compiler, Metalama Fabric weaver, `260` `SC1xxx`–`SC8xxx` diagnostics, two-mode `publishAot` (`false | true`, plus optional `"compatible"` CLI diagnostic bridge) / Stage-2 `derive-binary` & `explain-aot` analyzer, offline `aspects --html` / SARIF 2.1.0 (`--sarif`), `doctor --production`, OpenAPI 3.1 / GraphQL / polyglot `client-sdk` emitter, `migrate` codemods, and stdio `lsp` server |
 | `supacloud-admin` | `crates/admin-cli` default + `@supacloud/admin` launcher | Platform operators: pure-Rust multi-tenant `project` bootstrap/lifecycle, `gateway` routes/TLS, dynamic encrypted `platform` settings, service control, backups/Patroni switchover, upgrades, disk-watermark GC, `secrets`, `completion`, and break-glass `ssh` (`ping`/`versions`/`doctor`/`diagnose-plan`/`exec`) |
 | `supacloudctl` | `crates/platformd` / `crates/ops-tooling` default + `supacloud` launcher | Workstation & host dispatcher: dispatches `supacloudctl cli ...` and `supacloudctl admin ...` natively in Rust, and runs host offline lifecycle commands (`status`, `switch`, `preflight-db`, `rollback`, `cleanup`, `addon`) |
 | `supacloud-standalone` | `crates/standalone` | Local-first & single-project binary (`start`, `stop`, `status`, `keys`, `migrate`) with private `0700` Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and embedded `SCR1` Bun worker |
@@ -24,16 +24,16 @@ SupaCloud partitions developer (`supacloud`), static-compiler (`supacloud-compil
 
 1. Explicit flags: `--env <name>` (`-e`), `--env-file <path>`, `--ref <project-ref>`, and `--confirm-production <project-ref>` for guarded production writes;
 2. Environment variables: `SUPACLOUD_API_URL` or `SUPABASE_URL`, paired with `SUPACLOUD_API_TOKEN`, `SUPACLOUD_ACCESS_TOKEN`, or `SUPABASE_SERVICE_ROLE_KEY`;
-3. Explicit `.env.supacloud.<name>` profiles, `supacloud.json` / `supacloud.environments.json` bindings, and stored `auth_store` credentials (bare workspace `.env` files are never implicitly auto-loaded; run `supacloud env migrate --include_dotenv` to import legacy `.env` files explicitly). Always read authoritative origins via `supacloud project endpoints` rather than concatenating domain strings manually.
+3. Explicit `.env.supacloud.<name>` profiles, `supacloud.json` / `supacloud.environments.json` bindings, and XDG Base Directory (`$XDG_CONFIG_HOME/supacloud/`) named profile credentials with per-profile HTTP/SOCKS proxy settings (bare workspace `.env` files are never implicitly auto-loaded; run `supacloud env migrate --include_dotenv` to import legacy `.env` files explicitly). Always read authoritative origins via `supacloud project endpoints` rather than concatenating domain strings manually.
 
 ## 3. Developer CLI Command Groups (`supacloud`)
 
 | Namespace | Representative Commands |
 | --- | --- |
 | `dev` & `lite` | `supacloud dev`, `supacloud lite dev --studio --apphost`, `supacloud lite handoff`, `supacloud lite auth_dev_tokens`, `supacloud lite migrate`, `supacloud lite complete --module_file supabase/db/modules.ts` |
-| `app` (Vibecoding & Delivery) | `app init` (`--template minimal\|client\|command\|model-command`, `--governance starter\|standard\|enterprise`), `app generate` (`--kind slice\|tx-command\|members\|feature\|module\|controller\|command\|query\|job\|aspect\|contract\|delivery-host`), `app context`, `app check`, `app verify --changed`, `app doctor [--production]`, `app fix --from-doctor`, `app heal`, `app smoke` (`--dist-dir`, `--max-js-chunk-bytes`, `--reject-dist-placeholders`, `--verify-agent-discovery`, `--oidc-client-id`, `--browser-smoke`), `app schema-diff`, `app graduate`, `app preview`, `app promote` |
+| `app` (Vibecoding & Delivery) | `app init` (`--template minimal\|client\|command\|model-command\|fullstack\|enterprise-vibecoding`, `--frontend react\|vue\|svelte\|none`, `--governance starter\|standard\|enterprise`), `app generate` (`--kind slice\|tx-command\|members\|feature\|module\|controller\|command\|query\|job\|aspect\|contract\|delivery-host`), `app context`, `app check`, `app verify --changed`, `app doctor [--production]`, `app fix --from-doctor`, `app heal`, `app smoke` (`--dist-dir`, `--max-js-chunk-bytes`, `--reject-dist-placeholders`, `--verify-agent-discovery`, `--oidc-client-id`, `--browser-smoke`), `app schema-diff`, `app graduate`, `app preview`, `app promote` |
 | `db` / `database` / `supabase` | `db context`, `db lint`, `db explain`, `db module_check`, `db role_check`, `db plan`, `db apply --approved_digest`, `database query` (read-only), `database delivery_migration_plan`, `database baseline_migrations --dry_run`, `supabase migration_new`, `supabase push --dry_run` |
-| `ship` / `deploy` / `edge_functions` | `ship preflight`, `ship deploy`, `supacloud --env <env> deploy`, `edge_functions deploy` (`--prebundled-path`, `--auto-cas`, `--verify-jwt`), `edge_functions deploy_manifest --atomic`, `edge_functions activate`, `edge_functions config` |
+| `ship` / `deploy` / `edge_functions` | `ship preflight`, `ship deploy`, `ship status`, `supacloud --env <env> deploy`, `edge_functions deploy` (`--prebundled-path`, `--auto-cas`, `--verify-jwt`), `edge_functions deploy_manifest --atomic`, `edge_functions activate`, `edge_functions config` |
 | `frontend` / `storage` / `queue` / `schedules` | `frontend deploy`, `frontend releases`, `frontend rollback`, `frontend prune_releases --keep 20 [--apply]`, `storage config_*`, `queue list`, `schedules list` / `scheduled_functions list`, `secrets upsert`, `branch create` / `promote` |
 | `remote-dev` / `ai` / `mcp` | `remote-dev start` (SSH-free `/v1/projects/:ref/dev-sessions` routing), `ai show_skill`, `ai install_skill --target codex\|claude\|agents`, `mcp config --local`, `mcp serve --project-dir .` |
 
@@ -236,7 +236,7 @@ Compiled application HTTP/Worker releases default to `delivery_tier: "js-bundle"
 | `native-aot` | Same-ABI host only: requires and compiles the verified type-preserving `bundle/index.aot.ts` with `--compile --aot --no-compile-runtime --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (omitting `--trim`, optional `--aot-order=pgo.order`); missing or invalid `.aot.ts` fails closed, and the result runs via `bun --aot-program-file <artifact>` |
 | `auto` | Control-plane config only: `control-bff` promotes a target to `native-aot` only when `opsd` cross-verifies `bundle/aot.json` (`pureAotCompatible == true`, `recommendedDeliveryTier == "native-aot"`) and `bundle/index.aot.ts` on `bun_version >= 1.5.0`; otherwise falls back to `js-bundle` |
 
-For local or CI verification of a standalone self-contained binary across all three progressive tiers (`--tier <compatible|aot-compatible|native-aot>` or `--no-publish-aot` / `--publish-aot=compatible` / `--publish-aot`, plus optional `--pgo-auto`) and slow-path inspection:
+For local or CI verification of a standalone self-contained binary across the two primary modes (`--tier <compatible|native-aot>` or `--no-publish-aot` / `--publish-aot`) and optional local diagnostic bridge (`aot-compatible` / `--publish-aot=compatible`, plus optional `--pgo-auto`) and slow-path inspection:
 
 ```bash
 bunx supacloud-compiler explain-aot ./src/index.ts --app-only --limit 20 --json
@@ -249,7 +249,7 @@ bunx supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bu
   --json
 ```
 
-See [Tiered AOT Governance](architecture/tiered-aot-governance.md).
+See [Two-Mode PublishAot Governance](architecture/tiered-aot-governance.md).
 
 ## 6. Multi-Application Monorepo Map (`supacloud.workspace.json`)
 

@@ -134,7 +134,7 @@ serve PostgREST-compatible REST. It is not the schema owner. Only `postrust`
 sets `servesPublicRest`; `lite` stays false in this catalog version. That flag is not the hosted REST deployment record. Recording
 `postrust` is not SDK parity evidence,
 and the catalog does not select another GraphQL dialect. The generated
-`data-catalog.json` records one model inventory, GoTrue JWT roles `anon`,
+`data-catalog.json` records one model inventory, Supabase/FerrisKey JWT roles `anon`,
 `authenticated`, and `service_role`, and PostgreSQL `GRANT` plus RLS as the
 shared enforcement. It does not emit REST types, OpenAPI, GraphQL SDL, or
 `GRANT`. Public GraphQL is `/graphql/v1` (Postrust Hasura, rewritten to
@@ -960,16 +960,17 @@ metadata, not an authorization boundary.
 When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with `/_supacloud/runtime-config.json` overlay priority) and `generated/vite-env.d.ts`, enforcing `SC4246` (no scattered `import.meta.env` reads), `SC4247` (no bare CJS default imports in client/Svelte modules), and `SC4248` (`vite-env.d.ts` drift check). Pair frontend builds with `supacloudVitePlugin` from `@supacloud/compiler/vite` to unify `define` bindings, enforce dev/build byte-parity for `/llms.txt` and `/.well-known/model-context.json`, fail on unlisted bundler warnings, and cap per-chunk JS size. See [Frontend Hosting](../../docs/frontend-hosting.md).
 
 
-## Progressive AOT Governance (`publishAot` / `aotProfile`), Stage-2 `derive-binary` & `explain-aot`
+## Two-Mode `.NET PublishAot` Governance (`publishAot`), Optional Hybrid CLI Diagnostics, Stage-2 `derive-binary` & `explain-aot`
 
-`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes a progressive three-step AOT governance ladder in `supacloud.config.ts`:
+`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and mirrors `.NET <PublishAot>` with a two-mode primary delivery contract (`publishAot: false` vs. `publishAot: true` -> hosted `js-bundle` vs. `native-aot`), paired with an optional local CLI diagnostic bridge (`publishAot: "compatible"` / `explain-aot`) for auditing third-party slow paths before enabling strict Native AOT:
 
 ```ts
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  // false ("compatible") -> "compatible" ("aot-compatible") -> true ("strict")
-  publishAot: "compatible",
+  // Two-mode primary contract: false (default js-bundle JIT) | true (strict 100% static native-aot)
+  // Optional local CLI migration diagnostic bridge: "compatible" (splits SC4108 hard blockers vs soft slow-paths)
+  publishAot: false,
   governance: "standard",
 });
 ```
@@ -990,7 +991,7 @@ supacloud-compiler derive-binary <bundlePath> \
 supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
 ```
 
-See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
+See [DELIVERY.md](./DELIVERY.md) and [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## Rust Oxc AST Engine (`crates/app-compiler`), TypeScript 7.1 `contentMapper` & `SC4255` Query Verification
 

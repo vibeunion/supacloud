@@ -32,7 +32,7 @@
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service`（`@supacloud/edge-runtime`） | 外部独立托管的 `/proc/self/fd` 认证零 `eval` Bun Worker 线程池（`EDGE_RUNTIME_MODE=external`） |
 | `:4000` | `supacloud-realtime-gateway`（`crates/realtime-gateway`） | 纯 Rust Realtime WebSocket 网关（内置 `pgoutput` `CopyBoth` 流式逻辑复制、`table_invalidated` 失效广播、Shapes、CRDT、Presence、`realtime.messages` RLS） |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway`（`crates/jit-gateway`） | 控制端口（`:9012`）与按 CIDR 白名单授权的临时数据库连接代理端口池（`6600-6699`） |
-| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | 每项目独立隔离的 Postrust `v6.0.0` REST/GraphQL 与 GoTrue `v2.200.0` 认证服务实例 |
+| `:310x` / `:3333` | `supacloud-postrust@<ref>` / `supacloud-ferriskey` | 每项目独立隔离的 Postrust `v6.0.0` REST/GraphQL（`:310x`）与共享零分叉多 Realm FerrisKey `v0.10.x` OIDC 认证服务（`:3333`） |
 
 ## 3. 引导安装、离线验签与升级变量（`setup.sh`、`install.sh`、`crates/installer`、`crates/ops-tooling`）
 
@@ -56,7 +56,7 @@
 | `DATABASE_URL` / `MASTER_TOKEN` / `SECRETS_ENCRYPTION_KEY` | 安装期自动生成（`0600` `management-api.env`） | 控制面元数据库连接串、根管理员令牌与 `enc:v2:` HKDF-SHA256 租户主加密密钥 |
 | `SUPACLOUD_API_BIND` / `SUPACLOUD_API_HOST` / `SUPACLOUD_API_PORT` / `SUPACLOUD_API_EXTERNAL_URL` | `:8080` / `:9090` | `studio-host` / `control-bff` 监听地址、端口与对外公开基准 URL |
 | `SUPACLOUD_BASE_DOMAIN` | 由 `SUPABASE_PUBLIC_DOMAIN` 推导 | 用于推导每租户 API 与前端 Pages 子域名的根域名 |
-| `SUPACLOUD_AUTH_RUNTIME_MODE` / `SUPACLOUD_AUTH_RUNTIME_OWNER_REF` / `SUPACLOUD_AUTH_ISSUER` | `local` \| `shared`（SupAuth） | 选择每项目独立 GoTrue（`local`）或接入外部非对称 ES256/RS256 JWKS 统一认证中心（`SupAuth`） |
+| `SUPACLOUD_AUTH_RUNTIME_MODE` / `SUPACLOUD_AUTH_RUNTIME_OWNER_REF` / `SUPACLOUD_AUTH_ISSUER` | `local` \| `shared`（SupAuth） | 选择每项目独立 FerrisKey OIDC Realm（`local`，`/realms/{ref}`）或接入外部非对称 ES256/RS256 JWKS 统一认证中心（`SupAuth`） |
 | `SUPACLOUD_APPLICATION_RUNTIME_PORT_RANGE` | 内部回环端口段 | `control-bff` 为托管编译态应用实例分配的本机监听端口池 |
 | `SUPACLOUD_BUN_EXECUTABLE` / `SUPACLOUD_ALLOW_STAGE2_BUN_OVERRIDE` | `/opt/supacloud/bun/<ver>/bun` / `false` | 仅限非 root 本地测试套件覆写 Stage-2 派生所用的 Bun 可执行文件路径 |
 | `SUPACLOUD_AUTOBACKUP_ENABLED` / `SUPACLOUD_AUTOBACKUP_DIR` / `SUPACLOUD_AUTOBACKUP_INTERVAL_SECS` | `true` / `/var/lib/supacloud/backups/platform` / `21600` | `supacloud-opsd` 定时平台备份开关、落盘目录与周期（默认每 6 小时） |
@@ -88,7 +88,7 @@
 | `SUPACLOUD_API_TOKEN` / `SUPACLOUD_ACCESS_TOKEN` / `SUPABASE_SERVICE_ROLE_KEY` | `supacloud` CLI | 项目或协作者鉴权令牌（严禁提交入库或打入浏览器前端包） |
 | `SUPACLOUD_FORCE_LEGACY` / `SUPACLOUD_PREFER_NATIVE_{CLI,ADMIN,UMBRELLA}` | `supacloud`、`supacloud-admin`、`supacloudctl` | 默认优先执行纯 Rust 原生二进制（`true`）；设 `SUPACLOUD_FORCE_LEGACY=true`（或 `PREFER_NATIVE_*=false`）可显式回退旧版 TS CLI |
 | `SUPACLOUD_READ_ONLY` / `SUPACLOUD_ADMIN_HOME` / `SUPACLOUD_ADMIN_NATIVE_BIN` | `supacloud-admin` | 运维只读保护锁、本地凭据目录及原生二进制路径覆写 |
-| `SUPACLOUD_AUTH_MODE` / `SUPACLOUD_AUTH_UPSTREAM_URL` | `supacloud-standalone` | 单文件版选择内置回环 OAuth 2.1/OIDC `dev_auth` 或委托外部上游 GoTrue/SupAuth |
+| `SUPACLOUD_AUTH_MODE` / `SUPACLOUD_AUTH_UPSTREAM_URL` | `supacloud-standalone` | 单文件版选择内置回环 OAuth 2.1/OIDC `dev_auth` 或委托外部上游 FerrisKey/SupAuth |
 | `SUPACLOUD_STARTER_POSTGRES_BIN` | `crates/standalone` 与集成测试 | 开发机本地 PostgreSQL `bin/` 目录显式路径（含 `initdb`、`postgres`） |
 | `SUPACLOUD_OFFLINE` | `supacloud-compiler`（`1` / `true`） | 将 `databaseGovernance.mode: "enforce"` 降级为无需数据库凭据的纯离线 SQL/契约校验（等价于 `check --offline`） |
 | `SUPACLOUD_ASPECT_LOG` | `@supacloud/app` | 本地开发或测试期间输出静态切面管线（`aspectPipeline`）结构化执行日志 |

@@ -9,7 +9,7 @@ SupaCloud's primary self-hosted multi-project baseline pins **Pigsty `v4.7.0`** 
 | Component | Baseline Pin | Scope |
 | --- | --- | --- |
 | Pigsty substrate | `v4.7.0` | Host database repository, Patroni/pgBackRest orchestration, and `pg_hba_rules` generation |
-| PostgreSQL major version | `19` (`PG_VERSION=19`) | Fresh installations default to PostgreSQL 19 with `pgvector`, `pgmq`, `wal2json`, and logical replication |
+| PostgreSQL major version | `19` (`PG_VERSION=19`) | Fresh installations default to PostgreSQL 19 with `pgvector`, `pgmq`, and built-in `pgoutput` logical replication (zero `wal2json` C-plugin dependency) |
 | Existing PostgreSQL 18 hosts | Explicit major-upgrade path | Upgrade Pigsty to `v4.7.0` in place with `PG_VERSION=18` first, then run the major-version `18 -> 19` upgrade workflow |
 
 ## 2. Two-Phase Rule for Hosts Still on PostgreSQL 18
@@ -31,7 +31,7 @@ The major-version orchestrator (`supacloud-platformd pg-major-upgrade` and `scri
 
 ### Preflight Checks
 
-- Confirms target PostgreSQL 19 binaries and all active extensions (`pgvector`, `pgmq`, `pg_stat_statements`, `wal2json`, `uuid-ossp`, `pgcrypto`) are installed for `19`.
+- Confirms target PostgreSQL 19 binaries and all active extensions (`pgvector`, `pgmq`, `pg_stat_statements`, `uuid-ossp`, `pgcrypto`) are installed for `19`.
 - Scans `pg_replication_slots`, prepared transactions (`pg_prepared_xacts`), incompatible `reg*` / data-type columns across control-plane and `supa_<ref>` databases, and free disk watermark headroom.
 - Verifies a fresh `pgBackRest` full backup (or Docker self-host snapshot under `docker/self-host/docker-compose.major-upgrade.yml`) exists prior to quiescing traffic.
 
@@ -44,7 +44,7 @@ bash scripts/postgres-major-upgrade-drill.sh
 
 On production hosts during a planned maintenance window:
 
-1. Quiesce control-plane mutations (`SUPACLOUD_CUTOVER_QUIESCED=1`) and stop tenant writers (`Postrust`, `GoTrue`, `data-gateway`, `worker-supervisor`).
+1. Quiesce control-plane mutations (`SUPACLOUD_CUTOVER_QUIESCED=1`) and stop tenant writers (`Postrust`, `FerrisKey`, `data-gateway`, `worker-supervisor`).
 2. Execute `pg_upgrade --check`, then run the major upgrade (`--link` or copy mode per recovery plan) and run `vacuumdb --all --analyze-in-stages`.
 3. Recreate logical replication slots required by `supacloud-realtime-gateway`, re-apply `ensure_pigsty_tenant_hba_rule`, restart data-plane services, and record the dated upgrade evidence receipt.
 

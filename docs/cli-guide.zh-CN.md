@@ -11,7 +11,7 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 | 命令 / 脚本 | 所属 Package / Crate | 使用对象与职责边界 |
 | --- | --- | --- |
 | `supacloud` | `crates/cli` 默认 + `@supacloud/cli` 启动器 | 项目开发者与 AI Agent：纯 Rust 控制面交互（`project`、`logs`/`tail`、`secrets`、`gateway`、`storage`、`edge_functions`、`scheduled_functions`、`frontend`、`release`/`mutations`/`ship`/`deploy`、`remote-dev`、`database`/`db`/`supabase`、`auth`、`oauth_clients`、`queue`、`branch`、`workspace`、`lite`、`ai`、`completion`、`mcp`），`app *` 与函数打包委托给 `@supacloud/compiler` |
-| `supacloud-compiler` | `@supacloud/compiler` | 应用静态编译器、Metalama Fabric 织入器、`260` 项 `SC1xxx`–`SC8xxx` 诊断、三档 `publishAot` / Stage-2 `derive-binary` 与 `explain-aot` 分析器、`doctor --production` 生产准入门禁、OpenAPI 3.1 / GraphQL / 多语言 `client-sdk` 生成器、`migrate` 自动源码迁移与 `lsp` 语言服务器 |
+| `supacloud-compiler` | `@supacloud/compiler` | 应用静态编译器、Metalama Fabric 织入器、`260` 项 `SC1xxx`–`SC8xxx` 诊断、双模式 `publishAot`（`false | true`，含可选 `"compatible"` CLI 诊断桥）/ Stage-2 `derive-binary` 与 `explain-aot` 分析器、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）、`doctor --production` 生产准入门禁、OpenAPI 3.1 / GraphQL / 多语言 `client-sdk` 生成器、`migrate` 自动源码迁移与 `lsp` 语言服务器 |
 | `supacloud-admin` | `crates/admin-cli` 默认 + `@supacloud/admin` 启动器 | 平台运维人员：纯 Rust 多租户 `project` 引导与生命周期、`gateway` 路由与 TLS、加密热生效 `platform` 动态参数、服务控制、备份与 Patroni 切换、升级事务、磁盘水位 GC、`secrets`、`completion` 及带外 `ssh`（`ping`/`versions`/`doctor`/`diagnose-plan`/`exec`） |
 | `supacloudctl` | `crates/platformd` / `crates/ops-tooling` 默认 + `supacloud` 启动器 | 开发机与宿主机统一分发器：原生分发 `supacloudctl cli ...` 与 `supacloudctl admin ...`，并执行宿主机离线生命周期命令（`status`、`switch`、`preflight-db`、`rollback`、`cleanup`、`addon`） |
 | `supacloud-standalone` | `crates/standalone` | 本地优先与单项目单二进制运行时（`start`、`stop`、`status`、`keys`、`migrate`），内置私有 `0700` Unix Socket PostgreSQL、纯 Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker |
@@ -24,16 +24,16 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 
 1. 显式命令行参数：`--env <name>`（`-e`）、`--env-file <path>`、`--ref <project-ref>`，以及生产受保护写操作必填的 `--confirm-production <project-ref>`；
 2. 环境变量：`SUPACLOUD_API_URL` 或 `SUPABASE_URL`，配合 `SUPACLOUD_API_TOKEN`、`SUPACLOUD_ACCESS_TOKEN` 或 `SUPABASE_SERVICE_ROLE_KEY`；
-3. 显式命名的 `.env.supacloud.<name>` 环境档案、`supacloud.json` / `supacloud.environments.json` 绑定与已保存的 `auth_store` 凭据（裸 `.env` 文件绝不会被隐式自动加载；历史项目可执行 `supacloud env migrate --include_dotenv` 显式导入）。请始终通过 `supacloud project endpoints` 读取权威访问地址，不要手工拼接域名。
+3. 显式命名的 `.env.supacloud.<name>` 环境档案、`supacloud.json` / `supacloud.environments.json` 绑定以及符合 XDG Base Directory 规范（`$XDG_CONFIG_HOME/supacloud/`）的已保存多环境命名 Profile 凭据与每 Profile 独立 HTTP/SOCKS 代理配置（裸 `.env` 文件绝不会被隐式自动加载；历史项目可执行 `supacloud env migrate --include_dotenv` 显式导入）。请始终通过 `supacloud project endpoints` 读取权威访问地址，不要手工拼接域名。
 
 ## 3. 项目研发 CLI 命令分组（`supacloud`）
 
 | 命令域 | 代表性命令 |
 | --- | --- |
 | `dev` & `lite` | `supacloud dev`、`supacloud lite dev --studio --apphost`、`supacloud lite handoff`、`supacloud lite auth_dev_tokens`、`supacloud lite migrate`、`supacloud lite complete --module_file supabase/db/modules.ts` |
-| `app`（Vibecoding 与交付） | `app init`（`--template minimal\|client\|command\|model-command`、`--governance starter\|standard\|enterprise`）、`app generate`（`--kind slice\|tx-command\|members\|feature\|module\|controller\|command\|query\|job\|aspect\|contract\|delivery-host`）、`app context`、`app check`、`app verify --changed`、`app doctor [--production]`、`app fix --from-doctor`、`app heal`、`app smoke`（`--dist-dir`、`--max-js-chunk-bytes`、`--reject-dist-placeholders`、`--verify-agent-discovery`、`--oidc-client-id`、`--browser-smoke`）、`app schema-diff`、`app graduate`、`app preview`、`app promote` |
+| `app`（Vibecoding 与交付） | `app init`（`--template minimal\|client\|command\|model-command\|fullstack\|enterprise-vibecoding`、`--frontend react\|vue\|svelte\|none`、`--governance starter\|standard\|enterprise`）、`app generate`（`--kind slice\|tx-command\|members\|feature\|module\|controller\|command\|query\|job\|aspect\|contract\|delivery-host`）、`app context`、`app check`、`app verify --changed`、`app doctor [--production]`、`app fix --from-doctor`、`app heal`、`app smoke`（`--dist-dir`、`--max-js-chunk-bytes`、`--reject-dist-placeholders`、`--verify-agent-discovery`、`--oidc-client-id`、`--browser-smoke`）、`app schema-diff`、`app graduate`、`app preview`、`app promote` |
 | `db` / `database` / `supabase` | `db context`、`db lint`、`db explain`、`db module_check`、`db role_check`、`db plan`、`db apply --approved_digest`、`database query`（只读）、`database delivery_migration_plan`、`database baseline_migrations --dry_run`、`supabase migration_new`、`supabase push --dry_run` |
-| `ship` / `deploy` / `edge_functions` | `ship preflight`、`ship deploy`、`supacloud --env <env> deploy`、`edge_functions deploy`（`--prebundled-path`、`--auto-cas`、`--verify-jwt`）、`edge_functions deploy_manifest --atomic`、`edge_functions activate`、`edge_functions config` |
+| `ship` / `deploy` / `edge_functions` | `ship preflight`、`ship deploy`、`ship status`、`supacloud --env <env> deploy`、`edge_functions deploy`（`--prebundled-path`、`--auto-cas`、`--verify-jwt`）、`edge_functions deploy_manifest --atomic`、`edge_functions activate`、`edge_functions config` |
 | `frontend` / `storage` / `queue` / `schedules` | `frontend deploy`、`frontend releases`、`frontend rollback`、`frontend prune_releases --keep 20 [--apply]`、`storage config_*`、`queue list`、`schedules list` / `scheduled_functions list`、`secrets upsert`、`branch create` / `promote` |
 | `remote-dev` / `ai` / `mcp` | `remote-dev start`（免 SSH `/v1/projects/:ref/dev-sessions` 隧道调试）、`ai show_skill`、`ai install_skill --target codex\|claude\|agents`、`mcp config --local`、`mcp serve --project-dir .` |
 
@@ -236,7 +236,7 @@ supacloud edge_functions deploy --ref <project-ref> --slug orders-api --path ./s
 | `native-aot` | 仅限同 ABI 宿主机：强制要求并编译已核验的 `bundle/index.aot.ts`（缺失或损坏直接失败关闭），参数 `--compile --aot --no-compile-runtime --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true`（不加 `--trim`，可选 `--aot-order=pgo.order`），通过 `bun --aot-program-file <artifact>` 启动 |
 | `auto` | 仅控制面配置态：当 `opsd` 核验 `bundle/aot.json`（`pureAotCompatible == true`、`recommendedDeliveryTier == "native-aot"`）与 `bundle/index.aot.ts` 且 `bun_version >= 1.5.0` 时由 `control-bff` 自动晋升为 `native-aot`，否则回退为 `js-bundle` |
 
-在本地或 CI 从不可变 Stage-1 产物派生三档独立单文件二进制（`--tier <compatible|aot-compatible|native-aot>`，可选 `--pgo-auto`）并分析慢路径：
+在本地或 CI 从不可变 Stage-1 产物派生双模式独立单文件二进制（`--tier <compatible|native-aot>` 及可选过渡诊断桥 `aot-compatible`，可选 `--pgo-auto`）并分析慢路径：
 
 ```bash
 bunx supacloud-compiler explain-aot ./src/index.ts --app-only --limit 20 --json
@@ -249,7 +249,7 @@ bunx supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bu
   --json
 ```
 
-详见[三档渐进式 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)。
+详见[双模式 PublishAot 治理规范](architecture/tiered-aot-governance.zh-CN.md)。
 
 ## 6. 多应用单仓拓扑（`supacloud.workspace.json`）
 

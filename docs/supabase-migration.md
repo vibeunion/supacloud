@@ -10,7 +10,7 @@ Production migrations fail when infrastructure cutover is coupled with client Mi
 
 | Dimension | Phase 1: Zero-Client-Change Cutover (Day 1) | Phase 2: Smooth Native Upgrade (Subsequent Release) |
 | --- | --- | --- |
-| **Auth Engine Mode** | **Local Mode GoTrue** (`supacloud-gotrue@<ref>.service`, preserving `supa_<ref>.auth`) | **Local Mode GoTrue** + Native Rust WeChat Broker (`/auth/v1/wechat/*`) or optional SupAuth OIDC |
+| **Auth Engine Mode** | **Dual-Track Legacy JWT + Zero-Fork Multi-Realm FerrisKey `v0.10.x`** (honors imported HS256 JWTs and imports `auth.users` UUIDs + bcrypt hashes via `migrate-ferriskey` with zero password reset) | **Shared Multi-Realm FerrisKey OIDC** (`/realms/{ref}` mapped under `/auth/v1/*`) + Native Rust WeChat Broker (`/auth/v1/wechat/*`, RFC 8693) or optional external SupAuth OIDC |
 | **JWT & API Keys** | Import original `GOTRUE_JWT_SECRET`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (+ automatic `legacy_jwt_ref` cross-ref alias) alongside newly issued `sb_publishable_*` / `sb_secret_*` | New clients adopt `sb_publishable_*`; retire legacy HS256 keys once `observed_legacy_uses_total == 0` |
 | **WeChat Login** | Keep existing `wechat_login` Edge Function (or point straight to `/auth/v1/wechat/miniprogram`); `auth.users` UUIDs & `@wechat.com` / `@wechat.local` rows stay untouched | Switch Mini-Program to `POST /auth/v1/wechat/miniprogram`; automatic legacy `@wechat.com` / `@wechat.local` & `unionid` matching prevents duplicate accounts |
 | **REST / RPC & RLS** | `/rest/v1/*` and `/rest/v1/rpc/*` run unmodified on Postrust `v6.0.0` with identical `auth.uid()` RLS context | Optionally graduate high-throughput mutations into `@supacloud/app` `@Command` boundaries |
@@ -18,7 +18,7 @@ Production migrations fail when infrastructure cutover is coupled with client Mi
 
 ### Choosing Local Mode vs. SupAuth Shared Mode
 
-- **Always use Local Mode (default) when migrating an existing Supabase project**: Every migrated project runs an isolated `supa_<ref>` PostgreSQL database and dedicated `supacloud-gotrue@<ref>.service`, preserving `auth.users`, `auth.identities`, `auth.refresh_tokens`, foreign keys referencing `auth.users(id)`, and `auth.uid()` RLS policies 1:1.
+- **Always use per-project isolated Realm Mode (`local`, default) when migrating an existing Supabase project**: Every migrated project runs an isolated `supa_<ref>` PostgreSQL database and dedicated FerrisKey OIDC realm (`/realms/{ref}`), preserving `auth.users` UUID `sub` values and `$2a$/$2b$/$2y$` bcrypt hashes 1:1 via `POST /v1/projects/{ref}/auth/migrate-ferriskey` (`ferris-ctl realm import --from supabase --source-preserve-ids`, auto-upgrading to `Argon2id` on first login) while keeping read-only `auth.users` projections, foreign keys, and `auth.uid()` RLS policies intact.
 - **Reserve SupAuth Shared Mode (`SUPACLOUD_AUTH_RUNTIME_OWNER_REF`) for new multi-app suites**: Shared Mode delegates `/auth/v1` to an asymmetric ES256/RS256 owner project for cross-app SSO and should only be adopted after unifying user UUIDs across apps.
 
 ## 2. Phase 1: Zero-Client-Change Migration Runbook
@@ -54,7 +54,7 @@ curl -X POST "https://console.example.com/v1/projects/seagoo/auth/import-supabas
   }'
 ```
 
-SupaCloud seals all imported material under `enc:v2:` AES-256-GCM envelopes in `public.projects`, atomically updates `<ref>.env`, `<ref>.conf`, and `<ref>_gotrue.d/runtime.env`, triggers `NOTIFY supacloud_gateway_sync`, and reloads `data-gateway`, `postrust`, and `gotrue`.
+SupaCloud seals all imported material under `enc:v2:` AES-256-GCM envelopes in `public.projects`, atomically updates `<ref>.env` and `<ref>.conf`, triggers `NOTIFY supacloud_gateway_sync`, and reloads `data-gateway`, `postrust`, and the project's Auth realm configuration.
 
 ### Step 1.2 Migrate PostgreSQL `auth`, `public`, and `storage` Data
 
@@ -132,7 +132,7 @@ SupaCloud provides a pure-Rust WeChat authentication broker (`supacloud-auth-bro
 
 #### Mini-Program Client Upgrade Example
 
-Replace custom `supabase.functions.invoke("wechat_login", ...)` + `signInWithPassword` calls with a single native `/auth/v1/wechat/miniprogram` request and pass the returned GoTrue session straight into `supabase.auth.setSession`:
+Replace custom `supabase.functions.invoke("wechat_login", ...)` + `signInWithPassword` calls with a single native `/auth/v1/wechat/miniprogram` request (minted via RFC 8693 Token Exchange against FerrisKey) and pass the returned compatible session straight into `supabase.auth.setSession`:
 
 ```ts
 const { code } = await wx.login();
@@ -166,7 +166,7 @@ When an existing user who previously registered through a legacy Supabase `wecha
 
 1. **Cross-Channel `unionid` & `openid` Metadata Match**: Checks `auth.users` for matching `user_metadata.unionid` (unifying Mini-Program, Official Account, and Web QR logins onto one UUID) or exact `user_metadata.openid`.
 2. **Case-Aware Legacy Pseudo-Email Match**: Because WeChat `openid` values are mixed-case while GoTrue normalizes `auth.users.email` to lowercase, SupaCloud searches `${openid_lower}@<pseudo_email_domain>`, `${openid_lower}@wechat.com`, and `${openid_lower}@wechat.local`, while guarding against mixed-case collisions via stored `user_metadata.openid`.
-3. **Verified Phone Match & Metadata Enrichment**: Preserves the user's exact `auth.users.id` UUID (so all business tables and RLS rows stay linked), attaches `openid` / `unionid` / verified `phone`, mints a real GoTrue session (`auth.sessions` + `auth.refresh_tokens`), and returns `"wechat": { "legacy_user_matched": true }`.
+3. **Verified Phone Match & RFC 8693 Session Issuance**: Preserves the user's exact `auth.users.id` UUID (so all business tables and RLS rows stay linked), attaches `openid` / `unionid` / verified `phone`, mints an authoritative OIDC session from FerrisKey via RFC 8693 Token Exchange with webhook projection sync, and returns `"wechat": { "legacy_user_matched": true }`.
 
 ### Step 2.2 Dual-Track Cutover from Legacy HS256 Keys to `sb_publishable_*` / `sb_secret_*`
 
@@ -187,4 +187,4 @@ curl -X PATCH "https://console.example.com/v1/projects/seagoo/api-keys/legacy-po
   -d '{ "legacy_api_keys_enabled": false }'
 ```
 
-If an unexpected legacy caller surfaces, re-enabling (`{"legacy_api_keys_enabled": true}`) takes effect across `pingap-edge`, `data-gateway`, and `realtime-gateway` within seconds without restarting PostgreSQL or GoTrue.
+If an unexpected legacy caller surfaces, re-enabling (`{"legacy_api_keys_enabled": true}`) takes effect across `pingap-edge`, `data-gateway`, and `realtime-gateway` within seconds without restarting PostgreSQL or FerrisKey.

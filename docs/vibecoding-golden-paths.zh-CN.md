@@ -61,7 +61,7 @@ SupaCloud 将目录结构、依赖边界、横切治理与行级安全策略固�
 
 当多个 Agent 在独立 Git Worktree 中并行开发时，遵循以下隔离约定：
 
-- 在各自工作树内运行独立的 `supacloud-standalone` 实例（`supacloud dev` 或 `./dist/supacloud start --project-dir .`）。运行状态隔离在当前工作树的 `.supacloud/` 下，原生 PostgreSQL 通过私有 `0700` Unix Domain Socket 监听且自动分配空闲 HTTP 端口，内置本机回环 OAuth 2.1 / OIDC PKCE S256 与 ES256 `id_token` 鉴权路由（`/auth/v1/.well-known/openid-configuration`、`/auth/v1/oauth/{authorize,token,userinfo}`；需要第三方 OAuth 或 MFA 时显式传 `--full-auth` 启动 GoTrue），无需 Docker，多工作树并发互不抢占。
+- 在各自工作树内运行独立的 `supacloud-standalone` 实例（`supacloud dev` 或 `./dist/supacloud start --project-dir .`）。运行状态隔离在当前工作树的 `.supacloud/` 下，原生 PostgreSQL 通过私有 `0700` Unix Domain Socket 监听且自动分配空闲 HTTP 端口，内置本机回环 OAuth 2.1 / OIDC PKCE S256 与 ES256 `id_token` 鉴权路由（`/auth/v1/.well-known/openid-configuration`、`/auth/v1/oauth/{authorize,token,userinfo}`；需要第三方 OAuth 或 MFA 时显式传 `--full-auth` 委托上游 FerrisKey/OIDC），无需 Docker，多工作树并发互不抢占。
 - 所有表结构与 RLS 变更均落地为 `supabase/migrations/` 下的正向 SQL 文件（经 `bun run db:generate && bun run db:check` 与 `schema.zmodel` 对齐），通过 `supacloud lite migrate` 或 `supacloud dev` 自动演进。
 - 新表与前端切片交付前必须同时完成 `ENABLE ROW LEVEL SECURITY`、`FORCE ROW LEVEL SECURITY`、与 `schema.zmodel` 等价的 `anon` / `authenticated` 策略校验（`supacloud-db check`）、未登录 `401`/`403` 及幂等重放验证（`generated/api-smoke.ts`），并通过 `supacloud app smoke` 完成生产构建产物（chunk 体积预算、占位符扫描、Agent 发现资产一致性与本机 OIDC PKCE 登录）冒烟。
 - 本地 stdio MCP（`supacloud mcp serve --project-dir .`）用于本地编译诊断，远端运维 MCP 对所有写操作严格执行仅计划（plan-only）策略。
