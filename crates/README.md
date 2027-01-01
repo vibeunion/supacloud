@@ -39,7 +39,7 @@ All production crates enforce `#![forbid(unsafe_code)]` (except isolated optiona
 | `crates/office-converter` | `supacloud-office-converter` | Sandboxed Office / OpenXML document preview and conversion service |
 | `crates/standalone` | `supacloud-standalone` | Self-contained single-file single-project runtime (private `0700` Unix-socket PostgreSQL + loopback OAuth 2.1 / OIDC PKCE S256 & ES256 `id_token` `dev_auth` + Rust Realtime + `/_studio` + embedded `SCR1` Bun worker) |
 | `crates/cli`, `admin-cli`, `db-governance` | Native CLI engines | Rust CLI implementations for project operations, operator administration, SQL impact analysis, and database governance |
-| `crates/app-compiler` | `supacloud-app-compiler` | Multi-threaded Oxc AST data-plane engine for `@supacloud/compiler` batch governance, AOT monomorphic shape & legacy package scanners, cyclomatic metrics, config ratchets, syntax-pattern search, and unified zero-eval/zero-Elysia verifiers |
+| `crates/app-compiler` | `supacloud-app-compiler` | Multi-threaded Oxc AST data-plane engine (`rayon` + persistent NDJSON `worker`) for `@supacloud/compiler`: 8 parallel syntax governance passes (`SC4108`, `SC4230`/`SC4236`, `SC4249`, `SC4253`, `SC4254`, unified zero-eval/zero-Elysia verifiers) plus `.linq` (`groupBy`/`having`/aggregates/`distinct`/keyset cursors) and `.logdef` (`[LoggerMessage]` + `Symbol.dispose`) lowering |
 | `crates/contracts`, `fs-authority`, `runtime-core` | Foundation libraries | Canonical wire schemas (`wire.schema.json`), `cap-std` / `rustix` `O_NOFOLLOW` atomic CAS filesystem stores, and structured tracing/runtime setup |
 
 ## 2. Verification & Build Commands

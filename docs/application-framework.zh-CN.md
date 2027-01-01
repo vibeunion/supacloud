@@ -9,17 +9,19 @@ SupaCloud 可选应用工程栈以 **Metalama 编译期 Fabric 与架构治理**
 ## 1. 编译执行管线与核心子包
 
 ```text
-TypeScript 业务声明 (@supacloud/app) + ZModel (zenstack/schema.zmodel)
-  -> @supacloud/compiler (DI 图校验、7 层 Fabric 织入、SC1xxx-SC8xxx 诊断、零 eval AOT 代码生成)
-    -> generated/* (单态工厂、TypeBox 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper、强类型客户端)
+TypeScript 业务声明 (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql / .graphql
+  -> crates/app-compiler (Rust Oxc 多核并行语法扫描、AOT 形状/零 eval 门禁、.linq/.logdef 降级)
+  -> @supacloud/compiler (TS 7.1 contentMapper、DI 图校验、8 层 Fabric 织入、240 项 SC 诊断、SC4255 索引/EXPLAIN 校验)
+    -> generated/* (单态工厂、TypeBox Code() 校验器、O(K) 单遍 JSON 序列化器、静态 SQL Row Mapper、强类型客户端)
       -> @supacloud/host (零 Elysia 原生 Bun.serve 宿主；兼容 Bytecode 与 Native AOT)
         -> Stage-2 derive-binary / opsd delivery_tier (compatible | aot-compatible | native-aot)
 ```
 
-| 子包 | 核心职责 |
+| 子包 / Crate | 核心职责 |
 | --- | --- |
+| `crates/app-compiler` | 基于 `oxc_parser` 与 `rayon` 多核并行的 Rust AST 数据面（含常驻 NDJSON `worker` 与 `SUPACLOUD_DISABLE_RUST_AST=1` 确定性回退），负责 8 通道跨文件语法治理扫描（`SC4108`、`SC4230`/`SC4236`、`SC4249`、`SC4253`、`SC4254`、统一零 `eval`/零 Elysia 校验）以及 `.linq` / `.logdef` 源码降级转译。 |
 | `@supacloud/app` | 业务装饰器（`@Module`、`@Injectable`、`@Inject`、`@Controller`、`@Get`/`@Post`/...、`@Command`、`@Query`、`@Job`、`@Schedule`、`@InfraResource`、`@RequirePermission`）、静态切面原语（`defineStaticAspect`、`defineInjectableAspect`、`defineModuleFabric`、`defineTransitiveModuleFabric`）、DI 内置切面与平台 Token（`DB_CLIENT`、`REQUEST_CONTEXT`、`JOB_CONTEXT`、`READ_CACHE_STORE`、`RATE_LIMIT_STORE`、`METRICS_COLLECTOR`）。根入口与 `@supacloud/app/core` 完全零 Angular 依赖（`@supacloud/app/runtime` 隔离可选客户端桥接）。 |
-| `@supacloud/compiler` | 静态依赖/作用域/边界校验器、7 层 Metalama Fabric 织入器、单态 TypeBox AOT 校验/解码与规范对象物化器（`typebox-aot.ts`）、静态 SQL Row Mapper 生成器、三档 `publishAot` / `aotProfile`（`compatible` \| `aot-compatible` \| `strict`）与 `bundle/index.aot.ts` 打包器、Stage-2 `derive-binary`（含 `--pgo-auto`）与 `explain-aot` 慢路径分析器、`doctor --production` 生产准入门禁、OpenAPI 3.1 与多语言 `client-sdk` 生成器、`.supacloud/ai-digest.md` 摘要生成器、`migrate` 自动源码迁移与 `SupaCloudLanguageServer` LSP。 |
+| `@supacloud/compiler` | TypeScript 7.1 `contentMapper` 虚拟模块管道、静态依赖/作用域/边界校验器、8 层 Metalama Fabric 织入器（含 `defineControllerFabric`）、`SC4255` B-tree 复合索引与 PGlite/PG `EXPLAIN` 校验器、单态 TypeBox AOT 校验/解码与 `O(K)` 单遍响应序列化器（`typebox-aot.ts`）、三档 `publishAot` / `aotProfile`（`compatible` \| `aot-compatible` \| `strict`）与 `bundle/index.aot.ts` 打包器、Stage-2 `derive-binary`（含 `--pgo-auto`）与 `explain-aot`、`doctor --production`、OpenAPI 3.1 与多语言 `client-sdk` 生成器、`.supacloud/ai-digest.md`、`migrate` 自动源码迁移与 `SupaCloudLanguageServer` LSP。 |
 | `@supacloud/host` | 直接构建于 `Bun.serve` 与 Web 标准 `Request`/`Response` 之上的零 Elysia HTTP 与 Worker 宿主（`bun-native`），提供 `t.*` 静态 HTTP 参数强转 Schema、`createHttpPolicySuite`、`commandGovernance`、`production: true` 启动就绪校验（`assertProductionApplicationReady`）、零 Fiber Effect 快路径与隔离的请求/任务生命周期。 |
 | `@supacloud/testing` | `createTestModule` Provider 覆写、`testRequest` / `testJson` / `testJsonError` HTTP 断言、`runAspectTestScenario` 切面管线快照测试、PGlite / PostgreSQL 18+ 测试夹具与 RLS 权限矩阵断言辅助工具。 |
 
@@ -132,3 +134,20 @@ export const app = createApplication({
 - **`publishAot: true`（`aotProfile: "strict"`，纯 Native AOT）**：要求 100% 静态 AOT 覆盖（`requireStaticAot: true`，`SC4101` / `SC4102` / `SC4108` 全部升级为 `error`），在 Stage-1 打包时注入 `--define __SUPACLOUD_PURE_AOT__=true` 裁剪运行时回退分支，并产出已核验的 `bundle/index.aot.ts` 与 `bundle/aot.json`。
 
 构建独立单文件二进制时运行 `supacloud-compiler derive-binary --tier <compatible|aot-compatible|native-aot>`（支持 `--pgo-auto`；`native-aot` 强制要求已核验的 `bundle/index.aot.ts`，缺失或损坏直接失败关闭）。在托管多租户平台上，`opsd` 与 `control-bff` 按 `delivery_tier`（默认 `js-bundle`、`native-aot` 或在 Bun >= `1.5.0` 上针对带 `bundle/index.aot.ts` 的 `pureAotCompatible` 目标自动晋升的 `auto`）在宿主机本地沙箱派生共享运行时 `.aot` 产物（`--compile --aot --no-compile-runtime`，通过 `bun --aot-program-file` 启动）。详见[三档 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)与[本地交付构建手册](../packages/compiler/DELIVERY.md)。
+
+## 6. 双层编译器架构（Rust Oxc 数据面 + TypeScript 7.1 `contentMapper`）与语言拓展
+
+SupaCloud 将编译管线划分为**多核 Rust 语法数据面**与 **TypeScript 7.1（`tsgo`）跨文件语义控制面**，在消除全仓 AST 扫描耗时的同时原生拓展了 TypeScript 的领域文件边界：
+
+1. **Rust Oxc AST 数据面（`crates/app-compiler`）**：
+   - 基于竞技场内存分配的 `oxc_parser` 与 `rayon` 工作窃取线程池（通过常驻 NDJSON `worker` 进程与 `@supacloud/compiler` 通信，支持 `SUPACLOUD_DISABLE_RUST_AST=1` 纯 JS 确定性回退）。
+   - 单次遍历并行执行 8 项纯语法治理扫描：架构摘要提取（`archSummary`）、方法圈复杂度与行数门禁（`SC4249`）、运行时值导入阻断分析（`SC4108`）、JSC Hidden-Class 单态对象形状守护（`SC4254`）、22 项遗留 AOT 阻断包与 CJS 语法扫描（`SC4253`）、`supacloud.config.ts` 棘轮与测试断言提取（`SC4230`/`SC4236`）、AST 模式匹配（`syntaxPattern`）以及统一零 `eval`/零 Elysia Bundle 核验（`zeroEval`）。
+
+2. **TypeScript 7.1 `contentMapper` 零落盘领域文件直引**：
+   通过 `createSupaCloudTsContentMapper`、`createSupaCloudBunPlugin`、`supacloudVitePlugin` 与 `SupaCloudLanguageServer` 四端共享虚拟映射与 UTF-16/UTF-8 `SpanMap`，业务代码无需外部预生成脚本即可直接 `import` 以下五类源文件：
+   - **`.zmodel`**：导入强类型表契约、列级非空证明与 RLS 策略指纹；
+   - **`.linq`**：类 C# LINQ 声明式查询模块，支持 `from`、`join`/`leftJoin`、`where`、`groupBy`、`having`、聚合投影（`count`、`countDistinct`、`sum`、`min`、`max`）、`distinct`、`orderByAsc`/`orderByDesc`/`thenByAsc`/`thenByDesc` 以及自动生成 PostgreSQL 行值元组 `(a, b) > ($1, $2)` 或混合方向析取谓词的 `afterCursor`/`beforeCursor` Keyset 游标分页，编译期直接降级为参数化 `$1..$N` SQL 并接入 `SC4255` 复合索引校验；
+   - **`.logdef`**：对齐 `.NET [LoggerMessage]`，编译生成带 `logger.isEnabled(level)` 短路守卫的零分配结构化日志函数、编译期 `pii` / `secret` 字段自动脱敏，以及支持 `using scope = beginScope(...)`（`Symbol.dispose`）的词法追踪作用域；
+   - **`.read.sql` 与 `.graphql`**：直接导入经 Schema 校验的参数化只读 SQL 查询器与零运行时依赖 GraphQL 操作客户端。
+
+关于 `.linq` / `.read.sql` 的 `SC4255` B-tree 复合索引校验与 PGlite / PostgreSQL `EXPLAIN` 退化检测，详见[数据库治理手册](database-governance.zh-CN.md#4-编译期查询复合索引校验sc4255与-pglite--postgresql-explain-退化门禁)；与 NestJS、AdonisJS、Elysia、Fastify 的横向机制对比详见[框架架构对比与选型指南](framework-comparison.zh-CN.md)。

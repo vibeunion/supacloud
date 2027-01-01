@@ -73,11 +73,21 @@ Removing the old CJS implementation is a breaking compatibility change, not a
 promise that synchronous `require()` works on every runtime. See the
 [ESM package policy and migration guide](../../docs/compatibility-and-deprecation-policy.md).
 
+## Architectural Advantages vs. NestJS, AdonisJS, Elysia & Fastify
+
+`@supacloud/app` keeps the modular ergonomics of NestJS and Angular (`@Module`, `@Controller`, `@Injectable`, `@Command`) while eliminating runtime reflection, IoC container overhead, and runtime `new Function` codegen through `@supacloud/compiler` and `crates/app-compiler`:
+
+- **Zero-Container Static DI & 8-Tier Metalama Fabrics**: Scope leaks (`SC1002`), dependency cycles (`SC1001`), and cross-slice imports (`SC1003`) fail at build time rather than startup or first request (unlike NestJS `reflect-metadata` or AdonisJS runtime IoC).
+- **100% Zero-Eval Native AOT**: Static TypeBox `Code()` validators and `O(K)` single-pass trusted-JSON response serializers run under `--disallow-code-generation-from-strings=strict` and Stage-2 Native AOT—whereas Elysia's `TypeCompiler` and Fastify's `ajv` / `fast-json-stringify` synthesize functions via runtime `new Function(...)`.
+- **Beyond-`.ts` Zero-Disk Imports & Compile-Time SQL Plan Gate**: TypeScript 7.1 `contentMapper` + Rust Oxc directly import `.zmodel`, `.linq` (`groupBy`/`having`/keyset cursors), `.logdef` (`Symbol.dispose`), `.read.sql`, and `.graphql`, enforcing PostgreSQL 19 `FORCE RLS` (`SC4235`) and `SC4255` B-tree composite-index + PGlite `EXPLAIN` verification before code merges.
+
+See [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify](../../docs/framework-comparison.md) for the complete 10-dimension breakdown and benchmarks.
+
 ## Zero-configuration start
 
 For a complete runnable project, use `supacloud app init --root ./orders --name orders`,
 then `bun install`, `bun run check` and `bun run dev` inside `orders`.
-The minimal template includes compiler, Elysia, environment isolation and a health test
+The minimal template includes `@supacloud/compiler`, `@supacloud/host` (zero-Elysia native `Bun.serve`), Effect, environment isolation and a health test
 without combining the three packages into a runtime dependency.
 
 The smallest application can contain only a controller:

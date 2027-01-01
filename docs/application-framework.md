@@ -9,17 +9,19 @@ For static DI semantics, compile-time AOP ceiling specifications, and progressiv
 ## 1. Execution Pipeline & Core Packages
 
 ```text
-TypeScript Declarations (@supacloud/app) + ZModel (zenstack/schema.zmodel)
-  -> @supacloud/compiler (DI graph, 7-tier Fabrics, SC1xxx-SC8xxx diagnostics, zero-eval AOT codegen)
-    -> generated/* (monomorphic factories, TypeBox decoders, single-pass serializers, static SQL row mappers, typed client)
+TypeScript Declarations (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql / .graphql
+  -> crates/app-compiler (Rust Oxc multi-core syntax passes, AOT shape/zero-eval gates, .linq/.logdef lowering)
+  -> @supacloud/compiler (TS 7.1 contentMapper, DI graph, 8-tier Fabrics, 240 SC diagnostics, SC4255 index/EXPLAIN gate)
+    -> generated/* (monomorphic factories, TypeBox Code() validators, O(K) single-pass serializers, SQL row mappers, typed client)
       -> @supacloud/host (zero-Elysia native Bun.serve host; bytecode & native AOT ready)
         -> Stage-2 derive-binary / opsd delivery_tier (compatible | aot-compatible | native-aot)
 ```
 
-| Package | Responsibility |
+| Package / Crate | Responsibility |
 | --- | --- |
+| `crates/app-compiler` | Multi-threaded Rust AST data-plane powered by `oxc_parser` and `rayon` (with persistent NDJSON `worker` IPC and deterministic `SUPACLOUD_DISABLE_RUST_AST=1` fallback), executing 8 parallel cross-file syntax governance passes (`SC4108`, `SC4230`/`SC4236`, `SC4249`, `SC4253`, `SC4254`, unified zero-eval/zero-Elysia bundle checks) plus `.linq` / `.logdef` lowering. |
 | `@supacloud/app` | Decorators (`@Module`, `@Injectable`, `@Inject`, `@Controller`, `@Get`/`@Post`/..., `@Command`, `@Query`, `@Job`, `@Schedule`, `@InfraResource`, `@RequirePermission`), static AOP primitives (`defineStaticAspect`, `defineInjectableAspect`, `defineModuleFabric`, `defineTransitiveModuleFabric`), DI-backed built-in aspects, and built-in tokens (`DB_CLIENT`, `REQUEST_CONTEXT`, `JOB_CONTEXT`, `READ_CACHE_STORE`, `RATE_LIMIT_STORE`, `METRICS_COLLECTOR`). `@supacloud/app` and `@supacloud/app/core` stay Angular-free (`@supacloud/app/runtime` isolates optional Angular `inject()` bridging). |
-| `@supacloud/compiler` | Static dependency/scope/boundary verifier, 8-tier Metalama Fabric weaver (`defineControllerFabric`), mechanized falsification & semantic diff analyzer, monomorphic TypeBox AOT validator/decoder & canonical object materializer (`typebox-aot.ts`), static SQL row mapper emitter, three-step `publishAot` / `aotProfile` (`compatible` \| `aot-compatible` \| `strict`) & `bundle/index.aot.ts` bundler, Stage-2 `derive-binary` (with `--pgo-auto`) and `explain-aot` slow-path analyzer, OpenAPI 3.1 & polyglot `client-sdk` generator, `.supacloud/ai-digest.md` emitter, automated `migrate` codemods (`0.11.0 -> 0.18.0`), and `SupaCloudLanguageServer` LSP. |
+| `@supacloud/compiler` | TypeScript 7.1 `contentMapper` virtual module pipeline, static dependency/scope/boundary verifier, 8-tier Metalama Fabric weaver (`defineControllerFabric`), `SC4255` B-tree composite index & PGlite/PG `EXPLAIN` verifier, monomorphic TypeBox AOT validator/decoder & `O(K)` single-pass response serializer (`typebox-aot.ts`), three-step `publishAot` / `aotProfile` (`compatible` \| `aot-compatible` \| `strict`) & `bundle/index.aot.ts` bundler, Stage-2 `derive-binary` (with `--pgo-auto`) and `explain-aot`, `doctor --production`, OpenAPI 3.1 & polyglot `client-sdk` generator, `.supacloud/ai-digest.md` emitter, automated `migrate` codemods (`0.11.0 -> 0.18.0`), and `SupaCloudLanguageServer` LSP. |
 | `@supacloud/host` | Zero-Elysia HTTP and Worker application host (`bun-native`) built directly on `Bun.serve` and Web Standard `Request`/`Response`, providing `t.*` static HTTP coercion schemas, `createHttpPolicySuite`, `commandGovernance`, cancellation guards, `production: true` startup readiness verification (`assertProductionApplicationReady`), zero-Fiber Effect fast paths, and structured request/job lifetimes. |
 | `@supacloud/testing` | `createTestModule` provider overrides, `testRequest` / `testJson` / `testJsonError` HTTP assertions, `runAspectTestScenario` AOP snapshot runner, PGlite / PostgreSQL 18+ test harnesses, and RLS matrix assertion helpers. |
 
@@ -132,3 +134,20 @@ Projects progress along a monotonic three-step pure `bun-native` AOT ladder in `
 - **`publishAot: true` (`aotProfile: "strict"`, Pure Native AOT)**: Requires 100% static AOT coverage (`requireStaticAot: true`; all `SC4101` / `SC4102` / `SC4108` findings become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox fallback branches, and emits a verified type-preserving `bundle/index.aot.ts` alongside `bundle/aot.json` and `bundle/index.js`.
 
 For standalone binaries, run `supacloud-compiler derive-binary --tier <compatible|aot-compatible|native-aot>` (or `--publish-aot` / `--publish-aot=compatible` / `--no-publish-aot`, with optional `--pgo-auto` profile-guided symbol ordering; `native-aot` requires verified `bundle/index.aot.ts` and fails closed if missing or invalid). On hosted multi-tenant deployments, `opsd` and `control-bff` derive host-local shared-runtime `.aot` artifacts (`--compile --aot --no-compile-runtime`, launched via `bun --aot-program-file`) according to `delivery_tier` (`js-bundle` default, `native-aot`, or `auto` promoted only for verified `pureAotCompatible` targets with a type-preserving `bundle/index.aot.ts` on Bun >= `1.5.0`) without re-bundling application sources. See [Tiered AOT Governance](architecture/tiered-aot-governance.md) and [Local Delivery Builds](../packages/compiler/DELIVERY.md).
+
+## 6. Two-Layer Compiler Architecture (Rust Oxc Data-Plane + TypeScript 7.1 `contentMapper`) & Language Extensions
+
+SupaCloud splits compilation across a **multi-core Rust syntax data-plane** and a **TypeScript 7.1 (`tsgo`) cross-file semantic control-plane**, eliminating full-workspace AST scan bottlenecks while extending TypeScript natively across domain source files:
+
+1. **Rust Oxc AST Data-Plane (`crates/app-compiler`)**:
+   - Built on arena-allocated `oxc_parser` and `rayon` work-stealing parallelism (communicating with `@supacloud/compiler` over a persistent NDJSON `worker` process, with a deterministic `SUPACLOUD_DISABLE_RUST_AST=1` pure-JS fallback).
+   - Executes 8 parallel pure-syntax governance passes in a single traversal: architecture summary extraction (`archSummary`), cyclomatic complexity & method length checks (`SC4249`), runtime value-import blocker analysis (`SC4108`), JSC Hidden-Class monomorphic object-shape guards (`SC4254`), 22 legacy AOT package & CommonJS checks (`SC4253`), `supacloud.config.ts` ratchets & test assertion counting (`SC4230`/`SC4236`), AST structural search (`syntaxPattern`), and unified zero-eval / zero-Elysia bundle verification (`zeroEval`).
+
+2. **Zero-Disk Domain File Imports via TypeScript 7.1 `contentMapper`**:
+   Shared virtual mapping with bidirectional UTF-16/UTF-8 `SpanMap` diagnostics across `createSupaCloudTsContentMapper`, `createSupaCloudBunPlugin`, `supacloudVitePlugin`, and `SupaCloudLanguageServer` lets TypeScript import five domain formats directly without disk-writing pre-build scripts:
+   - **`.zmodel`**: Strongly typed table contracts, non-nullable column proofs, and RLS policy digests;
+   - **`.linq`**: C#-inspired declarative queries supporting `from`, `join`/`leftJoin`, `where`, `groupBy`, `having`, aggregate projections (`count`, `countDistinct`, `sum`, `min`, `max`), `distinct`, `orderByAsc`/`orderByDesc`/`thenByAsc`/`thenByDesc`, and `afterCursor`/`beforeCursor` keyset pagination (lowered automatically to PostgreSQL row-value tuples `(a, b) > ($1, $2)` or mixed-direction disjunctive predicates), compiled ahead of time into parameterized `$1..$N` SQL and verified by `SC4255`;
+   - **`.logdef`**: `.NET [LoggerMessage]`-aligned zero-allocation structured loggers with `logger.isEnabled(level)` short-circuiting, compile-time `pii` / `secret` field redaction, and lexical `using scope = beginScope(...)` (`Symbol.dispose`) correlation scopes;
+   - **`.read.sql` & `.graphql`**: Schema-verified parameterized read-only SQL executors and dependency-free GraphQL operation clients.
+
+For `SC4255` B-tree composite-index verification and PGlite / PostgreSQL `EXPLAIN` plan checks on `.linq` and `.read.sql`, see [Database Governance](database-governance.md#4-compile-time-composite-index-verification-sc4255--pglite--postgresql-explain-plan-gate). For a mechanism-by-mechanism comparison against NestJS, AdonisJS, Elysia, and Fastify, see [Framework Architecture Comparison & Selection Guide](framework-comparison.md).

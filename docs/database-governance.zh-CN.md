@@ -87,3 +87,30 @@ supacloud --env staging db apply --dir supabase/migrations --approved_digest <sh
 
 - 严禁修改 `supabase/migrations/` 下已执行的迁移文件，严禁手工篡改 `supabase_migrations.schema_migrations` 账本，严禁引入 `prisma migrate` 或 `zenstack db push` 等第二套迁移器。
 - 破坏性 DDL（`DROP TABLE`、`DROP COLUMN`、收窄字段类型 `ALTER COLUMN TYPE`）会被 `supacloud-opsd` 识别 dollar-quote 的 SQL 词法分类器精准拦截并返回 `409 DESTRUCTIVE_MIGRATION_REQUIRES_APPROVAL`，须按 Expand-Migrate-Contract 分阶段演进并显式审批后方可放行。
+
+## 4. 编译期查询复合索引校验（`SC4255`）与 PGlite / PostgreSQL `EXPLAIN` 退化门禁
+
+除表级 RLS 与外键索引（`SC4101`、`SC4234`、`SC4235`）外，`@supacloud/compiler` 与 `@supacloud/db` 在编译期对 `.linq`、`.read.sql` 以及内联 `SELECT` SQL 执行两层查询性能门禁：
+
+### 4.1 静态 B-tree 最左前缀（E-S-R / E-G-S）校验与一键 QuickFix
+
+编译器从 Rust Oxc `.linq` IR 与 PostgreSQL SQL AST 中统一提取每个主查询表的等值谓词列（Equality）、`GROUP BY` 分组键（GroupBy）、`ORDER BY` 排序列及方向（Sort `ASC`/`DESC`）与范围/Keyset 游标谓词列（Range），对照 `zenstack/schema.zmodel` 中已声明的 `@id`、`@@unique` 与 `@@index` 验证：
+
+1. **最左前缀覆盖**：复合索引前导列必须依次覆盖等值过滤列（任意排列）、`GROUP BY` 分组键以及 `ORDER BY` 排序列或首个范围谓词列（`Equality -> GroupBy -> Sort / Range`）；
+2. **排序与 Keyset 游标方向一致性**：多列排序与 `afterCursor` / `beforeCursor` 游标分页要求索引列方向与查询方向一致（全正序/全逆序可共享双向 B-tree 扫描；`ASC + DESC` 混合方向必须具备显式匹配方向的复合索引，否则 PostgreSQL 无法消除增量外排）。
+
+当检测到缺失复合索引时，编译器发出 **`SC4255`（`unindexed-query-predicate`）** 诊断并附带 `add_zmodel_composite_index` 语义修复载荷，无需手工查找模型位置即可原子写回 `schema.zmodel`：
+
+```bash
+# 预览并自动向对应 ZModel model 块写入推荐的 @@index([...])
+bunx supacloud-compiler fix ./fix.json --dry-run
+bunx supacloud-compiler fix ./fix.json --write
+```
+
+### 4.2 基于 PGlite / PostgreSQL 的 `EXPLAIN (FORMAT JSON)` 物理计划验证
+
+静态索引匹配无法覆盖复杂连接基数偏斜或隐式函数导致索引失效的场景。在 `sql-prepare-verify` 中绑定 `createPgQueryExplainExecutor`（零外部依赖的嵌入式 `PGlite` 实例或开发库连接）后，编译器会：
+
+1. 对参数化 SQL 执行真实 `PREPARE` 类型校验（`SC6009`–`SC6011`），并在同一会话上运行 `EXPLAIN (FORMAT JSON, GENERIC_PLAN)`（自动兼容回退至 `EXPLAIN (FORMAT JSON)`）；
+2. 递归遍历物理计划树，当目标表的统计/声明行数达到高基数阈值（`estimatedTableRowsThreshold`，默认 `1,000` 行）且出现未加索引的 **`Seq Scan`** 或磁盘/外排 **`Sort`** 节点时，自动转化为带具体过滤条件、排序键与 `@@index(...)` 建议的 **`SC4255`** 告警；
+3. 按 `(schemaHash, sqlHash, mode)` 将验证通过的结果与 `EXPLAIN` 诊断持久化缓存于 `.supacloud/sql-prepare-cache.json`，在 Schema 与查询未变更的增量构建中保持零重复解析开销。
