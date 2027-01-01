@@ -153,19 +153,19 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 ![云端 CI 在固定 4 核 Ubuntu 24.04 Runner 上对比 9 项框架在 POST /echo 同契约请求校验下的 5 轮吞吐与尾延迟中位数。](docs/assets/readme/framework-benchmark.zh-CN.svg)
 
 <!-- benchmark-table:start -->
-云端 CI 实测基线（2027-01-01，提交 `049372b06`，`linux/x64` 4 核 AMD EPYC 9V45 96-Core Processor，5 轮独立子进程轮换顺序 × 每场景 10,000 请求，Go keep-alive 压测并发 64，预热 1,000 请求，全程 0 错误）：
+云端 CI 实测基线（2027-01-01，提交 `43921ea74`，`linux/x64` 4 核 AMD EPYC 7763 64-Core Processor，5 轮独立子进程轮换顺序 × 每场景 10,000 请求，Go keep-alive 压测并发 64，预热 1,000 请求，全程 0 错误）：
 
 | 路径 | 运行时与产物形态 | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.18 MiB)` | 89,815 (1.73 ms) | 101,363 | 97,529 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 87,744 (1.69 ms) | 99,196 | 96,215 |
-| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 82,270 (1.93 ms) | 88,340 | 89,666 |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 78,717 (1.85 ms) | 95,729 | 96,613 |
-| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 74,958 (2.40 ms) | 78,586 | 82,302 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 39,738 (3.07 ms) | 64,505 | 61,156 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 30,813 (2.89 ms) | 47,000 | 47,558 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 17,797 (5.68 ms) | 29,734 | 33,682 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 17,320 (4.94 ms) | 22,088 | 33,364 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.23 MiB)` | 34,111 (4.00 ms) | 44,103 | 43,163 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 32,663 (3.89 ms) | 43,185 | 45,465 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 28,476 (4.45 ms) | 39,555 | 41,190 |
+| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 28,169 (4.19 ms) | 36,856 | 37,745 |
+| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 26,612 (6.32 ms) | 29,999 | 31,902 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 10,008 (9.46 ms) | 14,765 | 15,829 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 8,196 (9.07 ms) | 11,505 | 12,929 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 5,556 (12.58 ms) | 6,294 | 8,649 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 5,548 (13.44 ms) | 7,960 | 8,951 |
 <!-- benchmark-table:end -->
 
 所有被测路径在计时前均通过一致的请求契约与非法输入探针预检，不包含跳过校验的裸传输数字。数据由 [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) 渲染，并在核心框架包发版后由云端 CI 自动提 PR 刷新；复现脚本、双压测驱动（`go-loadgen` 与 `node-fetch`）以及**云端 PostgreSQL 18 + ES256 真实用户认证查库压测（`db-auth`）**——其中 SupaCloud Stage-2 Native AOT 在 `GET /auth/me` 实时验签联表查询下达到 **16,248.1 中位 RPS**（P99 `8.078 ms`），对比 Elysia 2（`14,802.8`）、Gin（`14,288.0`）、NestJS 12（`9,659.1`）与 Fastify 5（`7,732.0`）——详见[框架性能对比方案](docs/framework-performance-benchmark.zh-CN.md)与[基准测试目录说明](benchmarks/framework-comparison/README.md)。上方回环表格仅隔离 HTTP 框架层开销。
