@@ -124,12 +124,19 @@ check_service "Edge Gateway Admin API (2019)" "curl -sf http://127.0.0.1:2019/he
 check_service "Image Service (9010)" "ss -ltn | grep -q ':9010 '"
 check_service "Realtime Admin (4000)" "ss -ltn | grep -q ':4000 '"
 
-# Check active tenant runtimes
-active_tenants=$(systemctl list-units 'supacloud-gotrue@*.service' --state=running --no-legend 2>/dev/null | wc -l)
-if [[ "$active_tenants" -gt 0 ]]; then
-    echo -e "${GREEN}✓${NC} Active tenants: $active_tenants"
+# Check shared FerrisKey auth runtime
+if systemctl cat supacloud-ferriskey.service &>/dev/null; then
+    check_service "FerrisKey Auth (3333)" "curl -sf --max-time 3 http://127.0.0.1:3333/health"
 else
-    echo -e "${YELLOW}?${NC} No active tenant runtimes"
+    echo -e "${YELLOW}?${NC} FerrisKey Auth (supacloud-ferriskey.service not installed)"
+fi
+
+# Check legacy per-project GoTrue runtimes (rollback/compat deployments only)
+active_tenants=$(systemctl list-units 'supacloud-gotrue@*.service' --state=running --no-legend 2>/dev/null | wc -l | tr -d ' ' || true)
+if [[ -n "$active_tenants" && "$active_tenants" -gt 0 ]]; then
+    echo -e "${YELLOW}!${NC} Legacy per-project GoTrue runtimes: $active_tenants"
+else
+    echo -e "${GREEN}✓${NC} Legacy per-project GoTrue runtimes: none (FerrisKey multi-realm mode)"
 fi
 
 check_postrust_tenant_runtimes
