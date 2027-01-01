@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.81.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.80.0...web-console-v0.81.0) (2027-01-01)
+
+
+### Features
+
+* **auth:** replace per-tenant GoTrue with Zero-Fork FerrisKey v0.10.x multi-realm OIDC architecture ([#3695](https://github.com/vibeunion/supacloud/issues/3695)) ([75a6232](https://github.com/vibeunion/supacloud/commit/75a6232499a2017a4d7c027f2f11ef5e4b8c2b42))
+
 ## [0.80.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.79.0...web-console-v0.80.0) (2026-12-31)
 
 
