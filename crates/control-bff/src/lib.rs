@@ -10,6 +10,7 @@ pub mod auth_surfaces;
 mod auth_template_store;
 pub mod compat_routes;
 pub mod database_sql;
+pub(crate) mod ferriskey_lifecycle;
 pub mod ferriskey_routes;
 pub mod legacy_api_governance;
 pub mod orgs_and_projects;

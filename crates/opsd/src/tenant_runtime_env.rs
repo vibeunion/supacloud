@@ -730,7 +730,11 @@ impl FerrisKeyRuntimeController {
 
     pub async fn probe_health(&self, base_url: &str) -> (bool, Option<String>) {
         let clean = base_url.trim_end_matches('/');
-        for suffix in ["/health", "/realms/master/.well-known/openid-configuration"] {
+        for suffix in [
+            "/health/ready",
+            "/health",
+            "/realms/master/.well-known/openid-configuration",
+        ] {
             let probe_url = format!("{clean}{suffix}");
             if let Ok(resp) = self.http.get(&probe_url).send().await {
                 if resp.status().as_u16() < 500 {
@@ -911,6 +915,49 @@ impl TenantRuntimeHostEngine {
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(20),
         }
+    }
+
+    pub async fn ensure_ferriskey_runtime_user(&self) {
+        let ok = tokio::process::Command::new("id")
+            .args(["-u", "supacloud-ferriskey"])
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return;
+        }
+        let _ = tokio::process::Command::new("groupadd")
+            .args(["--system", "supacloud-ferriskey"])
+            .output()
+            .await;
+        let _ = tokio::process::Command::new("useradd")
+            .args([
+                "--system",
+                "--no-create-home",
+                "--home-dir",
+                "/nonexistent",
+                "--shell",
+                "/usr/sbin/nologin",
+                "--gid",
+                "supacloud-ferriskey",
+                "supacloud-ferriskey",
+            ])
+            .output()
+            .await;
+    }
+
+    pub async fn resolve_ferriskey_realm_public_jwks(&self, authority_ref: &str) -> Option<String> {
+        let certs_url = format!(
+            "{}/realms/{authority_ref}/protocol/openid-connect/certs",
+            self.ferriskey_url()
+        );
+        let resp = self.ferriskey.http.get(&certs_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let raw: Value = resp.json().await.ok()?;
+        let clean = supacloud_runtime_core::ferriskey_guard::sanitize_public_jwks_document(&raw)?;
+        serde_json::to_string(&clean).ok()
     }
 
     pub fn tenant_runtime_user(project_ref: &str) -> Result<String, String> {
@@ -1250,6 +1297,7 @@ impl TenantRuntimeHostEngine {
         }
 
         let write_gotrue = if is_ferriskey_auth_engine_active(None) {
+            self.ensure_ferriskey_runtime_user().await;
             let fk_path = Path::new("/etc/systemd/system/supacloud-ferriskey.service");
             let current_fk = fs::read_to_string(fk_path).unwrap_or_default();
             let fk_opts = FerrisKeySystemdTemplateOptions {
@@ -1402,7 +1450,30 @@ impl TenantRuntimeHostEngine {
                 effective_gotrue_port
             },
         ));
-        if let Some(jwks) = mat.jwt_jwks.as_deref().filter(|s| !s.is_empty()) {
+        let resolved_fk_jwks = if mat
+            .jwt_jwks
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            None
+        } else if ferriskey_active {
+            self.resolve_ferriskey_realm_public_jwks(authority_ref)
+                .await
+        } else {
+            None
+        };
+        let effective_jwks = mat
+            .jwt_jwks
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(resolved_fk_jwks.as_deref())
+            .or_else(|| {
+                existing_env
+                    .get("JWT_JWKS")
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            });
+        if let Some(jwks) = effective_jwks {
             pgrst_lines.push(render_systemd_env_line("JWT_JWKS", jwks)?);
         }
         if !shared_auth {

@@ -108,6 +108,7 @@ pub struct MigratedFerrisKeyUserPlan {
     pub phone_verified: bool,
     pub enabled: bool,
     pub roles: Vec<String>,
+    #[serde(skip_serializing)]
     pub bcrypt_hash_for_import: Option<String>,
     pub password_disposition: BcryptHashDisposition,
     pub user_metadata: Value,

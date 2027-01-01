@@ -1204,18 +1204,15 @@ pub async fn patch_auth_mfa(
                 .get("passkey_enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
-            let _ = state
-                .http
-                .put(&url)
-                .bearer_auth(&fk.admin_token)
-                .json(&json!({
+            fk.put_realm_settings_json(
+                &state.http,
+                json!({
                     "default_signing_algorithm": "ES256",
                     "require_mfa": require_mfa,
                     "passkey_enabled": passkey_enabled,
-                }))
-                .send()
-                .await;
+                }),
+            )
+            .await;
         }
     }
     Json(merged).into_response()
