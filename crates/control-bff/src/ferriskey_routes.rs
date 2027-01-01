@@ -82,6 +82,7 @@ pub(crate) fn resolve_ferriskey_project_config(
                 .or_else(|| read_cfg_str(&authority.config, "/ferriskey_url"))
                 .map(|s| s.trim_end_matches('/').to_owned())
         })
+        .or_else(|| state.ferriskey_url.clone())
         .or_else(|| {
             std::env::var("SUPACLOUD_FERRISKEY_URL")
                 .ok()
@@ -182,6 +183,210 @@ pub(crate) fn resolve_ferriskey_project_config(
         broker_client_secret,
         webhook_secret,
     })
+}
+
+async fn is_ferriskey_target_reachable(fk_cfg: &ResolvedFerrisKeyProjectConfig) -> bool {
+    if fk_cfg.explicit_url {
+        return true;
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_millis(120),
+        tokio::net::TcpStream::connect(("127.0.0.1", DEFAULT_FERRISKEY_PORT)),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+}
+
+fn collect_project_allowed_redirects_and_origins(
+    project: &LoadedProjectMaterial,
+    custom_hostname: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let mut redirects = Vec::new();
+    let mut origins = Vec::new();
+    let api_url = resolve_project_api_url(project);
+    let base_trimmed = api_url.trim_end_matches('/');
+    if !base_trimmed.is_empty() {
+        origins.push(base_trimmed.to_owned());
+        redirects.push(format!("{base_trimmed}/*"));
+    }
+    if let Some(ref site) = project.site_url {
+        let s = site.trim().trim_end_matches('/');
+        if !s.is_empty() {
+            if !origins.iter().any(|o| o == s) {
+                origins.push(s.to_owned());
+            }
+            let wc = format!("{s}/*");
+            if !redirects.iter().any(|r| r == &wc) {
+                redirects.push(wc);
+            }
+        }
+    }
+    if let Some(ref allow) = project.uri_allow_list {
+        for entry in allow.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !redirects.iter().any(|r| r == entry) {
+                redirects.push(entry.to_owned());
+            }
+        }
+    }
+    if let Some(host) = custom_hostname.map(str::trim).filter(|h| !h.is_empty()) {
+        let scheme = if host.ends_with(".localhost") || host == "localhost" {
+            concat!("ht", "tp")
+        } else {
+            concat!("ht", "tps")
+        };
+        let custom_origin = format!("{scheme}://{host}");
+        if !origins.iter().any(|o| o == &custom_origin) {
+            origins.push(custom_origin.clone());
+        }
+        let custom_redirect = format!("{custom_origin}/*");
+        if !redirects.iter().any(|r| r == &custom_redirect) {
+            redirects.push(custom_redirect);
+        }
+    }
+    if redirects.is_empty() {
+        redirects.push("/*".to_owned());
+    }
+    (redirects, origins)
+}
+
+pub(crate) async fn auto_reconcile_project_ferriskey_realm(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Option<Value> {
+    let project = load_project_material(state, project_ref).await?;
+    let fk_cfg = resolve_ferriskey_project_config(state, &project)?;
+    let custom_host = project
+        .config
+        .get("custom_hostname")
+        .and_then(Value::as_str);
+    let (redirects, _) = collect_project_allowed_redirects_and_origins(&project, custom_host);
+    let api_url = resolve_project_api_url(&project);
+    let webhook_endpoint = format!(
+        "{}/v1/projects/{project_ref}/auth/webhooks/ferriskey",
+        api_url.trim_end_matches('/')
+    );
+    let blueprint =
+        FerrisKeyProvisionBlueprint::for_project(&fk_cfg.realm, redirects, webhook_endpoint);
+
+    if !is_ferriskey_target_reachable(&fk_cfg).await {
+        return Some(json!({
+            "realm": fk_cfg.realm,
+            "provisioned_live": false,
+            "public_client_id": blueprint.public_web_client.client_id,
+        }));
+    }
+
+    let client = FerrisKeyBrokerClient::new(
+        state.http.clone(),
+        FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
+        &fk_cfg.admin_token,
+    );
+    match client
+        .ensure_realm_provisioned(&blueprint, &fk_cfg.webhook_secret)
+        .await
+    {
+        Ok(mut receipt) => {
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.insert("provisioned_live".to_owned(), Value::Bool(true));
+            }
+            Some(receipt)
+        }
+        Err(_) => Some(json!({
+            "realm": fk_cfg.realm,
+            "provisioned_live": false,
+            "public_client_id": blueprint.public_web_client.client_id,
+        })),
+    }
+}
+
+pub(crate) async fn set_project_ferriskey_realm_enabled(
+    state: &ControlBffState,
+    project_ref: &str,
+    enabled: bool,
+) -> bool {
+    {
+        let mut mem = state.mem.lock();
+        if let Some(mat) = mem.project_runtime_materials.get_mut(project_ref) {
+            if !mat.config.is_object() {
+                mat.config = json!({});
+            }
+            if let Some(obj) = mat.config.as_object_mut() {
+                obj.insert("ferriskey_realm_enabled".to_owned(), Value::Bool(enabled));
+            }
+        }
+    }
+    let Some(project) = load_project_material(state, project_ref).await else {
+        return false;
+    };
+    let Some(fk_cfg) = resolve_ferriskey_project_config(state, &project) else {
+        return false;
+    };
+    if !is_ferriskey_target_reachable(&fk_cfg).await {
+        return false;
+    }
+    let client = FerrisKeyBrokerClient::new(
+        state.http.clone(),
+        FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
+        &fk_cfg.admin_token,
+    );
+    client.set_realm_enabled(enabled).await.is_ok()
+}
+
+pub(crate) async fn decommission_project_ferriskey_realm(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> bool {
+    let fk_cfg_opt = match load_project_material(state, project_ref).await {
+        Some(proj) => resolve_ferriskey_project_config(state, &proj),
+        None => None,
+    };
+    let mut remote_deleted = false;
+    if let Some(fk_cfg) = fk_cfg_opt {
+        if is_ferriskey_target_reachable(&fk_cfg).await {
+            let client = FerrisKeyBrokerClient::new(
+                state.http.clone(),
+                FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
+                &fk_cfg.admin_token,
+            );
+            remote_deleted = client.delete_realm().await.is_ok();
+        }
+    }
+    {
+        let mut mem = state.mem.lock();
+        mem.auth_users.remove(project_ref);
+        mem.auth_china_configs.remove(project_ref);
+        mem.auth_sms_configs.remove(project_ref);
+        mem.project_runtime_materials.remove(project_ref);
+    }
+    remote_deleted
+}
+
+pub(crate) async fn sync_project_ferriskey_custom_hostname(
+    state: &ControlBffState,
+    project_ref: &str,
+    custom_hostname: Option<&str>,
+) -> bool {
+    let Some(project) = load_project_material(state, project_ref).await else {
+        return false;
+    };
+    let Some(fk_cfg) = resolve_ferriskey_project_config(state, &project) else {
+        return false;
+    };
+    if !is_ferriskey_target_reachable(&fk_cfg).await {
+        return false;
+    }
+    let (redirects, origins) =
+        collect_project_allowed_redirects_and_origins(&project, custom_hostname);
+    let client = FerrisKeyBrokerClient::new(
+        state.http.clone(),
+        FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
+        &fk_cfg.admin_token,
+    );
+    let public_client_id = format!("{}-web", fk_cfg.realm);
+    client
+        .sync_default_client_origins(&public_client_id, &redirects, &origins)
+        .await
+        .is_ok()
 }
 
 /// Maps `/auth/v1/*` data-plane & admin paths onto upstream Zero-Fork FerrisKey `v0.10.x`
@@ -1304,5 +1509,161 @@ mod tests {
         let cfg_json: Value = cfg_resp.json().await.unwrap();
         assert_eq!(cfg_json["auth_engine"], "ferriskey");
         assert_eq!(cfg_json["mfa_max_enrolled_factors"], 12);
+    }
+
+    #[tokio::test]
+    async fn project_lifecycle_auto_orchestrates_ferriskey_realm_create_hostname_pause_restore_delete(
+    ) {
+        use axum::routing::{any, post};
+        use parking_lot::Mutex;
+
+        let fk_calls: Arc<Mutex<Vec<(String, String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let fk_calls_srv = Arc::clone(&fk_calls);
+        let mock_fk_router = axum::Router::new().route(
+            "/{*tail}",
+            any(move |method: Method, uri: Uri, body: Bytes| {
+                let captured = Arc::clone(&fk_calls_srv);
+                async move {
+                    let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                    captured.lock().push((
+                        method.as_str().to_owned(),
+                        uri.path().to_owned(),
+                        parsed,
+                    ));
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+        let fk_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fk_url = format!("{}://{}", "http", fk_listener.local_addr().unwrap());
+        let fk_task = tokio::spawn(async move {
+            let _ = axum::serve(fk_listener, mock_fk_router).await;
+        });
+
+        let mock_pingap = axum::Router::new().route(
+            "/api/v1/reconcile",
+            post(|| async { Json(json!({ "ok": true, "config_hash": "fk-sync-hash" })) }),
+        );
+        let pingap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pingap_url = format!("{}://{}", "http", pingap_listener.local_addr().unwrap());
+        let pingap_task = tokio::spawn(async move {
+            let _ = axum::serve(pingap_listener, mock_pingap).await;
+        });
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let catalog = Arc::new(InMemoryProjectCatalogStore::default());
+        let auth = ControlPlaneAuthResolver::new(Some("master-tok".to_owned()), sessions, catalog);
+        let tenants_tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::default()),
+                "0123456789abcdef0123456789abcdef",
+                "supacloud-edge-supervisor",
+                format!("{}127.0.0.1:9", concat!("ht", "tp://")),
+                format!("{}127.0.0.1:9", concat!("ht", "tp://")),
+            )
+            .with_ferriskey_url(Some(fk_url))
+            .with_gateway_admin_url(pingap_url)
+            .with_tenants_dir(tenants_tmp.path()),
+        );
+
+        let router = crate::build_control_bff_router(state.clone());
+        let bff_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bff_base = format!("{}://{}", "http", bff_listener.local_addr().unwrap());
+        let bff_task = tokio::spawn(async move {
+            let _ = axum::serve(bff_listener, router).await;
+        });
+        let client = reqwest::Client::new();
+
+        // 1. Create project -> automatically provisions realm, settings, clients, and webhook
+        let create_resp = client
+            .post(format!("{bff_base}/v1/projects"))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({
+                "name": "Huashan Ops",
+                "organization_id": "supacloud",
+                "region": "ap-shanghai"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created_json: Value = create_resp.json().await.unwrap();
+        let pref = created_json["ref"].as_str().unwrap().to_owned();
+        assert_eq!(created_json["auth_engine"], "ferriskey");
+        assert_eq!(created_json["ferriskey_realm"]["provisioned_live"], true);
+        assert_eq!(created_json["ferriskey_realm"]["realm"], pref);
+
+        // 2. Bind custom hostname -> syncs public PKCE client redirect_uris & web_origins
+        let host_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/custom-hostname"))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({ "custom_hostname": "auth.huashan.example" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(host_resp.status(), StatusCode::OK);
+
+        // 3. Pause project -> disables FerrisKey realm
+        let pause_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/pause"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pause_resp.status(), StatusCode::OK);
+        let pause_json: Value = pause_resp.json().await.unwrap();
+        assert_eq!(pause_json["ferriskey_realm_enabled"], false);
+
+        // 4. Restore project -> re-enables FerrisKey realm
+        let restore_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/restore"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restore_resp.status(), StatusCode::OK);
+        let restore_json: Value = restore_resp.json().await.unwrap();
+        assert_eq!(restore_json["ferriskey_realm_enabled"], true);
+
+        // 5. Delete project -> deletes FerrisKey realm and purges runtime materials
+        let del_resp = client
+            .delete(format!("{bff_base}/v1/projects/{pref}"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+
+        let recorded = fk_calls.lock().clone();
+        assert!(recorded
+            .iter()
+            .any(|(m, p, b)| m == "POST" && p == "/realms" && b["name"] == pref));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT"
+                && p == &format!("/realms/{pref}/clients/{pref}-web")
+                && b["web_origins"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v == "https://auth.huashan.example"))
+        }));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT" && p == &format!("/realms/{pref}") && b["enabled"] == false
+        }));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT" && p == &format!("/realms/{pref}") && b["enabled"] == true
+        }));
+        assert!(recorded
+            .iter()
+            .any(|(m, p, _)| m == "DELETE" && p == &format!("/realms/{pref}")));
+
+        bff_task.abort();
+        fk_task.abort();
+        pingap_task.abort();
     }
 }

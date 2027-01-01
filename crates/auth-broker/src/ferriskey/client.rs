@@ -403,6 +403,144 @@ impl FerrisKeyBrokerClient {
         }))
     }
 
+    pub async fn set_realm_enabled(&self, enabled: bool) -> Result<Value, FerrisKeyBrokerError> {
+        let realm_url = format!(
+            "{}/realms/{}",
+            self.endpoints.base_url, self.endpoints.realm
+        );
+        let resp = self
+            .http
+            .put(&realm_url)
+            .timeout(FERRISKEY_HTTP_TIMEOUT)
+            .bearer_auth(&self.admin_bearer_token)
+            .json(&json!({
+                "name": self.endpoints.realm,
+                "enabled": enabled,
+            }))
+            .send()
+            .await
+            .map_err(|e| {
+                FerrisKeyBrokerError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "FERRISKEY_UNAVAILABLE",
+                    format!("Failed to update FerrisKey realm state: {e}"),
+                )
+            })?;
+        if !resp.status().is_success() {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_REALM_STATE_UPDATE_FAILED",
+                format!("FerrisKey realm state PUT returned HTTP {}", resp.status()),
+            ));
+        }
+        Ok(json!({
+            "realm": self.endpoints.realm,
+            "enabled": enabled,
+        }))
+    }
+
+    pub async fn delete_realm(&self) -> Result<(), FerrisKeyBrokerError> {
+        let realm_url = format!(
+            "{}/realms/{}",
+            self.endpoints.base_url, self.endpoints.realm
+        );
+        let resp = self
+            .http
+            .delete(&realm_url)
+            .timeout(FERRISKEY_HTTP_TIMEOUT)
+            .bearer_auth(&self.admin_bearer_token)
+            .send()
+            .await
+            .map_err(|e| {
+                FerrisKeyBrokerError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "FERRISKEY_UNAVAILABLE",
+                    format!("Failed to delete FerrisKey realm: {e}"),
+                )
+            })?;
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_REALM_DELETE_FAILED",
+                format!("FerrisKey realm DELETE returned HTTP {}", resp.status()),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn sync_default_client_origins(
+        &self,
+        client_id: &str,
+        redirect_uris: &[String],
+        web_origins: &[String],
+    ) -> Result<Value, FerrisKeyBrokerError> {
+        let client_url = format!("{}/{client_id}", self.endpoints.clients_url());
+        let payload = json!({
+            "client_id": client_id,
+            "name": format!("SupaCloud {} Public PKCE Client", self.endpoints.realm),
+            "public_client": true,
+            "direct_access_grants_enabled": false,
+            "service_accounts_enabled": false,
+            "token_exchange_enabled": false,
+            "redirect_uris": redirect_uris,
+            "web_origins": web_origins,
+        });
+        let resp = self
+            .http
+            .put(&client_url)
+            .timeout(FERRISKEY_HTTP_TIMEOUT)
+            .bearer_auth(&self.admin_bearer_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                FerrisKeyBrokerError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "FERRISKEY_UNAVAILABLE",
+                    format!("Failed to sync FerrisKey client origins: {e}"),
+                )
+            })?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            let create_resp = self
+                .http
+                .post(self.endpoints.clients_url())
+                .timeout(FERRISKEY_HTTP_TIMEOUT)
+                .bearer_auth(&self.admin_bearer_token)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    FerrisKeyBrokerError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "FERRISKEY_UNAVAILABLE",
+                        format!("Failed to create FerrisKey client during origin sync: {e}"),
+                    )
+                })?;
+            if !create_resp.status().is_success() {
+                return Err(FerrisKeyBrokerError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "FERRISKEY_CLIENT_ORIGIN_SYNC_FAILED",
+                    format!(
+                        "FerrisKey client POST returned HTTP {}",
+                        create_resp.status()
+                    ),
+                ));
+            }
+        } else if !resp.status().is_success() {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_CLIENT_ORIGIN_SYNC_FAILED",
+                format!("FerrisKey client PUT returned HTTP {}", resp.status()),
+            ));
+        }
+        Ok(json!({
+            "realm": self.endpoints.realm,
+            "client_id": client_id,
+            "redirect_uris": redirect_uris,
+            "web_origins": web_origins,
+        }))
+    }
+
     pub async fn list_users_filtered(
         &self,
         search_term: &str,

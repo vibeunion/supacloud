@@ -124,12 +124,17 @@ check_service "Edge Gateway Admin API (2019)" "curl -sf http://127.0.0.1:2019/he
 check_service "Image Service (9010)" "ss -ltn | grep -q ':9010 '"
 check_service "Realtime Admin (4000)" "ss -ltn | grep -q ':4000 '"
 
-# Check active tenant runtimes
-active_tenants=$(systemctl list-units 'supacloud-gotrue@*.service' --state=running --no-legend 2>/dev/null | wc -l)
-if [[ "$active_tenants" -gt 0 ]]; then
-    echo -e "${GREEN}✓${NC} Active tenants: $active_tenants"
+# Check Zero-Fork FerrisKey Multi-Realm OIDC Engine (or legacy per-tenant GoTrue units)
+ferriskey_port="${FERRISKEY_PORT:-3333}"
+if systemctl list-unit-files 'supacloud-ferriskey.service' 2>/dev/null | grep -q 'supacloud-ferriskey.service' || ss -ltn 2>/dev/null | grep -q ":${ferriskey_port} "; then
+    check_service "FerrisKey Multi-Realm OIDC (${ferriskey_port})" "curl -fsS --max-time 3 http://127.0.0.1:${ferriskey_port}/realms/master/.well-known/openid-configuration >/dev/null || curl -fsS --max-time 3 http://127.0.0.1:${ferriskey_port}/health >/dev/null"
 else
-    echo -e "${YELLOW}?${NC} No active tenant runtimes"
+    active_tenants=$(systemctl list-units 'supacloud-gotrue@*.service' --state=running --no-legend 2>/dev/null | wc -l)
+    if [[ "$active_tenants" -gt 0 ]]; then
+        echo -e "${GREEN}✓${NC} Active legacy GoTrue tenants: $active_tenants"
+    else
+        echo -e "${YELLOW}?${NC} No active auth tenant runtimes"
+    fi
 fi
 
 check_postrust_tenant_runtimes

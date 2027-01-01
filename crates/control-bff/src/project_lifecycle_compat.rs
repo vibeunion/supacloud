@@ -416,12 +416,14 @@ pub async fn delete_project(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
-    // Best-effort runtime stop on opsd before marking project deleted.
+    // Best-effort runtime stop on opsd and FerrisKey realm decommission before marking project deleted.
     let stop_url = format!(
         "{}/v1/projects/{project_ref}/runtime/stop",
         state.opsd_url.trim_end_matches('/')
     );
     let _ = state.http.post(&stop_url).send().await;
+    let _ =
+        crate::ferriskey_routes::decommission_project_ferriskey_realm(&state, &project_ref).await;
 
     let mut found = state.mem.lock().projects.remove(&project_ref).is_some();
     if !found
@@ -922,6 +924,12 @@ async fn commit_custom_hostname_change(
                 state,
                 project_ref,
                 &updated,
+            )
+            .await;
+            let _ = crate::ferriskey_routes::sync_project_ferriskey_custom_hostname(
+                state,
+                project_ref,
+                next_hostname,
             )
             .await;
             Ok(receipt)
