@@ -618,21 +618,9 @@ export type DiagnosticFix =
       targetModule: string;
       dependency: string;
     }
-  | {
-      type: "replace_client_service_role_env";
-      targetFile: string;
-    }
-  | {
-      type: "remove_escape_hatch_comment";
-      targetFile: string;
-      suppression: string;
-    }
-  | {
-      type: "narrow_client_select_columns";
-      targetFile: string;
-      table: string;
-      columns: string[];
-    }
+  | { type: "replace_client_service_role_env"; targetFile: string }
+  | { type: "remove_escape_hatch_comment"; targetFile: string; suppression: string }
+  | { type: "narrow_client_select_columns"; targetFile: string; table: string; columns: string[] }
   | {
       type: "remove_diagnostic_suppression";
       targetFile: string;
@@ -650,12 +638,8 @@ export type DiagnosticFix =
       autofixKind: "uuid-v4-to-webcrypto" | "strip-dotenv-config" | "fetch-polyfill-to-globalthis";
       localIdentifier?: string;
     }
-  | {
-      type: "canonicalize_object_shape";
-      targetFile: string;
-      line: number;
-      canonicalKeys: string[];
-    };
+  | { type: "canonicalize_object_shape"; targetFile: string; line: number; canonicalKeys: string[] }
+  | { type: "add_zmodel_composite_index"; targetFile: string; modelName: string; fields: string[] };
 
 export interface DependencyOptions {
   optional?: boolean;

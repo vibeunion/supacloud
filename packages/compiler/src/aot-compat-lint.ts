@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import { resolveEffectiveAotGovernanceProfile } from "./config";
+import { getCachedRustValueImports, primeRustAstBatchAsync } from "./rust-ast-engine";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
 
 export interface AotDependencyPolicyConfig {
@@ -572,17 +573,33 @@ export async function inspectProjectAotDependencies(input: {
   const files = await collectServerSourceFiles(graph, options.rootDir, options.outDir);
   const results: AotDependencyInspectionEntry[] = [];
   const dedupe = new Set<string>();
+  const absRoot = resolve(options.rootDir);
+  const loadedFiles = (
+    await Promise.all(
+      files.map(async (absPath) => {
+        try {
+          const sourceText = await readFile(absPath, "utf8");
+          const relFile = relative(absRoot, absPath).split(sep).join("/");
+          return { absPath, relFile, sourceText };
+        } catch {
+          return null;
+        }
+      }),
+    )
+  ).filter((item): item is { readonly absPath: string; readonly relFile: string; readonly sourceText: string } => item !== null);
 
-  for (const absPath of files) {
-    let sourceText: string;
-    try {
-      sourceText = await readFile(absPath, "utf8");
-    } catch {
-      continue;
-    }
-    const sf = await ts.createSourceFile(absPath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const refs = extractValueImportRefs(sf);
-    const relFile = relative(resolve(options.rootDir), absPath).split(sep).join("/");
+  await primeRustAstBatchAsync(
+    loadedFiles.map((f) => ({ file: f.relFile, content: f.sourceText })),
+    { valueImports: true },
+  );
+
+  for (const { absPath, relFile, sourceText } of loadedFiles) {
+    const rustRefs = getCachedRustValueImports(relFile, sourceText);
+    const refs =
+      rustRefs
+      ?? extractValueImportRefs(
+        await ts.createSourceFile(absPath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS),
+      );
     for (const ref of refs) {
       if (isRelativeOrAbsolutePath(ref.specifier)) continue;
       if (ref.specifier.startsWith("data:") || ref.specifier.startsWith("http:") || ref.specifier.startsWith("https:")) {

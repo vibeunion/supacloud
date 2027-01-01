@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 supacloud-contracts.workspace = true
+supacloud-app-compiler.workspace = true
 supacloud-db-governance = { path = "../db-governance" }
 tokio.workspace = true
 reqwest.workspace = true

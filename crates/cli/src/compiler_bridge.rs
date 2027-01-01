@@ -815,9 +815,20 @@ pub async fn run_app_subcommand(
              Scaffolding & Vibecoding:\n  \
              init|generate|verify|heal|smoke|schema-diff|infer|adopt|graduate|fix\n\n\
              Remote lifecycle & bundle packaging (pure Rust HTTPS):\n  \
-             pack|upload|export-bundle|configure|deploy-plan|diff|deploy|status|evidence|history|logs|rollback|rollback-plan|reconcile|retire|preview*|promote*|transfer*"
+             pack|upload|export-bundle|configure|deploy-plan|diff|deploy|status|evidence|history|logs|rollback|rollback-plan|reconcile|retire|preview*|promote*|transfer*\n\n\
+             Native Oxc AST Engine (pure Rust):\n  \
+             ast-engine"
         );
         return 0;
+    }
+
+    if action == "ast-engine" {
+        let rest_args = if sub_args.len() > 1 {
+            &sub_args[1..]
+        } else {
+            &[]
+        };
+        return supacloud_app_compiler::run_app_compiler_cli(rest_args);
     }
 
     if action == "pack" {

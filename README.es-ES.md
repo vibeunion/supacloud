@@ -4,13 +4,12 @@
 
 **Construye aplicaciones de negocio tipadas con IA y opera proyectos aislados en infraestructura bajo tu control.**
 
-SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust con
-una capa opcional de ingeniería de aplicaciones en tiempo de compilación. La
-plataforma gestiona el aislamiento por proyecto en PostgreSQL, Release Sagas
+SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust (`30` crates puros en Rust) con
+una capa opcional de ingeniería de aplicaciones en tiempo de compilación (`22` paquetes TypeScript). La
+plataforma gestiona el aislamiento por proyecto en PostgreSQL 19, Release Sagas
 atómicas, enrutamiento con Pingap, observabilidad, actualizaciones y
-recuperación. La capa de aplicación ofrece a desarrolladores y agentes de IA una
-estructura TypeScript + ZModel determinista, generación estática AOT, más de 200
-diagnósticos del compilador y verificación acotada al alcance modificado.
+recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval, 240
+diagnósticos del compilador (`SC1xxx`–`SC8xxx`), verificación de índices compuestos `SC4255` + `EXPLAIN` y validación acotada al alcance modificado.
 
 [Empezar con vibecoding](#inicio-rápido) · [Elegir un límite](#elige-tu-límite) · [Entender la arquitectura](#arquitectura) · [Leer la documentación](#documentación)
 
@@ -239,8 +238,33 @@ medir; se excluye el transporte crudo sin validación. Los datos proceden de
 y se actualizan mediante PR automático en CI tras publicar paquetes principales.
 Consulta [framework-performance-benchmark.md](docs/framework-performance-benchmark.md)
 y [benchmarks/framework-comparison/README.md](benchmarks/framework-comparison/README.md)
-para reproducirlo localmente. Las cifras miden solo sobrecarga HTTP loopback,
-sin base de datos, TLS, autenticación ni I/O de disco.
+para reproducir tanto esta prueba como el benchmark cloud **PostgreSQL 18 + ES256 (`db-auth`)**, donde SupaCloud Stage-2 Native AOT alcanza **16,248.1 RPS medianos** (P99 `8.078 ms`) en `GET /auth/me` frente a Elysia 2 (`14,802.8`), Gin (`14,288.0`), NestJS 12 (`9,659.1`) y Fastify 5 (`7,732.0`). Las cifras loopback superiores aíslan únicamente la sobrecarga HTTP.
+
+### Comparativa frente a competidores: por qué elegir SupaCloud
+
+SupaCloud integra verticalmente dos planos que normalmente se ensamblan por separado: **infraestructura BaaS multi-proyecto autoalojada** y un **framework TypeScript gobernado en compilación**:
+
+#### 1. Plataforma autoalojada multi-proyecto frente a competidores BaaS
+
+| Dimensión | SupaCloud (Full Platform y Standalone) | Supabase (Cloud / Docker autoalojado) | Appwrite | PocketBase | Convex / Firebase |
+| --- | --- | --- | --- | --- | --- |
+| **Aislamiento multi-proyecto** | PG 19 `supa_<ref>` por proyecto, roles dedicados, HBA `samerole`, secretos `enc:v2:` y `data-gateway` Rust sin bloqueos en un mismo host Linux | SaaS en nube o 1 pila Docker Compose por proyecto autoalojado | Esquemas MariaDB compartidos en pila PHP/Swoole multi-contenedor | Un archivo SQLite embebido por binario Go | Nube propietaria cerrada sin plano multi-tenant autoalojado completo |
+| **Dependencia de middleware** | **Cero middleware externo** (solo `Rust + PostgreSQL 19 + Bun`; caché/límites `pgredis` L1 + `LISTEN/NOTIFY` y colas PGMQ integradas) | Kong, GoTrue, PostgREST, Elixir Realtime, Vector, Supavisor, imgproxy (12+ contenedores) | MariaDB, Redis, workers Swoole, Traefik, ClamAV | Cero middleware externo (SQLite de un solo escritor) | Almacenamiento y motor de consultas propietarios en la nube |
+| **Releases atómicos multi-superficie** | `opsd` Release Saga v2 coordina DDL SQL, recarga Postrust, Functions, Pages y Cron con rollback Auto-CAS inverso | Despliegues CLI separados para BD y Functions; Pages requiere hosting externo | Despliegues separados sin saga transaccional BD + código | Actualización manual de binario y migraciones | Push atómico en nube atado a un motor propietario fuera del ecosistema PostgreSQL |
+| **Air-gap, binario único y Auth empresarial** | Instaladores offline `.run` firmados con Ed25519 + binario `SCR1` Standalone sin Docker + OAuth WeChat/Alipay/DingTalk, SMS y SupAuth JWKS | Cloud exige internet; Docker exige espejado manual e integraciones Auth propias | Dependiente de Docker; sin instalador offline de binario único | Binario único Go, pero limitado a SQLite sin `FORCE RLS` de PG 19 | Bloqueado en nube pública; sin entrega on-premise air-gap |
+
+Consulta [SupaCloud frente a Supabase y alternativas BaaS](docs/supacloud-vs-supabase.md) para revisar la compatibilidad de protocolos y criterios de elección.
+
+#### 2. Pila compilada de aplicación frente a frameworks TypeScript
+
+| Dimensión | SupaCloud (`app` + `compiler` + `host` + `db`) | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 |
+| --- | --- | --- | --- | --- | --- |
+| **DI y límites modulares** | Fábricas monomórficas sin contenedor resueltas con `ts.TypeChecker`; bloqueo en compilación de ciclos (`SC1001`), fugas de alcance (`SC1002`) y cruces de módulos (`SC1003`) | Contenedor dinámico con `reflect-metadata`; errores de alcance suelen aparecer al arrancar o en ejecución | Contenedor IoC en runtime; sin prueba estática del DAG de alcances | Encadenamiento `.decorate()` / `.derive()`; sin contenedor DI modular | Encapsulación `avvio` y decoradores; sin DI modular estático |
+| **AOP, Zero-Eval y Native AOT** | Fabrics Metalama de 8 niveles + TypeBox `Code()` estático + serializador `O(K)` de una pasada; **100% zero-eval** y Stage-2 Native AOT | Guards/Interceptors/Pipes en runtime + RxJS + reflexión `class-validator` dificultan AOT estático | Middleware en runtime + VineJS sobre Node.js; sin pipeline Native AOT de binario único | `TypeCompiler` invoca `new Function` en runtime, fallando bajo políticas estrictas zero-eval / AOT | `ajv` y `fast-json-stringify` usan `new Function` en runtime salvo precompilación externa |
+| **Extensiones de lenguaje sin codegen en disco** | `contentMapper` TS 7.1 + Rust Oxc importan directamente `.zmodel`, `.linq` (`groupBy`/`having`/cursores keyset), `.logdef` (`Symbol.dispose`), `.read.sql` y `.graphql` | Solo `.ts`; Prisma/GraphQL requieren pasos previos de generación en disco | Solo `.ts` + plantillas HTML Edge | Solo `.ts` (genéricos encadenados profundos penalizan `tsc` en monolitos grandes) | Solo `.ts` / `.js` |
+| **Seguridad BD, índices y comandos durables** | ZModel -> PG 19 `FORCE RLS` (`SC4235`), QuickFix de índices B-tree `SC4255` + validación `EXPLAIN` en PGlite, ledger `@Command` CTE en 1 RTT y contratos `Effect` exhaustivos | Delegado a ORMs externos sin prueba en compilación de RLS ni índices B-tree | ORM Lucid ActiveRecord en runtime sin verificación estática de RLS o índices; colas sobre Redis | Sin capa de datos integrada, ledger durable ni puerta `EXPLAIN` en compilación | Micro-kernel HTTP; gobernanza de dominio y BD a cargo del usuario |
+
+Consulta [Comparativa de arquitectura: SupaCloud frente a NestJS, AdonisJS, Elysia y Fastify](docs/framework-comparison.md) para el análisis detallado de 10 dimensiones.
 
 <!-- section:compatibility -->
 ## Garantías y evidencia
@@ -260,10 +284,10 @@ sin base de datos, TLS, autenticación ni I/O de disco.
 
 | Área | Empieza con |
 | --- | --- |
-| Visión general y límites | [Introducción al proyecto](docs/project-introduction.md) · [Baseline estable](docs/self-hosted-stable-baseline.md) · [SupaCloud frente a Supabase](docs/supacloud-vs-supabase.md) |
+| Visión general y comparativas | [Introducción al proyecto](docs/project-introduction.md) · [Baseline estable](docs/self-hosted-stable-baseline.md) · [SupaCloud frente a Supabase y BaaS](docs/supacloud-vs-supabase.md) · [Comparativa de frameworks](docs/framework-comparison.md) |
 | Arquitectura y plano Rust | [Arquitectura multi-tenant](docs/architecture-multi-tenant.md) · [Operaciones Rust y Release Saga](docs/rust-ops-cutover.md) · [AOP estático](docs/architecture/static-aop.md) · [Fabrics Metalama](docs/architecture/metalama-alignment.md) |
 | Instalación y operación | [Perfiles de despliegue](docs/deployment-profiles.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Operaciones de plataforma](docs/platform-operations.md) · [Referencia de entorno](docs/environment-reference.md) · [Actualización a PostgreSQL 19](docs/postgres-major-upgrade.md) |
-| Aplicación y base de datos | [Rutas doradas Vibecoding](docs/vibecoding-golden-paths.md) · [Framework de aplicaciones](docs/application-framework.md) · [Gobernanza de base de datos](docs/database-governance.md) · [Códigos diagnósticos](docs/errors/README.md) |
+| Aplicación y base de datos | [Rutas doradas Vibecoding](docs/vibecoding-golden-paths.md) · [Framework de aplicaciones](docs/application-framework.md) · [Gobernanza de base de datos](docs/database-governance.md) · [Comparativa de frameworks](docs/framework-comparison.md) · [Códigos diagnósticos](docs/errors/README.md) |
 | Runtime, entrega y SDKs | [Guía CLI y MCP](docs/cli-guide.md) · [Edge Runtime y colas](docs/edge-runtime-guide.md) · [Alojamiento frontend](docs/frontend-hosting.md) · [Aprobaciones durables](docs/approval-durable.md) · [SDK @supacloud/js](docs/supacloud-js.md) |
 | Seguridad, caché y medios | [Auth y ReBAC v1.2](docs/authorization-boundary.md) · [Plano privado de caché](docs/pgredis-runtime.md) · [Storage y medios Candle](docs/image-service-imgproxy-compatibility.md) · [Observabilidad y SLOs](docs/observability.md) |
 

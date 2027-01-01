@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
+  analyzePostgresExplainJson,
+  createPgQueryExplainExecutor,
   extractStaticSqlQueriesFromSource,
   renderTypedSqlQueriesModule,
   verifySqlQueriesAgainstPostgres,
   type SqlPrepareExecutor,
 } from "./sql-prepare-verify";
+import { lintLinqQueryIndexes } from "./rls-index-lint";
+import { clearRustAstEngineCache, disposeRustAstWorker } from "./rust-ast-engine";
 import { generateSqlRowMappersFromCatalog } from "./data-catalog-generators";
 import type { DataCatalogDocument } from "./data-catalog";
 
@@ -322,5 +327,242 @@ test("generateSqlRowMappersFromCatalog emits snake_case -> camelCase mappers pre
     expect(bunBuild.success).toBe(true);
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("analyzePostgresExplainJson detects high-cardinality Seq Scan & External Disk Sort while sparing post-aggregation group sorts", () => {
+  const externalDiskPlan = [
+    {
+      Plan: {
+        "Node Type": "Limit",
+        "Total Cost": 412.5,
+        "Plan Rows": 20,
+        Plans: [
+          {
+            "Node Type": "Sort",
+            "Total Cost": 410.0,
+            "Plan Rows": 12000,
+            "Sort Key": ["o.total_cents DESC"],
+            "Sort Method": "external merge",
+            "Sort Space Type": "Disk",
+            Plans: [
+              {
+                "Node Type": "Seq Scan",
+                Schema: "public",
+                "Relation Name": "orders",
+                "Total Cost": 220.0,
+                "Plan Rows": 12000,
+                Filter: "(tenant_id = $1)",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+
+  const badSummary = analyzePostgresExplainJson(externalDiskPlan, { minHighCardinalityRows: 1000 });
+  expect(badSummary?.issues.map((i) => i.kind)).toEqual(["seq-scan", "external-sort"]);
+
+  // Post-aggregation Sort over 4 HashAggregate groups on an indexed table scan must NOT trigger explicit-sort false positive
+  const healthyPostAggSortPlan = [
+    {
+      Plan: {
+        "Node Type": "Sort",
+        "Total Cost": 45.2,
+        "Plan Rows": 4,
+        "Sort Key": ["(sum(o.total_cents)) DESC"],
+        "Sort Space Type": "Memory",
+        Plans: [
+          {
+            "Node Type": "HashAggregate",
+            "Total Cost": 44.8,
+            "Plan Rows": 4,
+            Plans: [
+              {
+                "Node Type": "Index Scan",
+                Schema: "public",
+                "Relation Name": "orders",
+                "Index Name": "idx_orders_tenant_status",
+                "Total Cost": 32.0,
+                "Plan Rows": 2500,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+
+  const cleanSummary = analyzePostgresExplainJson(healthyPostAggSortPlan, {
+    highCardinalityTables: ["public.orders"],
+    minHighCardinalityRows: 1000,
+  });
+  expect(cleanSummary?.indexScans).toEqual(["idx_orders_tenant_status"]);
+  expect(cleanSummary?.issues).toEqual([]);
+});
+
+test("bridges sql-prepare-verify & lintLinqQueryIndexes with live PGlite EXPLAIN (FORMAT JSON) to catch Seq Scan/Sort (SC4255) and clear after composite index creation", async () => {
+  const pgliteCandidates = [
+    resolve(import.meta.dir, "../../supacloud-js/node_modules/@electric-sql/pglite/dist/index.js"),
+    resolve(import.meta.dir, "../../../../../packages/supacloud-js/node_modules/@electric-sql/pglite/dist/index.js"),
+  ];
+  const pgliteEntry = pgliteCandidates.find((p) => Bun.file(p).size > 0);
+  expect(pgliteEntry).toBeDefined();
+  const { PGlite } = (await import(pathToFileURL(pgliteEntry!).href)) as {
+    PGlite: new () => {
+      waitReady: Promise<void>;
+      exec: (sql: string) => Promise<void>;
+      query: <T = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => Promise<{ rows: T[] }>;
+      close: () => Promise<void>;
+    };
+  };
+
+  const pg = new PGlite();
+  await pg.waitReady;
+
+  const zmodel = [
+    "datasource db {",
+    '  provider = "postgresql"',
+    "}",
+    "model Order {",
+    "  id         String @id",
+    '  tenantId   String @map("tenant_id")',
+    "  status     String",
+    '  totalCents Int    @map("total_cents")',
+    '  @@map("orders")',
+    "}",
+    "",
+  ].join("\n");
+
+  const linqCursorQuery = [
+    'from("Order")',
+    "  .where((o, p) => o.tenantId === p.tenantId)",
+    "  .orderByDesc((o) => o.totalCents)",
+    "  .thenByDesc((o) => o.id)",
+    "  .afterCursor()",
+    "  .limit(20)",
+    "  .select((o) => ({ id: o.id, totalCents: o.totalCents }))",
+    "",
+  ].join("\n");
+
+  // Expression predicate `lower(status) = $2` bypasses pure column-ref static AST lint,
+  // proving live PGlite EXPLAIN (FORMAT JSON) catches planner Seq Scan degradations that syntax-only rules miss!
+  const expressionReadSql = [
+    "SELECT id, total_cents",
+    "FROM public.orders",
+    "WHERE lower(status) = :normStatus::text",
+    "ORDER BY total_cents DESC",
+    "LIMIT 15;",
+    "",
+  ].join("\n");
+
+  try {
+    await pg.exec(`
+      CREATE TABLE public.orders (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL,
+        status text NOT NULL,
+        total_cents integer NOT NULL
+      );
+      INSERT INTO public.orders (id, tenant_id, status, total_cents)
+      SELECT
+        'ord_' || gs::text,
+        'tenant_' || (gs % 20)::text,
+        CASE WHEN gs % 3 = 0 THEN 'PAID' ELSE 'DRAFT' END,
+        (gs * 100)
+      FROM generate_series(1, 3000) AS gs;
+      ANALYZE public.orders;
+    `);
+
+    const executor = createPgQueryExplainExecutor(pg);
+
+    // 1. Live verifySqlQueriesAgainstPostgres with verifyExplainPlans catches Seq Scan + Sort & persists explainPlan into cache
+    const liveVerify = await verifySqlQueriesAgainstPostgres({
+      queries: [
+        {
+          id: "src/expr-orders.read.sql#1",
+          file: "src/expr-orders.read.sql",
+          line: 1,
+          sql: expressionReadSql,
+        },
+      ],
+      executor,
+      verifyExplainPlans: {
+        highCardinalityTables: ["public.orders"],
+        minHighCardinalityRows: 100,
+      },
+    });
+    expect(liveVerify.ok).toBe(true); // SC4255 defaults to warn unless strict: true
+    const sc4255Live = liveVerify.diagnostics.filter((d) => d.errorCode === "SC4255");
+    expect(sc4255Live.length).toBeGreaterThanOrEqual(1);
+    expect(sc4255Live.some((d) => d.message.includes("Seq Scan on public.orders"))).toBe(true);
+
+    // Offline CI replay (zero DB connection!) reproduces exact SC4255 from persisted explainPlan cache
+    const offlineReplay = await verifySqlQueriesAgainstPostgres({
+      queries: [
+        {
+          id: "src/expr-orders.read.sql#1",
+          file: "src/expr-orders.read.sql",
+          line: 1,
+          sql: expressionReadSql,
+        },
+      ],
+      cache: liveVerify.cache,
+      offline: true,
+      verifyExplainPlans: { strict: true },
+    });
+    expect(offlineReplay.ok).toBe(false);
+    expect(offlineReplay.diagnostics.every((d) => d.errorCode === "SC4255" && d.severity === "error")).toBe(true);
+
+    // 2. Unified lintLinqQueryIndexes deduplicates static E-S-R + live EXPLAIN on .linq AND catches expression Seq Scan on .read.sql
+    const unifiedBefore = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/orders-cursor.linq", content: linqCursorQuery }],
+      readSqlFiles: [{ file: "src/expr-orders.read.sql", content: expressionReadSql }],
+      zmodelText: zmodel,
+      zmodelFile: "schema.zmodel",
+      explainExecutor: executor,
+      explainOptions: {
+        highCardinalityTables: ["public.orders"],
+        minHighCardinalityRows: 100,
+      },
+    });
+
+    const linqDiagsBefore = unifiedBefore.filter((d) => d.file === "src/orders-cursor.linq");
+    const exprSqlDiagsBefore = unifiedBefore.filter((d) => d.file === "src/expr-orders.read.sql");
+    expect(linqDiagsBefore).toHaveLength(1);
+    expect(linqDiagsBefore[0]?.fix).toEqual({
+      type: "add_zmodel_composite_index",
+      targetFile: "schema.zmodel",
+      modelName: "Order",
+      fields: ["tenantId", "totalCents", "id"],
+    });
+    // Enriched with live PostgreSQL EXPLAIN evidence without duplicating the diagnostic!
+    expect(linqDiagsBefore[0]?.evidence?.some((ev) => ev.detail.includes("PostgreSQL EXPLAIN detected"))).toBe(true);
+    expect(exprSqlDiagsBefore.length).toBeGreaterThanOrEqual(1);
+
+    // 3. Apply covering B-tree composite & expression indexes on live PGlite + ANALYZE -> 0 SC4255 warnings!
+    const migrationDdl = `
+      CREATE INDEX idx_orders_cursor_esr ON public.orders (tenant_id, total_cents DESC, id DESC);
+      CREATE INDEX idx_orders_lower_status_total ON public.orders (lower(status), total_cents DESC);
+    `;
+    await pg.exec(`${migrationDdl}\nANALYZE public.orders;`);
+
+    const unifiedAfter = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/orders-cursor.linq", content: linqCursorQuery }],
+      readSqlFiles: [{ file: "src/expr-orders.read.sql", content: expressionReadSql }],
+      zmodelText: zmodel,
+      indexSql: migrationDdl,
+      explainExecutor: executor,
+      explainOptions: {
+        highCardinalityTables: ["public.orders"],
+        minHighCardinalityRows: 100,
+      },
+    });
+    expect(unifiedAfter).toEqual([]);
+  } finally {
+    clearRustAstEngineCache();
+    disposeRustAstWorker();
+    await pg.close();
   }
 });

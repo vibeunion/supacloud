@@ -30,6 +30,8 @@ export interface RlsSqlAstIndex {
   readonly schema: string;
   readonly table: string;
   readonly columns: readonly string[];
+  readonly directions?: readonly ("ASC" | "DESC")[];
+  readonly unique?: boolean;
   readonly method: string;
   readonly name?: string;
 }
@@ -408,19 +410,28 @@ function collectCreateIndexAst(stmt: CreateIndexStatement, indexes: RlsSqlAstInd
   const table = stmt.table.name;
   const method = (stmt.using?.name ?? "btree").toLowerCase();
   const columns: string[] = [];
+  const directions: Array<"ASC" | "DESC"> = [];
 
   for (const elem of stmt.expressions) {
+    const dir: "ASC" | "DESC" = elem.order?.toUpperCase() === "DESC" ? "DESC" : "ASC";
     if (elem.expression.type === "ref" && elem.expression.name !== "*") {
       columns.push(elem.expression.name);
+      directions.push(dir);
       continue;
     }
     const refs = new Set<string>();
     collectExprRefColumns(elem.expression, refs);
     if (refs.size === 1) {
       const [onlyCol] = refs;
-      if (onlyCol) columns.push(onlyCol);
+      if (onlyCol) {
+        columns.push(onlyCol);
+        directions.push(dir);
+      }
     } else if (refs.size > 1) {
-      for (const col of refs) columns.push(col);
+      for (const col of refs) {
+        columns.push(col);
+        directions.push(dir);
+      }
     }
   }
 
@@ -429,6 +440,8 @@ function collectCreateIndexAst(stmt: CreateIndexStatement, indexes: RlsSqlAstInd
       schema,
       table,
       columns,
+      directions,
+      ...(stmt.unique ? { unique: true } : {}),
       method,
       ...(stmt.indexName?.name ? { name: stmt.indexName.name } : {}),
     });

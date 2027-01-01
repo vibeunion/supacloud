@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 supacloud-runtime-core.workspace = true
 supacloud-contracts.workspace = true
+supacloud-app-compiler.workspace = true
 supacloud-fs-authority.workspace = true
 supacloud-auth-broker.workspace = true
 supacloud-meta-db.workspace = true
@@ -47,8 +48,3 @@ crc32fast.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
 libc.workspace = true
-oxc_allocator.workspace = true
-oxc_ast.workspace = true
-oxc_ast_visit.workspace = true
-oxc_parser.workspace = true
-oxc_span.workspace = true

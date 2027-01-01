@@ -4,7 +4,7 @@
 
 **用 AI 构建类型明确的业务应用，把多个隔离项目稳定运行在自己掌控的基础设施上。**
 
-SupaCloud 由自托管多项目纯 Rust 控制与数据平面，以及可选的编译期应用工程层组成。平台侧负责每项目独立 PostgreSQL 隔离、Release Saga 原子发布、Pingap 网关路由、可观测性、升级与灾备恢复；应用层为研发团队和 AI Agent 提供固定的 TypeScript + ZModel 工程结构、双层静态 AOT 代码生成、200+ 项编译诊断与按变更范围收敛的验证闭环。
+SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离、Release Saga 原子发布、Pingap 网关路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成、240 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁以及按变更范围收敛的验证闭环。
 
 [快速开始](#快速开始) · [选择运行边界](#选择运行边界) · [架构设计](#架构设计) · [文档导航](#文档导航)
 
@@ -168,7 +168,33 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 | NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 17,265 (5.09 ms) | 21,623 | 32,414 |
 <!-- benchmark-table:end -->
 
-所有被测路径在计时前均通过一致的请求契约与非法输入探针预检，不包含跳过校验的裸传输数字。数据由 [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) 渲染，并在核心框架包发版后由云端 CI 自动提 PR 刷新；复现脚本与双压测驱动（`go-loadgen` 与 `node-fetch`）说明见[框架性能对比方案](docs/framework-performance-benchmark.zh-CN.md)与[基准测试目录说明](benchmarks/framework-comparison/README.md)。该结果仅反映本地回环 HTTP 框架层开销，不包含数据库、TLS、鉴权与磁盘 I/O。
+所有被测路径在计时前均通过一致的请求契约与非法输入探针预检，不包含跳过校验的裸传输数字。数据由 [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) 渲染，并在核心框架包发版后由云端 CI 自动提 PR 刷新；复现脚本、双压测驱动（`go-loadgen` 与 `node-fetch`）以及**云端 PostgreSQL 18 + ES256 真实用户认证查库压测（`db-auth`）**——其中 SupaCloud Stage-2 Native AOT 在 `GET /auth/me` 实时验签联表查询下达到 **16,248.1 中位 RPS**（P99 `8.078 ms`），对比 Elysia 2（`14,802.8`）、Gin（`14,288.0`）、NestJS 12（`9,659.1`）与 Fastify 5（`7,732.0`）——详见[框架性能对比方案](docs/framework-performance-benchmark.zh-CN.md)与[基准测试目录说明](benchmarks/framework-comparison/README.md)。上方回环表格仅隔离 HTTP 框架层开销。
+
+### 竞品对比与核心优势：为什么选择 SupaCloud
+
+SupaCloud 将传统研发中割裂的两层能力——**自托管多项目 BaaS 基础设施**与**编译期强治理 TypeScript 业务框架**——垂直协同为一套零外部中间件的确定性工程体系：
+
+#### 1. 自托管多项目平台层 vs 主流 BaaS 竞品
+
+| 能力维度 | SupaCloud（完整平台 & 单文件版） | Supabase（Cloud / 官方 Docker 自托管） | Appwrite | PocketBase | Convex / Firebase |
+| --- | --- | --- | --- | --- | --- |
+| **多租户隔离与承载密度** | 单台/集群 Linux 并发承载多项目：每项目独立 PG 19 `supa_<ref>`、专属角色、`samerole` HBA 配对、`enc:v2:` 密钥与无锁 Rust `data-gateway` | 公有云托管；官方 Docker 自托管每套 Compose 仅单项目（多项目需手工复制目录与端口） | 多容器 PHP/Swoole 栈共享 MariaDB 实例按表隔离 | 单 Go 二进制绑定单项目嵌入式 SQLite 文件 | 闭源公有云多租户托管，无完整多租户私有化控制面 |
+| **中间件依赖复杂度** | **零外部中间件**（仅 `Rust + PostgreSQL 19 + Bun`；内置 `pgredis` L1 + `LISTEN/NOTIFY` 缓存限流与 PGMQ 队列） | Kong、GoTrue、PostgREST、Elixir Realtime、Vector、Supavisor、imgproxy 等 12+ 容器组件 | MariaDB、Redis、Swoole Workers、Traefik、ClamAV 等多套中间件 | 零外部中间件（单进程 SQLite，受单写节点并发上限约束） | 绑定专有云存储与封闭查询运行时 |
+| **跨面原子发布与回滚** | `opsd` Release Saga v2 统一编排 SQL 迁移、三级 Postrust 重载、云函数、前端 Pages 与定时任务，异常自动逆拓扑 CAS 回滚 | 数据库迁移与 Edge Functions 分离推送；前端需额外部署至 Vercel / Cloudflare | 函数与站点独立部署，无跨数据库 Schema 与代码产物的原子回滚状态机 | 手工替换二进制与执行迁移 | 云端原子推送，但锁定专有非关系型/封闭 Schema 引擎（无法复用原生 PostgreSQL 生态） |
+| **离线内网、单二进制与政企认证** | Ed25519 签名 Linux 离线 `.run` 安装包 + 零 Docker `SCR1` 单文件版 + 原生内建微信/支付宝/钉钉 OAuth、腾讯云短信与 SupAuth 共享 JWKS | Cloud 强依赖公网；Docker 自托管需手工搬运多镜像并自建国内登录代理 | 强依赖 Docker 容器编排，无单二进制离线自解压交付 | 单文件二进制轻量易用，但不具备 PostgreSQL 19 `FORCE RLS` 与企业控制面 | 纯公有云锁定，不支持物理隔离内网交付 |
+
+协议兼容边界与选型建议详见 [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](docs/supacloud-vs-supabase.zh-CN.md)。
+
+#### 2. 编译期全栈应用层 vs 主流 TypeScript 后端框架
+
+| 工程维度 | SupaCloud（`app` + `compiler` + `host` + `db`） | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 |
+| --- | --- | --- | --- | --- | --- |
+| **依赖注入与模块边界** | 构建期 `ts.TypeChecker` 静态拓扑展开为零容器单态工厂；编译期拦截循环依赖（`SC1001`）、跨作用域泄漏（`SC1002`）与跨切片越界（`SC1003`） | 运行期 `reflect-metadata` 动态容器查找；作用域错配与循环常推迟至启动或请求期暴露 | 运行期字符串/类绑定 IoC 容器；无编译期作用域 DAG 证明 | 链式 `.decorate()` / `.derive()` 上下文传递；无模块化 DI 容器 | `avvio` 插件树与装饰器挂载；无模块化 DI 容器 |
+| **切面治理、零 `eval` 与 Native AOT** | 8 层静态 Metalama Fabric + 静态 TypeBox `Code()` 校验器 + `O(K)` 单遍响应序列化；**100% 零 `eval`**（兼容 `--disallow-code-generation-from-strings=strict` 与 Stage-2 单二进制 AOT） | 运行期 Guard/Interceptor/Pipe 动态链 + RxJS 包装 + `class-validator` 反射遍历，阻碍静态裁剪 | 运行期中间件 + VineJS 校验器，面向 Node.js，无单二进制 Native AOT 管线 | 运行期 TypeBox `TypeCompiler` 调用 `new Function` 动态拼装代码，在严格零 `eval` / AOT 沙箱中直接阻断 | `ajv` 与 `fast-json-stringify` 默认依赖运行期 `new Function` 动态编译 |
+| **跨语言边界与零落盘直引** | TS 7.1 `contentMapper` + Rust Oxc 零落盘原生 `import` `.zmodel`、`.linq`（含 `groupBy`/`having`/Keyset 游标）、`.logdef`（`Symbol.dispose`）、`.read.sql` 与 `.graphql` | 仅标准 `.ts`；Prisma / GraphQL 依赖外部 CLI 先落盘生成胶水文件 | 仅标准 `.ts` + Edge 服务端模板 | 仅标准 `.ts`（大规模链式路由泛型易拖慢 `tsc` 推导与 IDE 响应） | 仅标准 `.ts` / `.js` |
+| **数据库 RLS、索引与持久化命令** | ZModel 投射 PG 19 `FORCE RLS`（`SC4235` InitPlan）、`SC4255` B-tree 复合索引一键写回 + 嵌入式 PGlite `EXPLAIN` 全表扫描/外排拦截、单次 RTT `@Command` CTE 账本与 `Effect` 错误穷尽校验 | 无内置数据库治理；第三方 ORM 无编译期 RLS 或复合索引覆盖证明，幂等与 Outbox 靠手工拼装 | Lucid ActiveRecord 运行期拼装查询，无编译期 RLS 或索引门禁；异步队列依赖外部 Redis | 无内置数据层、持久化命令账本与编译期 SQL 物理计划门禁 | 纯 HTTP 传输微内核；领域治理与数据库策略需自行搭建 |
+
+完整的十维机制拆解与客观适用边界详见 [SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 架构对比指南](docs/framework-comparison.zh-CN.md)。
 
 <!-- section:compatibility -->
 ## 保证与证据边界
@@ -188,10 +214,10 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 | 主题域 | 核心手册 |
 | --- | --- |
-| 产品总览与边界 | [项目全景介绍](docs/project-introduction.zh-CN.md) · [自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase 对比](docs/supacloud-vs-supabase.zh-CN.md) |
+| 产品总览与竞品对比 | [项目全景介绍](docs/project-introduction.zh-CN.md) · [自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase / BaaS 对比](docs/supacloud-vs-supabase.zh-CN.md) · [主流框架架构对比](docs/framework-comparison.zh-CN.md) |
 | 平台架构与 Rust 底座 | [多租户控制与数据面架构](docs/architecture-multi-tenant.zh-CN.md) · [Rust 自治运维与 Release Saga](docs/rust-ops-cutover.zh-CN.md) · [静态 AOP 规范](docs/architecture/static-aop.zh-CN.md) · [Metalama 编译期对齐](docs/architecture/metalama-alignment.zh-CN.md) |
 | 安装部署与日常运维 | [部署档次指南](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [平台安装与运维](docs/platform-operations.zh-CN.md) · [环境变量与运行配置](docs/environment-reference.zh-CN.md) · [PostgreSQL 19 升级](docs/postgres-major-upgrade.zh-CN.md) |
-| 应用工程与数据库治理 | [Vibecoding 黄金路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用开发框架](docs/application-framework.zh-CN.md) · [数据库治理与环境晋级](docs/database-governance.zh-CN.md) · [编译器诊断码速查](docs/errors/README.md) |
+| 应用工程与数据库治理 | [Vibecoding 黄金路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用开发框架](docs/application-framework.zh-CN.md) · [数据库治理与环境晋级](docs/database-governance.zh-CN.md) · [主流框架架构对比](docs/framework-comparison.zh-CN.md) · [编译器诊断码速查](docs/errors/README.md) |
 | 运行时、交付与客户端 | [CLI 与 MCP 指南](docs/cli-guide.zh-CN.md) · [Edge Runtime 与异步队列](docs/edge-runtime-guide.zh-CN.md) · [前端静态托管](docs/frontend-hosting.zh-CN.md) · [持久化命令与审批流](docs/approval-durable.zh-CN.md) · [@supacloud/js 客户端 SDK](docs/supacloud-js.zh-CN.md) |
 | 安全、缓存、媒体与监控 | [认证与 ReBAC v1.2 授权边界](docs/authorization-boundary.zh-CN.md) · [私有缓存数据面](docs/pgredis-runtime.zh-CN.md) · [存储与 Candle 媒体服务](docs/image-service-imgproxy-compatibility.zh-CN.md) · [可观测性与 SLO](docs/observability.zh-CN.md) |
 

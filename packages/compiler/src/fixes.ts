@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { parseZModelIr } from "@supacloud/db";
 import * as ts from "@supacloud/db/typescript";
 import type { DiagnosticFix } from "./types";
 
@@ -35,7 +36,7 @@ export async function applyDiagnosticFix(
   if (!fix || typeof fix.targetFile !== "string") throw new Error("Invalid DiagnosticFix");
   const baseRoot = await realpath(options.rootDir ?? process.cwd());
   const root =
-    PROJECT_CONFIG_FILENAMES.has(fix.targetFile)
+    (PROJECT_CONFIG_FILENAMES.has(fix.targetFile) || fix.targetFile.endsWith(".zmodel"))
     && !existsSync(resolve(baseRoot, fix.targetFile))
     && existsSync(resolve(dirname(baseRoot), fix.targetFile))
       ? await realpath(dirname(baseRoot))
@@ -54,8 +55,9 @@ export async function applyDiagnosticFix(
     throw new Error("Fix source changed since preview; analyze the project again");
   }
   const shouldParseTs = !(
-    (fix.type === "replace_client_service_role_env" || fix.type === "narrow_client_select_columns")
-    && !/\.(?:ts|mts|cts|tsx|js|mjs|cjs|jsx)$/.test(file)
+    fix.type === "add_zmodel_composite_index"
+    || ((fix.type === "replace_client_service_role_env" || fix.type === "narrow_client_select_columns")
+      && !/\.(?:ts|mts|cts|tsx|js|mjs|cjs|jsx)$/.test(file))
   );
   let source = shouldParseTs ? await parse(file, original) : undefined;
   let content: string;
@@ -960,6 +962,36 @@ export async function applyDiagnosticFix(
       content = `${original.slice(0, targetObj.getStart(tsSource))}${replacement}${original.slice(targetObj.end)}`;
       break;
     }
+    case "add_zmodel_composite_index": {
+      const modelName = fix.modelName?.trim();
+      const fields = (fix.fields ?? []).map((f) => f.trim()).filter(Boolean);
+      if (!modelName || fields.length === 0) {
+        throw new Error("add_zmodel_composite_index requires non-empty modelName and fields");
+      }
+      identifier(modelName);
+      for (const f of fields) identifier(f);
+      const ir = parseZModelIr(original);
+      const irModel = ir.models.find((m) => m.modelName === modelName);
+      if (!irModel) {
+        throw new Error(`Model '${modelName}' was not found in '${fix.targetFile}'`);
+      }
+      for (const f of fields) {
+        if (!irModel.fieldToColumn.has(f)) {
+          throw new Error(`Field '${f}' was not found on ZModel '${modelName}'`);
+        }
+      }
+      const targetCols = fields.map((f) => irModel.fieldToColumn.get(f)!);
+      const alreadyIndexed = irModel.indexes.some(
+        (idx) => idx.method === "btree" && idx.columns.length >= targetCols.length && targetCols.every((c, i) => idx.columns[i] === c),
+      );
+      if (alreadyIndexed) {
+        content = original;
+        break;
+      }
+      content = insertZModelBlockIndex(original, modelName, fields);
+      parseZModelIr(content);
+      break;
+    }
     default:
       throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
   }
@@ -1224,4 +1256,58 @@ async function importSymbol(source: ts.SourceFile, path: string, symbol: string)
   }
   if (match) throw new Error(`Import from '${path}' is not a named value import`);
   return `import { ${symbol} } from ${JSON.stringify(path)};\n${source.text}`;
+}
+
+function insertZModelBlockIndex(source: string, modelName: string, fields: readonly string[]): string {
+  const escaped = modelName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const headerRe = new RegExp(`\\bmodel\\s+${escaped}\\s*\\{`, "g");
+  const matches = [...source.matchAll(headerRe)];
+  if (matches.length !== 1) {
+    throw new Error(`Expected exactly one 'model ${modelName} {' declaration; found ${String(matches.length)}`);
+  }
+  const header = matches[0]!;
+  const openBraceIdx = header.index! + header[0].lastIndexOf("{");
+  let depth = 0;
+  let closeBraceIdx = -1;
+  for (let i = openBraceIdx; i < source.length; i += 1) {
+    const ch = source[i]!;
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      const q = ch;
+      i += 1;
+      while (i < source.length && source[i] !== q) {
+        if (source[i] === "\\") i += 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        closeBraceIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeBraceIdx === -1) {
+    throw new Error(`Unclosed 'model ${modelName}' block`);
+  }
+  const bodySlice = source.slice(openBraceIdx + 1, closeBraceIdx);
+  const indentMatch = /^([ \t]+)\S/m.exec(bodySlice);
+  const indent = indentMatch?.[1] ?? "  ";
+  const lineStartBeforeClose = source.lastIndexOf("\n", closeBraceIdx - 1);
+  const insertAt = lineStartBeforeClose > openBraceIdx ? lineStartBeforeClose + 1 : closeBraceIdx;
+  const prefix = insertAt === closeBraceIdx && !source.slice(openBraceIdx + 1, closeBraceIdx).endsWith("\n") ? "\n" : "";
+  return `${source.slice(0, insertAt)}${prefix}${indent}@@index([${fields.join(", ")}])\n${source.slice(insertAt)}`;
 }

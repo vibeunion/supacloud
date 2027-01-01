@@ -8,15 +8,8 @@ import type { DataCatalogDocument } from "./data-catalog";
 import { collectModuleConsumers, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
 import { routeSchemaGraphKey } from "./route-schema-aot";
-import type {
-  ApplicationGraph,
-  AspectRefNode,
-  AspectSemanticRole,
-  CodeMetricsThresholdsConfig,
-  Diagnostic,
-  GovernanceProfileName,
-  NamingConventionsConfig,
-} from "./types";
+import { getRustArchSourceSummarySync, primeRustAstBatchSync, type RustArchClassHandlerRoute, type RustBatchRequestedOps } from "./rust-ast-engine";
+import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, CodeMetricsThresholdsConfig, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 
@@ -50,55 +43,26 @@ interface ParsedArchSourceSummary {
   readonly envReads: ReadonlyArray<{ readonly name: string; readonly line: number }>;
   readonly exportedModuleClassName?: string;
   readonly processImmediatelyTrueLine?: number;
+  readonly classHandlers?: readonly RustArchClassHandlerRoute[];
+  readonly fallbackDecoratorLines?: Readonly<Record<string, number>>;
 }
 
-const ARCH_AST_SKIP_KEYS = new Set([
-  "loc",
-  "start",
-  "end",
-  "extra",
-  "comments",
-  "leadingComments",
-  "trailingComments",
-  "innerComments",
-]);
-
-const DB_MUTATION_METHODS = new Set([
-  "create",
-  "createMany",
-  "update",
-  "updateMany",
-  "upsert",
-  "delete",
-  "deleteMany",
-]);
+const ARCH_AST_SKIP_KEYS = new Set(["loc", "start", "end", "extra", "comments", "leadingComments", "trailingComments", "innerComments"]);
+const DB_MUTATION_METHODS = new Set(["create", "createMany", "update", "updateMany", "upsert", "delete", "deleteMany"]);
+const ARCH_WRAPPER_TYPES = new Set(["ParenthesizedExpression", "TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion", "TSNonNullExpression", "TSInstantiationExpression"]);
 
 function isPlainArchObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
 function isArchAstNode(value: unknown): value is ArchBabelNode {
   return isPlainArchObject(value) && typeof value["type"] === "string";
 }
-
 function nodeLine(node: ArchBabelNode, offset = 0): number {
-  const raw = node.loc?.start.line ?? 1;
-  return Math.max(1, raw + offset);
+  return Math.max(1, (node.loc?.start.line ?? 1) + offset);
 }
-
 function unwrapArchExpr(node: ArchBabelNode): ArchBabelNode {
   let cur = node;
-  while (
-    (cur.type === "ParenthesizedExpression"
-      || cur.type === "TSAsExpression"
-      || cur.type === "TSSatisfiesExpression"
-      || cur.type === "TSTypeAssertion"
-      || cur.type === "TSNonNullExpression"
-      || cur.type === "TSInstantiationExpression")
-    && isArchAstNode(cur["expression"])
-  ) {
-    cur = cur["expression"];
-  }
+  while (ARCH_WRAPPER_TYPES.has(cur.type) && isArchAstNode(cur["expression"])) cur = cur["expression"];
   return cur;
 }
 
@@ -242,18 +206,15 @@ function isEnvHostObject(raw: unknown, hostName: "process" | "Bun" | "Deno"): bo
 }
 
 function analyzeArchSourceFile(file: string, rawContent: string): ParsedArchSourceSummary {
+  const rustSummary = getRustArchSourceSummarySync(file, rawContent);
+  if (rustSummary !== null) {
+    if (rustSummary.parsedOk) return { ast: null, ...rustSummary };
+    return { ast: null, imports: [], stringChunks: [], nonExemptServiceRoleLines: [], identifiers: [], dbModelWrites: [], envReads: [] };
+  }
   const prepared = extractSfcScriptPreservingLines(file, rawContent);
   const ast = parseBabelWithRecovery(prepared, file);
   if (!ast || !isArchAstNode(ast.program)) {
-    return {
-      ast: null,
-      imports: [],
-      stringChunks: [],
-      nonExemptServiceRoleLines: [],
-      identifiers: [],
-      dbModelWrites: [],
-      envReads: [],
-    };
+    return { ast: null, imports: [], stringChunks: [], nonExemptServiceRoleLines: [], identifiers: [], dbModelWrites: [], envReads: [] };
   }
 
   const imports: ParsedArchImportRef[] = [];
@@ -559,6 +520,12 @@ function findControllerRouteDecoratorLine(
   methodUpper: string,
 ): number {
   const expectedDecName = `${methodUpper[0] ?? ""}${methodUpper.slice(1).toLowerCase()}`;
+  if (summary.ast === null && (summary.classHandlers !== undefined || summary.fallbackDecoratorLines !== undefined)) {
+    const handlers = summary.classHandlers ?? [];
+    const exact = handlers.find((h) => h.className === className && h.handlerName === handlerName) ?? handlers.find((h) => h.handlerName === handlerName);
+    if (exact) return exact.decoratorLines[expectedDecName] ?? exact.memberLine;
+    if (summary.fallbackDecoratorLines?.[expectedDecName] !== undefined) return summary.fallbackDecoratorLines[expectedDecName];
+  }
 
   const searchProgram = (program: ArchBabelNode, lineOffset: number): number | null => {
     let fallbackDecoratorLine: number | null = null;
@@ -645,14 +612,7 @@ export interface ArchitectureLayerSpec {
   readonly mayDependOnLayers?: readonly string[];
 }
 
-export type NamingConventionTarget =
-  | "module"
-  | "controller"
-  | "command"
-  | "job"
-  | "query"
-  | "provider"
-  | "permission";
+export type NamingConventionTarget = "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
 
 export type ArchitectureRule =
   | {
@@ -920,6 +880,16 @@ export function lintArchitectureRules(input: {
   readonly catalog?: DataCatalogDocument;
   readonly codeMetricsReport?: ApplicationCodeMetricsReport;
 }): Diagnostic[] {
+  if (input.sourceFiles && input.sourceFiles.length > 0) {
+    const legacyRules = input.rules.filter((r): r is Extract<ArchitectureRule, { readonly kind: "forbid-legacy-aot-packages" }> => r.kind === "forbid-legacy-aot-packages");
+    const shapeRules = input.rules.filter((r): r is Extract<ArchitectureRule, { readonly kind: "require-monomorphic-aot-shapes" }> => r.kind === "require-monomorphic-aot-shapes");
+    const batchOps: RustBatchRequestedOps = {
+      archSummary: true,
+      ...(legacyRules.length === 1 && legacyRules[0] ? { legacyAot: { allowPackages: legacyRules[0].allowPackages ?? [], ...(legacyRules[0].extraPackages ? { extraPackages: legacyRules[0].extraPackages } : {}), forbidCjsSyntax: legacyRules[0].forbidCjsSyntax !== false } } : {}),
+      ...(shapeRules.length === 1 && shapeRules[0] ? { monomorphicShapes: { checkDeleteOperator: shapeRules[0].checkDeleteOperator !== false, checkReturnFieldOrder: shapeRules[0].checkReturnFieldOrder !== false } } : {}),
+    };
+    primeRustAstBatchSync(input.sourceFiles, batchOps);
+  }
   const diagnostics: Diagnostic[] = [];
   const sourceByFile = new Map<string, string>();
   for (const item of input.sourceFiles ?? []) {
@@ -2943,12 +2913,9 @@ export function lintEnvContract(input: {
   readonly viteEnvDtsFiles?: readonly SourceTextFile[];
   readonly allowedClientEnvFiles?: readonly string[];
 }): Diagnostic[] {
+  primeRustAstBatchSync(input.sourceFiles, { archSummary: true });
   const diagnostics: Diagnostic[] = [];
-  const clientPatterns = input.clientPathPatterns ?? [
-    /(?:^|\/)(?:web|client|browser|frontend)\//i,
-    /\.client\.(?:ts|js)$/i,
-    /\.(?:tsx|vue|svelte)$/i,
-  ];
+  const clientPatterns = input.clientPathPatterns ?? [/(?:^|\/)(?:web|client|browser|frontend)\//i, /\.client\.(?:ts|js)$/i, /\.(?:tsx|vue|svelte)$/i];
 
   for (const source of input.sourceFiles) {
     const summary = analyzeArchSourceFile(source.file, source.content);

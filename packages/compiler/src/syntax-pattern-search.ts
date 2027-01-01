@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
+import { runRustSyntaxPatternBatchAsync } from "./rust-ast-engine";
 
 export interface SyntaxPatternMatch {
   readonly file: string;
@@ -173,6 +174,8 @@ export async function searchSyntaxPatternInSource(
 ): Promise<readonly SyntaxPatternMatch[]> {
   const trimmed = pattern.trim();
   if (trimmed.length === 0) return [];
+  const rustMatches = await runRustSyntaxPatternBatchAsync([{ file: filePath, content: sourceText }], trimmed);
+  if (rustMatches !== null) return rustMatches;
   const rewrittenPattern = trimmed.replace(META_TOKEN_RE, (_m, name: string) => `${META_PREFIX}${name}${META_SUFFIX}`);
   const patSf = await ts.createSourceFile(
     "__pattern__.ts",
@@ -255,6 +258,8 @@ export async function searchProjectSyntaxPattern(
   pattern: string,
   options: SearchProjectSyntaxPatternOptions = {},
 ): Promise<readonly SyntaxPatternMatch[]> {
+  const trimmedPattern = pattern.trim();
+  if (trimmedPattern.length === 0) return [];
   const absRoot = resolve(rootDir);
   if (!existsSync(absRoot)) return [];
   const maxResults = Math.max(1, options.maxResults ?? 200);
@@ -262,12 +267,21 @@ export async function searchProjectSyntaxPattern(
     ? options.includeFiles.map((f) => resolve(absRoot, f)).filter((f) => existsSync(f))
     : await listTypeScriptFiles(absRoot);
 
+  const loadedFiles = await Promise.all(
+    files.map(async (absFile) => ({
+      file: relative(absRoot, absFile).split(sep).join("/"),
+      content: await readFile(absFile, "utf8"),
+    })),
+  );
+  const rustBatch = await runRustSyntaxPatternBatchAsync(loadedFiles, trimmedPattern);
+  if (rustBatch !== null) {
+    return rustBatch.slice(0, maxResults);
+  }
+
   const matches: SyntaxPatternMatch[] = [];
-  for (const absFile of files) {
+  for (const item of loadedFiles) {
     if (matches.length >= maxResults) break;
-    const text = await readFile(absFile, "utf8");
-    const relPath = relative(absRoot, absFile).split(sep).join("/");
-    const fileMatches = await searchSyntaxPatternInSource(relPath, text, pattern);
+    const fileMatches = await searchSyntaxPatternInSource(item.file, item.content, trimmedPattern);
     for (const m of fileMatches) {
       matches.push(m);
       if (matches.length >= maxResults) break;

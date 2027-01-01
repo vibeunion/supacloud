@@ -14,6 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { BunPlugin } from "bun";
+import { scanLegacyAotWithRustSync, scanMonomorphicShapesWithRustSync } from "./rust-ast-engine";
 import { stripJsComments, stripJsCommentsAndStringPayloads } from "./zero-eval-bundle";
 import { applyKnownZeroEvalSourceShim } from "./zero-eval-package-shims";
 
@@ -648,6 +649,8 @@ function deriveImportAutofix(
 export function scanLegacyAotPackageAndCjsViolations(
   input: ScanLegacyAotPackageInput,
 ): LegacyAotViolation[] {
+  const rustResult = scanLegacyAotWithRustSync(input);
+  if (rustResult !== null) return rustResult;
   const violations: LegacyAotViolation[] = [];
   const allowPackages = input.allowPackages ?? new Set<string>();
   const forbidCjsSyntax = input.forbidCjsSyntax !== false;
@@ -1305,6 +1308,8 @@ interface ScopeFrame {
 export function scanMonomorphicShapeViolations(
   input: ScanMonomorphicShapeInput,
 ): MonomorphicShapeViolation[] {
+  const rustResult = scanMonomorphicShapesWithRustSync(input);
+  if (rustResult !== null) return rustResult;
   const checkDeleteOperator = input.checkDeleteOperator !== false;
   const checkReturnFieldOrder = input.checkReturnFieldOrder !== false;
   const tokens = tokenizeJsForShapeScan(input.content);

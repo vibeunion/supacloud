@@ -1,0 +1,296 @@
+{
+  "schema": "supacloud.app-compiler-ast-vectors.v1",
+  "archSummaryCases": [
+    {
+      "name": "sfc_svelte_preserves_lines_env_reads_and_service_role_exemption",
+      "file": "web/src/routes/Orders.svelte",
+      "code": "<div>Header</div>\n<script lang=\"ts\">\nimport type { OrderDto } from '../types';\nimport { createClient } from '@supabase/supabase-js';\nconst ok = claims.role === 'service_role';\nconst bad = 'use service_role token';\nconst apiUrl = process.env.PUBLIC_API_URL;\n</script>\n<p>Footer</p>",
+      "expect": {
+        "parsedOk": true,
+        "imports": [
+          { "specifier": "../types", "line": 3, "kind": "import", "typeOnly": true },
+          { "specifier": "@supabase/supabase-js", "line": 4, "kind": "import", "typeOnly": false }
+        ],
+        "nonExemptServiceRoleLines": [6],
+        "envReads": [
+          { "name": "PUBLIC_API_URL", "line": 7 }
+        ]
+      }
+    },
+    {
+      "name": "server_module_db_writes_and_process_immediately",
+      "file": "src/features/billing/billing.module.ts",
+      "code": "import { Module, Controller, Post } from '@supacloud/app/core';\n\n@Controller('/billing')\nexport class BillingController {\n  @Post('/charge')\n  async charge(tx: any) {\n    await tx.invoice.create({ data: { process_immediately: true } });\n  }\n}\n\n@Module({ name: 'billing', controllers: [BillingController] })\nexport class BillingModule {}\n",
+      "expect": {
+        "parsedOk": true,
+        "exportedModuleClassName": "BillingModule",
+        "processImmediatelyTrueLine": 7,
+        "dbModelWrites": [
+          { "model": "invoice", "line": 7 }
+        ]
+      }
+    }
+  ],
+  "monomorphicShapeCases": [
+    {
+      "name": "detects_delete_property_and_divergent_return_key_order",
+      "file": "src/features/orders/service.ts",
+      "code": "export function buildOrder(flag: boolean, draft: Record<string, unknown>) {\n  delete draft.secret;\n  if (flag) {\n    return { id: '1', status: 'paid' };\n  }\n  return { status: 'pending', id: '2' };\n}\n",
+      "expectedKinds": ["delete-property", "divergent-return-shape"]
+    },
+    {
+      "name": "allows_consistent_return_shape_and_nested_arrow_own_scope",
+      "file": "src/features/orders/clean.ts",
+      "code": "export function buildClean(flag: boolean) {\n  const inner = () => { return { status: 'ok', id: 'inner' }; };\n  if (flag) {\n    return { id: '1', status: inner().status };\n  }\n  return { id: '2', status: 'idle' };\n}\n",
+      "expectedKinds": []
+    }
+  ],
+  "legacyAotCases": [
+    {
+      "name": "uuid_v4_autofix_and_type_only_exemption",
+      "file": "src/features/users/id.ts",
+      "code": "import type { AxiosInstance } from 'axios';\nimport { v4 as uuidv4 } from 'uuid';\nexport const nextId = (c?: AxiosInstance) => uuidv4();\n",
+      "expectedCount": 1,
+      "expectedFirstAutofixKind": "uuid-v4-to-webcrypto"
+    },
+    {
+      "name": "cjs_require_and_module_exports_rejected",
+      "file": "src/features/legacy/helper.ts",
+      "code": "const fs = require('node:fs');\nmodule.exports = { fs };\n",
+      "expectedCount": 2
+    }
+  ],
+  "testAssertionCases": [
+    {
+      "name": "counts_assertions_and_skips_ignoring_ts_type_annotations",
+      "code": "type ExpectFn = typeof expect;\ntest.skip('skipped', () => { expect(1).toBe(1); });\nit('active', () => { assert(true); expectTypeOf(1).toEqualTypeOf<number>(); });\n",
+      "assertions": 3,
+      "skips": 1
+    }
+  ],
+  "metricsCases": [
+    {
+      "name": "computes_class_constructor_deps_statements_and_cyclomatic_complexity",
+      "file": "src/features/orders/orders.controller.ts",
+      "code": "export class OrdersController {\n  constructor(private readonly a: unknown, private readonly b: unknown) {}\n  handle(x: number, y?: string) {\n    if (x > 0 && y) {\n      return x;\n    }\n    switch (x) {\n      case 0:\n        return 0;\n      default:\n        return y ?? -1;\n    }\n  }\n}\n",
+      "constructorParams": 2,
+      "method": "handle",
+      "cyclomaticComplexity": 5,
+      "statements": 5
+    }
+  ],
+  "syntaxSearchCases": [
+    {
+      "name": "matches_metavariable_call_across_whitespace_with_enclosing_context",
+      "file": "src/features/orders/repo.ts",
+      "code": "export class OrdersRepo {\n  async save(tx: any, payload: unknown) {\n    return await tx.orders.create(\n      payload\n    );\n  }\n}\n",
+      "pattern": "$(db).$(model).create($(arg))",
+      "expectedMatches": 1,
+      "firstBindings": {
+        "arg": "payload",
+        "db": "tx",
+        "model": "orders"
+      }
+    }
+  ],
+  "linqCases": [
+    {
+      "name": "ef_core_style_left_join_null_check_like_and_typed_projection",
+      "code": "from(\"OrderRecord\")\n  .leftJoin(\"CustomerRecord\", (o, c) => o.customerId === c.id)\n  .where((o, c, p) => o.tenantId === p.tenantId && o.totalCents >= p.minTotal && o.note !== null && c.name.startsWith(p.namePrefix))\n  .orderByDesc((o) => o.totalCents)\n  .limit(25)\n  .select((o, c) => ({\n    orderId: o.id,\n    status: o.status,\n    totalCents: o.totalCents,\n    customerName: c.name\n  }))\n",
+      "request": {
+        "positionEncoding": "utf-16",
+        "enums": [
+          { "name": "OrderStatus", "values": ["draft", "paid"] }
+        ],
+        "models": [
+          {
+            "name": "OrderRecord",
+            "schema": "public",
+            "table": "orders",
+            "fields": [
+              { "name": "id", "column": "id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "tenantId", "column": "tenant_id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "customerId", "column": "customer_id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "status", "column": "status", "kind": "enum", "typeName": "OrderStatus", "array": false, "optional": false, "ignored": false },
+              { "name": "totalCents", "column": "total_cents", "kind": "scalar", "typeName": "Int", "array": false, "optional": false, "ignored": false },
+              { "name": "note", "column": "note", "kind": "scalar", "typeName": "String", "array": false, "optional": true, "ignored": false }
+            ]
+          },
+          {
+            "name": "CustomerRecord",
+            "schema": "public",
+            "table": "customers",
+            "fields": [
+              { "name": "id", "column": "id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "name", "column": "display_name", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false }
+            ]
+          }
+        ]
+      },
+      "expectedSql": "SELECT \"t0\".\"id\" AS \"orderId\", \"t0\".\"status\" AS \"status\", \"t0\".\"total_cents\" AS \"totalCents\", \"t1\".\"display_name\" AS \"customerName\"\nFROM \"public\".\"orders\" AS \"t0\"\nLEFT JOIN \"public\".\"customers\" AS \"t1\" ON (\"t0\".\"customer_id\" = \"t1\".\"id\")\nWHERE ((((\"t0\".\"tenant_id\" = $1) AND (\"t0\".\"total_cents\" >= $2)) AND (\"t0\".\"note\" IS NOT NULL)) AND (\"t1\".\"display_name\" LIKE ($3 || '%')))\nORDER BY \"t0\".\"total_cents\" DESC\nLIMIT 25",
+      "expectedTsSnippets": [
+        "readonly tenantId: string;",
+        "readonly minTotal: number;",
+        "readonly namePrefix: string;",
+        "readonly orderId: string;",
+        "readonly status: \"draft\" | \"paid\";",
+        "readonly totalCents: number;",
+        "readonly customerName: string | null;"
+      ],
+      "expectedQueryAccessPlan": [
+        {
+          "modelName": "OrderRecord",
+          "schema": "public",
+          "table": "orders",
+          "sqlAlias": "t0",
+          "isJoined": false,
+          "joinEqColumns": [],
+          "whereEqColumns": ["tenant_id"],
+          "whereRangeColumns": ["total_cents"],
+          "orderByColumns": [
+            { "column": "total_cents", "direction": "DESC", "line": 4 }
+          ],
+          "hasLimit": true,
+          "line": 3
+        },
+        {
+          "modelName": "CustomerRecord",
+          "schema": "public",
+          "table": "customers",
+          "sqlAlias": "t1",
+          "isJoined": true,
+          "joinEqColumns": ["id"],
+          "whereEqColumns": [],
+          "whereRangeColumns": ["display_name"],
+          "orderByColumns": [],
+          "hasLimit": true,
+          "line": 3
+        }
+      ]
+    },
+    {
+      "name": "linq_groupby_having_aggregates",
+      "code": "from(\"OrderRecord\")\n  .where((o, p) => o.tenantId === p.tenantId)\n  .groupBy((o) => ({ status: o.status, customerId: o.customerId }))\n  .having((o, g, p) => g.count() >= p.minOrders && g.sum(o.totalCents) >= p.minRevenue)\n  .orderByDesc((o, g) => g.sum(o.totalCents))\n  .select((o, g) => ({\n    status: g.key.status,\n    customerId: o.customerId,\n    orderCount: g.count(),\n    distinctCustomers: g.countDistinct(o.customerId),\n    totalRevenue: g.sum(o.totalCents),\n    minOrderCents: g.min(o.totalCents),\n    maxOrderCents: g.max(o.totalCents),\n  }))\n",
+      "request": {
+        "positionEncoding": "utf-16",
+        "enums": [
+          { "name": "OrderStatus", "values": ["draft", "paid"] }
+        ],
+        "models": [
+          {
+            "name": "OrderRecord",
+            "schema": "public",
+            "table": "orders",
+            "fields": [
+              { "name": "id", "column": "id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "tenantId", "column": "tenant_id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "customerId", "column": "customer_id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "status", "column": "status", "kind": "enum", "typeName": "OrderStatus", "array": false, "optional": false, "ignored": false },
+              { "name": "totalCents", "column": "total_cents", "kind": "scalar", "typeName": "Int", "array": false, "optional": false, "ignored": false }
+            ]
+          }
+        ]
+      },
+      "expectedSql": "SELECT \"t0\".\"status\" AS \"status\", \"t0\".\"customer_id\" AS \"customerId\", COUNT(*)::int AS \"orderCount\", COUNT(DISTINCT \"t0\".\"customer_id\")::int AS \"distinctCustomers\", SUM(\"t0\".\"total_cents\")::double precision AS \"totalRevenue\", MIN(\"t0\".\"total_cents\") AS \"minOrderCents\", MAX(\"t0\".\"total_cents\") AS \"maxOrderCents\"\nFROM \"public\".\"orders\" AS \"t0\"\nWHERE (\"t0\".\"tenant_id\" = $1)\nGROUP BY \"t0\".\"status\", \"t0\".\"customer_id\"\nHAVING ((COUNT(*)::int >= $2) AND (SUM(\"t0\".\"total_cents\")::double precision >= $3))\nORDER BY SUM(\"t0\".\"total_cents\")::double precision DESC",
+      "expectedTsSnippets": [
+        "readonly tenantId: string;",
+        "readonly minOrders: number;",
+        "readonly minRevenue: number;",
+        "readonly status: \"draft\" | \"paid\";",
+        "readonly customerId: string;",
+        "readonly orderCount: number;",
+        "readonly distinctCustomers: number;",
+        "readonly totalRevenue: number | null;",
+        "readonly minOrderCents: number | null;",
+        "readonly maxOrderCents: number | null;"
+      ],
+      "expectedQueryAccessPlan": [
+        {
+          "modelName": "OrderRecord",
+          "schema": "public",
+          "table": "orders",
+          "sqlAlias": "t0",
+          "isJoined": false,
+          "joinEqColumns": [],
+          "whereEqColumns": ["tenant_id"],
+          "whereRangeColumns": [],
+          "groupByColumns": ["status", "customer_id"],
+          "orderByColumns": [],
+          "hasLimit": false,
+          "line": 3
+        }
+      ]
+    },
+    {
+      "name": "linq_keyset_cursor_row_value_tuple",
+      "code": "from(\"OrderRecord\")\n  .where((o, p) => o.tenantId === p.tenantId)\n  .orderByDesc((o) => o.totalCents)\n  .thenByDesc((o) => o.id)\n  .afterCursor((p) => ({ totalCents: p.afterTotal, id: p.afterId }))\n  .limit(20)\n  .select((o) => ({ id: o.id, totalCents: o.totalCents }))\n",
+      "request": {
+        "positionEncoding": "utf-16",
+        "enums": [],
+        "models": [
+          {
+            "name": "OrderRecord",
+            "schema": "public",
+            "table": "orders",
+            "fields": [
+              { "name": "id", "column": "id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "tenantId", "column": "tenant_id", "kind": "scalar", "typeName": "String", "array": false, "optional": false, "ignored": false },
+              { "name": "totalCents", "column": "total_cents", "kind": "scalar", "typeName": "Int", "array": false, "optional": false, "ignored": false }
+            ]
+          }
+        ]
+      },
+      "expectedSql": "SELECT \"t0\".\"id\" AS \"id\", \"t0\".\"total_cents\" AS \"totalCents\"\nFROM \"public\".\"orders\" AS \"t0\"\nWHERE (\"t0\".\"tenant_id\" = $1) AND ((\"t0\".\"total_cents\", \"t0\".\"id\") < ($2, $3))\nORDER BY \"t0\".\"total_cents\" DESC, \"t0\".\"id\" DESC\nLIMIT 20",
+      "expectedTsSnippets": [
+        "readonly tenantId: string;",
+        "readonly afterTotal: number;",
+        "readonly afterId: string;",
+        "readonly id: string;",
+        "readonly totalCents: number;"
+      ],
+      "expectedQueryAccessPlan": [
+        {
+          "modelName": "OrderRecord",
+          "schema": "public",
+          "table": "orders",
+          "sqlAlias": "t0",
+          "isJoined": false,
+          "joinEqColumns": [],
+          "whereEqColumns": ["tenant_id"],
+          "whereRangeColumns": [],
+          "orderByColumns": [
+            { "column": "total_cents", "direction": "DESC", "line": 3 },
+            { "column": "id", "direction": "DESC", "line": 4 }
+          ],
+          "keysetCursorColumns": [
+            { "column": "total_cents", "direction": "DESC", "line": 5 },
+            { "column": "id", "direction": "DESC", "line": 5 }
+          ],
+          "hasLimit": true,
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "logdefCases": [
+    {
+      "name": "dotnet_logger_message_pretokenized_pii_and_disposable_scope",
+      "code": "{\n  \"namespace\": \"billing\",\n  \"events\": [\n    {\n      \"name\": \"orderSettled\",\n      \"eventId\": 1001,\n      \"level\": \"info\",\n      \"message\": \"Order {orderId:uuid} settled ({totalCents:int} cents) for {customerEmail:email} token={apiToken:secret}\"\n    }\n  ]\n}\n",
+      "expectedTsSnippets": [
+        "export interface OrderSettledFields {",
+        "readonly orderId: string;",
+        "readonly totalCents: number;",
+        "readonly customerEmail: string;",
+        "readonly apiToken: string;",
+        "export declare function logOrderSettled(sink: StructuredTelemetrySink, fields: OrderSettledFields): void;",
+        "export declare function startOrderSettledScope(sink: StructuredTelemetrySink, fields: OrderSettledFields): TelemetryDisposableScope;"
+      ],
+      "expectedJsSnippets": [
+        "__maskEmail(fields.customerEmail)",
+        "\"[REDACTED]\"",
+        "__SYM_DISPOSE",
+        "isLevelEnabled(\"info\")"
+      ]
+    }
+  ]
+}

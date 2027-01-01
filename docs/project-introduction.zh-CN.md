@@ -2,7 +2,7 @@
 
 [English](project-introduction.md) | [简体中文](project-introduction.zh-CN.md)
 
-本文基于仓库当前 `main` 主线源码（29 个纯 Rust Crates 与 22 个 TypeScript Packages）编写，供研发成员、平台运维与架构评审人员快速把握 SupaCloud 的产品定位、子系统拓扑、关键工作流与验收边界。具体发布版本与生产主机验收结论以 `.release-please-manifest.json`、GitHub Releases 清单及带日期的实机验收记录为准。
+本文基于仓库当前主线源码（30 个纯 Rust Crates 与 22 个 TypeScript Packages）编写，供研发成员、平台运维与架构评审人员快速把握 SupaCloud 的产品定位、子系统拓扑、关键工作流与验收边界。具体发布版本与生产主机验收结论以 `.release-please-manifest.json`、GitHub Releases 清单及带日期的实机验收记录为准。
 
 ## 1. 产品定位
 
@@ -13,7 +13,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 - 每个项目拥有独立 PostgreSQL 数据库（`supa_<ref>`）、独立数据库角色、独立 Postrust 与 GoTrue 进程、独立 `enc:v2:` HKDF-SHA256 + AAD 密码学边界与 Pingap 路由；
 - 纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`）将租户控制编排、Release Saga 原子发布、零控制面数据网关与异步工作流监管解耦到独立 systemd 守护进程；
 - Web Console（Svelte 5 + `@svadmin/*`）以及默认纯 Rust 原生运行的开发者 CLI（`supacloud`）、运维 CLI（`supacloud-admin`）与统一分发器（`supacloudctl`）覆盖日常交付与四层免 SSH 运维；
-- 可选的编译期应用工程层（`@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、239 项 `SCxxxx` 诊断与行级安全策略前移到编译阶段；
+- 可选的编译期应用工程层（`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、`.linq`/`.logdef` 语言拓展、240 项 `SCxxxx` 诊断（含 `SC4255` 复合索引与 `EXPLAIN` 门禁）与行级安全策略前移到编译阶段；
 - 独立的纯 Rust 单文件运行时（`supacloud-standalone`）在单个可执行文件内集成私有 Unix Socket PostgreSQL、Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker，满足本地开发、每工作树 CI 与小型单项目部署。
 
 ## 2. 三个互补的产品层次
@@ -151,7 +151,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 
 | 方向 | 推荐阅读 |
 | --- | --- |
-| 稳定基线与产品对比 | [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.zh-CN.md) |
+| 稳定基线与竞品对比 | [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase / BaaS 对比](./supacloud-vs-supabase.zh-CN.md) · [主流框架架构对比（NestJS / AdonisJS / Elysia / Fastify）](./framework-comparison.zh-CN.md) |
 | 多租户与 Rust 运维架构 | [多租户控制与数据面架构](./architecture-multi-tenant.zh-CN.md) · [Rust 自治运维与 Release Saga](./rust-ops-cutover.zh-CN.md) |
 | 安装、升级、环境与监控 | [部署档次指南](./deployment-profiles.zh-CN.md) · [内网离线交付](./offline-airgap-delivery.zh-CN.md) · [平台安装与运维](./platform-operations.zh-CN.md) · [环境变量与运行配置](./environment-reference.zh-CN.md) · [PostgreSQL 19 升级](./postgres-major-upgrade.zh-CN.md) · [可观测性](./observability.zh-CN.md) |
 | 应用工程、AOP 与数据库 | [Vibecoding 黄金路径](./vibecoding-golden-paths.zh-CN.md) · [应用开发框架](./application-framework.zh-CN.md) · [静态 AOP 规范](./architecture/static-aop.zh-CN.md) · [三档 AOT 治理](./architecture/tiered-aot-governance.zh-CN.md) · [Metalama 对齐](./architecture/metalama-alignment.zh-CN.md) · [数据库治理](./database-governance.zh-CN.md) |

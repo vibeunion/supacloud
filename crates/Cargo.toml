@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "contracts",
+    "app-compiler",
     "auth-broker",
     "dataplane-core",
     "fs-authority",
@@ -33,6 +34,7 @@ members = [
 ]
 default-members = [
     "contracts",
+    "app-compiler",
     "auth-broker",
     "dataplane-core",
     "fs-authority",
@@ -68,6 +70,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 supacloud-contracts = { path = "contracts" }
+supacloud-app-compiler = { path = "app-compiler" }
 supacloud-auth-broker = { path = "auth-broker" }
 supacloud-dataplane-core = { path = "dataplane-core" }
 supacloud-fs-authority = { path = "fs-authority" }
@@ -199,6 +202,7 @@ oxc_ast = "0.158.0"
 oxc_ast_visit = "0.158.0"
 oxc_parser = "0.158.0"
 oxc_span = "0.158.0"
+oxc_syntax = "0.158.0"
 
 [profile.release]
 lto = "thin"

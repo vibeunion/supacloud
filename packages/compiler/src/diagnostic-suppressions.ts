@@ -68,6 +68,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4252", // arch-implement-contract
   "SC4253", // arch-forbid-legacy-aot-package
   "SC4254", // aot-polymorphic-object-shape
+  "SC4255", // linq-missing-composite-index
   "SC5001", // unused-root-provider
   "SC9001",
   "SC9002",

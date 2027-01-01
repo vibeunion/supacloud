@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -11,6 +12,10 @@ import {
   buildClientEnvDefineMap,
   type BuildClientEnvDefineOptions,
 } from "./client-web-governance";
+import {
+  compileSupaCloudMappedArtifact,
+  type SupaCloudContentMapperOptions,
+} from "./content-mapper";
 import type { ApplicationGraph } from "./types";
 
 export const DEFAULT_MAX_JS_CHUNK_BYTES = 600 * 1024;
@@ -240,6 +245,7 @@ export interface ViteConfigPatch {
 export interface SupaCloudVitePlugin {
   readonly name: "supacloud-web-governance";
   config(userConfig: ViteUserConfigInputLike): ViteConfigPatch;
+  load?(id: string): Promise<string | null>;
   configureServer(server: ViteDevServerLike): void;
   generateBundle(
     this: RollupPluginContextLike,
@@ -263,6 +269,11 @@ export interface SupaCloudVitePluginOptions extends CollectAgentDiscoveryAssetsO
   readonly maxJsChunkBytes?: number | false;
   /** Serve `/_supacloud/runtime-config.json` in Vite dev server when `envSchema` is provided (default: `true`). */
   readonly serveRuntimeConfigInDev?: boolean;
+  /** Enable zero-drift Content Mapper loader for `.zmodel`, `.graphql`, `.read.sql`, `.linq`, and `.logdef` (default: `true`). */
+  readonly enableContentMapperLoader?: boolean;
+  /** Optional project root & offline options passed to the Content Mapper loader. */
+  readonly projectRoot?: string;
+  readonly contentMapperOptions?: SupaCloudContentMapperOptions;
 }
 
 /**
@@ -274,9 +285,28 @@ export interface SupaCloudVitePluginOptions extends CollectAgentDiscoveryAssetsO
  */
 export function supacloudVitePlugin(options: SupaCloudVitePluginOptions = {}): SupaCloudVitePlugin {
   let cachedRuntimeConfigJson = "{}\n";
+  const mappedExtRe = /\.(?:zmodel|graphql|gql|read\.sql|linq|logdef)$/i;
 
   return {
     name: "supacloud-web-governance",
+
+    async load(id: string): Promise<string | null> {
+      if (options.enableContentMapperLoader === false) return null;
+      const cleanPath = id.split("?", 1)[0] ?? id;
+      if (!mappedExtRe.test(cleanPath) || !existsSync(cleanPath)) return null;
+      const content = await readFile(cleanPath, "utf8");
+      const compiled = await compileSupaCloudMappedArtifact({
+        fileName: cleanPath,
+        content,
+        ...(options.projectRoot !== undefined ? { projectRoot: options.projectRoot } : {}),
+        ...(options.contentMapperOptions ? { options: options.contentMapperOptions } : {}),
+      });
+      if (compiled.diagnostics.length > 0) {
+        const formatted = compiled.diagnostics.map((d) => `[supacloud${String(d.code)}] ${d.messageText}`).join("\n");
+        throw new Error(`[supacloud-web-governance] Content Mapper validation failed for ${cleanPath}:\n${formatted}`);
+      }
+      return compiled.runtimeJavaScript;
+    },
 
     config(userConfig: ViteUserConfigInputLike): ViteConfigPatch {
       const patch: ViteConfigPatch = {};

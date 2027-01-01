@@ -992,6 +992,16 @@ supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
 
 See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
+## Rust Oxc AST Engine (`crates/app-compiler`), TypeScript 7.1 `contentMapper` & `SC4255` Query Verification
+
+`@supacloud/compiler` pairs a multi-core Rust Oxc syntax data-plane (`crates/app-compiler`, persistent NDJSON `worker` IPC with deterministic `SUPACLOUD_DISABLE_RUST_AST=1` fallback) with TypeScript `7.1.2` (`tsgo`) virtual content mapping across `createSupaCloudTsContentMapper`, `createSupaCloudBunPlugin`, `supacloudVitePlugin`, and `SupaCloudLanguageServer`:
+
+- **Parallel Oxc Syntax Passes**: Single-traversal arena-allocated scans across `archSummary`, `classMetrics` (`SC4249`), runtime `valueImports` (`SC4108`), JSC Hidden-Class `monomorphicShapes` (`SC4254`), 22 legacy AOT blockers (`SC4253`), `supacloud.config.ts` ratchets & test assertion counts (`SC4230`/`SC4236`), `syntaxPattern` structural search, and unified zero-eval / zero-Elysia bundle verification (`zeroEval`).
+- **First-Class Domain File Imports (Zero Disk Codegen)**: Direct `import` of `.zmodel`, `.graphql`, `.read.sql`, `.linq` (`from`, `join`/`leftJoin`, `where`, `groupBy`, `having`, `count`/`countDistinct`/`sum`/`min`/`max`, `distinct`, `orderBy*`/`thenBy*`, and `afterCursor`/`beforeCursor` row-value keyset cursors lowered to `$1..$N` parameterized SQL), and `.logdef` (`.NET [LoggerMessage]` `isEnabled` level guard, compile-time `pii`/`secret` redaction, and `Symbol.dispose` lexical scopes) with exact UTF-16/UTF-8 `SpanMap` diagnostics.
+- **`SC4255` Composite Index QuickFix & PGlite / PostgreSQL `EXPLAIN` Verification**: Validates B-tree `Equality -> GroupBy -> Sort / Range` leftmost prefixes and keyset cursor direction alignment across `.linq`, `.read.sql`, and inline `SELECT` SQL against `schema.zmodel` (emitting semantic `add_zmodel_composite_index` repair payloads for `supacloud-compiler fix --write`), and integrates with `createPgQueryExplainExecutor` / `verifyExplainPlans` (`EXPLAIN (FORMAT JSON, GENERIC_PLAN)`) to catch unindexed `Seq Scan` and external `Sort` degradations on high-cardinality tables with `(schemaHash, sqlHash, mode)` caching in `.supacloud/sql-prepare-cache.json`.
+
+See [Application Framework Guide](../../docs/application-framework.md), [Database Governance](../../docs/database-governance.md), and [Framework Architecture Comparison](../../docs/framework-comparison.md).
+
 ## Complete CLI Subcommand Reference (`supacloud-compiler`)
 
 | Group | Subcommands |

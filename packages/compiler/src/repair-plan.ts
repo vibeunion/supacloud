@@ -101,6 +101,11 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
         return { readiness: "input-required", reason: "Supply at least two canonical object keys to reorder." };
       }
       break;
+    case "add_zmodel_composite_index":
+      if (!fix.modelName?.trim() || !Array.isArray(fix.fields) || fix.fields.length === 0) {
+        return { readiness: "input-required", reason: "Supply the target ZModel modelName and index field list before previewing." };
+      }
+      break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };
   }
