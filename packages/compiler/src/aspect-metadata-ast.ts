@@ -18,6 +18,7 @@ import type {
   StaticAspectJsonValue,
   StaticAspectRefSpec,
 } from "./types";
+import { extractInternalVisibilityFromMetaObject } from "./internal-visibility";
 
 export type ExtractedAspectIntrinsicMeta = Pick<
   AspectRefNode,
@@ -26,6 +27,7 @@ export type ExtractedAspectIntrinsicMeta = Pick<
   | "optionsStrategy"
   | "inheritable"
   | "experimental"
+  | "internal"
   | "diScope"
   | "deps"
   | "dependencyOptions"
@@ -172,6 +174,21 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       forbidStreaming: true,
     },
   },
+  profileReadCacheAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["READ_CACHE_STORE_PORT", "CACHING_PROFILES", "CACHE_LOCK_MANAGER"],
+    dependencyOptions: [{}, { optional: true }, { optional: true }],
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidStreaming: true,
+    },
+  },
   injectableCacheInvalidationAspect: {
     effectKind: "observer",
     role: "custom",
@@ -203,6 +220,34 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
     deps: ["METRICS_COLLECTOR"],
     dependencyOptions: [{}],
   },
+  createRequestMemoizeAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidInsideTransaction: true,
+      forbidStreaming: true,
+    },
+  },
+  requestMemoizeAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "request",
+    deps: [],
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidInsideTransaction: true,
+      forbidStreaming: true,
+    },
+  },
 };
 
 /** Built-in `@supacloud/app` symbols that are parameterized aspect factories (`(options) => Aspect`). */
@@ -214,6 +259,8 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createCircuitBreakerAspect",
   "createReadCacheAspect",
   "readCacheAspect",
+  "createRequestMemoizeAspect",
+  "requestMemoizeAspect",
   "createRedactionAspect",
   "createCompiledRedactorAspect",
   "createTimeoutAspect",
@@ -225,6 +272,7 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createContractAspect",
   "createMetricsAspect",
   "injectableReadCacheAspect",
+  "profileReadCacheAspect",
   "injectableCacheInvalidationAspect",
   "injectableRateLimitAspect",
   "injectableMetricsAspect",
@@ -232,7 +280,10 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
 
 /** Built-in parameterized aspect factories whose options argument is optional (`factory()` valid without args). */
 export const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string> = new Set<string>([
+  "createRequestMemoizeAspect",
+  "requestMemoizeAspect",
   "injectableReadCacheAspect",
+  "profileReadCacheAspect",
   "injectableCacheInvalidationAspect",
   "injectableRateLimitAspect",
   "injectableMetricsAspect",
@@ -919,6 +970,7 @@ export async function extractStaticAspectMetadataFromExpression(
   const inheritable = readBooleanProp(metaArg, "inheritable");
   const experimentalRaw = readStringProp(metaArg, "experimental")?.trim();
   const experimental = experimentalRaw && experimentalRaw.length > 0 ? experimentalRaw : undefined;
+  const internal = extractInternalVisibilityFromMetaObject(metaArg, "internal");
 
   const orderProp = getObjProp(metaArg, "order");
   const intrinsicOrder = orderProp && ts.isObjectLiteralExpression(orderProp)
@@ -974,6 +1026,7 @@ export async function extractStaticAspectMetadataFromExpression(
     ...(optionsStrategy ? { optionsStrategy } : {}),
     ...(inheritable !== undefined ? { inheritable } : {}),
     ...(experimental ? { experimental } : {}),
+    ...(internal ? { internal } : {}),
     ...(intrinsicOrder ? { intrinsicOrder } : {}),
     ...(intrinsicEligibility ? { intrinsicEligibility } : {}),
     ...(intrinsicTargetContract ? { intrinsicTargetContract } : {}),

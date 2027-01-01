@@ -491,8 +491,7 @@ export async function createDeliveryApplication(
   lifecycle.signal.throwIfAborted();
   const candidate = lifecycle.deps?.["dbClient"];
   if (!isSqlPool(candidate)) throw new Error("Platform database pool is unavailable");
-  const pool = candidate;
-  const host = await createModelOrderHost(pool, await createIdentityAuthority(), modules);
+  const host = await createModelOrderHost(candidate, await createIdentityAuthority(), modules);
   return {
     fetch: (request: Request) => host.app.handle(request),
     close: () => host.dispose(),

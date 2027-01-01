@@ -33,6 +33,7 @@ import type {
   FeatureTransitionNode,
   InfraResourceKind,
   InfraResourceNode,
+  InternalVisibilityContract,
   InfraResourceOperation,
   InfraResourceUseRef,
   JobIdempotency,
@@ -65,6 +66,7 @@ import {
   isStaticAspectFactoryBuilderCall,
 } from "./aspect-metadata-ast";
 import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
+import { parseSyntaxPatternsAst } from "./syntax-pattern-governance";
 
 export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
 export const ROUTE_DECORATORS: Record<string, RouteNode["method"]> = {
@@ -848,22 +850,53 @@ export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisCon
 // AST Utilities
 // ---------------------------------------------------------------------------
 
+export function extractJsDocExperimentalTag(node: ts.Node): string | undefined {
+  for (const tag of ts.getJSDocTags(node)) {
+    if (tag.tagName.text.toLowerCase() === "experimental") {
+      const rawComment: unknown = tag.comment;
+      const comment = typeof rawComment === "string"
+        ? rawComment.trim()
+        : Array.isArray(rawComment)
+          ? rawComment.map((part: unknown) => {
+              if (typeof part === "string") return part;
+              if (part !== null && typeof part === "object" && "text" in part) {
+                const text = (part as { text?: unknown }).text;
+                return typeof text === "string" ? text : "";
+              }
+              return "";
+            }).join("").trim()
+          : "";
+      return comment.length > 0 ? comment : "Marked @experimental";
+    }
+  }
+  return undefined;
+}
+
 export async function parseInjectableOptions(
   cls: ClassDeclaration,
   ctx?: AnalysisContext,
-): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[]; experimental?: string } | undefined> {
+): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[]; experimental?: string; internal?: InternalVisibilityContract } | undefined> {
   const dec = findDecorator(cls, "Injectable");
   if (!dec) return undefined;
+  const { extractInternalVisibilityFromClass } = await import("./internal-visibility");
+  const internal = extractInternalVisibilityFromClass(cls);
+  const jsDocExperimental = extractJsDocExperimentalTag(cls);
   const obj = decoratorObjectArg(dec);
-  if (!obj) return {};
+  if (!obj) {
+    return {
+      ...(jsDocExperimental ? { experimental: jsDocExperimental } : {}),
+      ...(internal ? { internal } : {}),
+    };
+  }
   const scope = stringLiteralProp(obj, "scope");
   const providedIn = stringLiteralProp(obj, "providedIn");
-  const experimental = stringLiteralProp(obj, "experimental")?.trim();
+  const experimental = stringLiteralProp(obj, "experimental")?.trim() || jsDocExperimental;
   const depsExpr = getProp(obj, "deps");
   return {
     ...(scope && isScope(scope) ? { scope } : {}),
     ...(providedIn === "root" ? { providedIn } : {}),
     ...(experimental ? { experimental } : {}),
+    ...(internal ? { internal } : {}),
     ...(depsExpr ? { deps: (await ts.asyncMap(arrayProp(obj, "deps"), async (el) => (ctx ? (await tokenNameOf(el, ctx)).name : nodeText(el)))) } : {}),
   };
 }
@@ -1883,21 +1916,24 @@ export function parseSuppressDiagnostics(
     }
     const codeRaw = stringLiteralProp(element, "code");
     const reasonRaw = stringLiteralProp(element, "reason");
-    if (codeRaw === undefined || reasonRaw === undefined) {
+    const targetPropExpr = getProp(element, "target");
+    const targetRaw = stringLiteralProp(element, "target");
+    if (codeRaw === undefined || reasonRaw === undefined || (targetPropExpr !== undefined && targetRaw === undefined)) {
       ctx.diagnostics.push({
         severity: "error",
         code: "invalid-or-stale-diagnostic-suppression",
         ...(suppressionMeta ? { errorCode: suppressionMeta.code, docsUrl: suppressionMeta.docsUrl } : {}),
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
-        message: `${owner} 的 suppressDiagnostics 条目必须提供静态字符串字面量 code 和 reason`,
-        suggestion: '补充静态字符串字面量 code 与非空审计说明 reason。',
+        message: `${owner} 的 suppressDiagnostics 条目必须提供静态字符串字面量 code、reason（以及可选的静态字符串 target）`,
+        suggestion: '补充静态字符串字面量 code、非空审计说明 reason，若配置 target 也必须是静态字符串字面量。',
       });
       continue;
     }
     suppressions.push({
       code: codeRaw,
       reason: reasonRaw,
+      ...(targetRaw !== undefined ? { target: targetRaw } : {}),
       file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
       line: lineOf(element),
     });
@@ -1906,36 +1942,11 @@ export function parseSuppressDiagnostics(
 }
 
 const ALLOWED_INLINE_CONTRACT_KEYS = new Set([
-  "path",
-  "phase",
-  "required",
-  "notEmpty",
-  "trimmed",
-  "minLength",
-  "maxLength",
-  "min",
-  "max",
-  "exclusiveMin",
-  "exclusiveMax",
-  "multipleOf",
-  "integer",
-  "positive",
-  "nonNegative",
-  "email",
-  "uuid",
-  "url",
-  "phone",
-  "uniqueItems",
-  "pattern",
-  "oneOf",
-  "notOneOf",
-  "lessThanField",
-  "lessThanOrEqualField",
-  "greaterThanField",
-  "greaterThanOrEqualField",
-  "equalsField",
-  "notEqualsField",
-  "message",
+  "path", "phase", "required", "notEmpty", "trimmed", "minLength", "maxLength",
+  "min", "max", "exclusiveMin", "exclusiveMax", "multipleOf", "integer", "positive", "nonNegative",
+  "email", "uuid", "url", "phone", "luhn", "isoDateTime", "uniqueItems", "pattern", "oneOf", "notOneOf",
+  "lessThanField", "lessThanOrEqualField", "greaterThanField", "greaterThanOrEqualField",
+  "equalsField", "notEqualsField", "when", "message",
 ]);
 
 export async function parseInlineContracts(
@@ -2237,19 +2248,10 @@ export async function parseControllerFabric(
           !ts.isPropertyAssignment(prop)
           || ts.isComputedPropertyName(prop.name)
           || ![
-            "forbidControllerWriteSql",
-            "forbidUnguardedMutationRoute",
-            "forbidSyncHeavyMedia",
-            "forbidLegacyAotPackages",
-            "requireMonomorphicAotShapes",
-            "requireRouteAuthzAspect",
-            "routeMethods",
-            "requireOperationAspects",
-            "codeMetrics",
-            "requireImplements",
-            "requireExtends",
-            "severity",
-            "message",
+            "forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages", "requireMonomorphicAotShapes", "requireRouteAuthzAspect",
+            "routeMethods", "requireOperationAspects", "codeMetrics", "syntaxPatterns",
+            "requireImplements", "requireExtends", "severity", "message",
           ].includes(propertyName(prop.name)),
       )
     ) {
@@ -2325,17 +2327,14 @@ export async function parseControllerFabric(
       ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `controller ${controllerClassName} fabric.verify.codeMetrics`)
       : undefined;
     if (cmExpr && codeMetrics === null) return undefined;
-    const requireImplements = readNonEmptyStringArray(
-      verifyExpr,
-      "requireImplements",
-      `controller ${controllerClassName} fabric.verify`,
-    );
+    const spExpr = getProp(verifyExpr, "syntaxPatterns");
+    const syntaxPatterns = spExpr
+      ? parseSyntaxPatternsAst(spExpr, (n, msg) => { reportInvalid(n, msg); }, `controller ${controllerClassName} fabric.verify`)
+      : undefined;
+    if (spExpr && syntaxPatterns === null) return undefined;
+    const requireImplements = readNonEmptyStringArray(verifyExpr, "requireImplements", `controller ${controllerClassName} fabric.verify`);
     if (requireImplements === null) return undefined;
-    const requireExtends = readNonEmptyStringArray(
-      verifyExpr,
-      "requireExtends",
-      `controller ${controllerClassName} fabric.verify`,
-    );
+    const requireExtends = readNonEmptyStringArray(verifyExpr, "requireExtends", `controller ${controllerClassName} fabric.verify`);
     if (requireExtends === null) return undefined;
     const message = stringLiteralProp(verifyExpr, "message")?.trim();
     const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
@@ -2354,6 +2353,7 @@ export async function parseControllerFabric(
       ...(rawRouteMethods ? { routeMethods: rawRouteMethods as RouteNode["method"][] } : {}),
       ...(requireOperationAspects ? { requireOperationAspects } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
+      ...(syntaxPatterns ? { syntaxPatterns } : {}),
       ...(requireImplements ? { requireImplements } : {}),
       ...(requireExtends ? { requireExtends } : {}),
       ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),

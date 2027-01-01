@@ -6,9 +6,9 @@ This manual covers Day-0 installation and Day-2 operations for the primary Full 
 
 ## Primary supported profile
 
-The primary platform baseline is Linux with systemd on Ubuntu 24.04 LTS (`amd64`), running Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap (`crates/pingap-edge`), the pure-Rust control and data plane (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), per-tenant Postrust `v6.0.0` and GoTrue `v2.200.0`, Edge Runtime, Web Console, and VictoriaLogs from published, checksum- and provenance-verified artifacts.
+The primary platform baseline is Linux with systemd on Ubuntu 24.04 LTS (`amd64`), running Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap (`crates/pingap-edge`), the pure-Rust control and data plane (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), shared multi-realm FerrisKey `v0.10.x` (`:3333`), per-tenant Postrust `v6.0.0`, Edge Runtime, Web Console, and VictoriaLogs from published, checksum- and provenance-verified artifacts.
 
-This single-host baseline does not claim multi-node high availability. Gates 2–4 and HA require dated passes on a real host; repository merges do not establish production acceptance (`合码≠上线`). `docker/self-host` runs a single GoTrue and Postrust container and never substitutes for multi-project Pigsty verification.
+This single-host baseline does not claim multi-node high availability. Gates 2–4 and HA require dated passes on a real host; repository merges do not establish production acceptance (`合码≠上线`). `docker/self-host` runs a single-tenant evaluation stack and never substitutes for multi-project Pigsty + multi-realm FerrisKey verification.
 
 ## Before installation
 
@@ -119,7 +119,7 @@ npx @supacloud/admin ssh upgrade \
   --github_proxy direct
 ```
 
-With `--artifact_transport local`, the Admin workstation downloads the exact release, verifies `SUPACLOUD-RELEASE.json`, SHA256 digests, file sizes, commit SHA, and architecture, and uploads an atomic SFTP staging tree. The server re-verifies digests offline as root and executes the upgrade transaction using the **target** `supacloud-platformd` binary inside an isolated transient systemd unit. Coordinated control-plane/Web Console/Edge Runtime upgrades require persisted `EDGE_RUNTIME_MODE=external`; Pingap and GoTrue remain independent upgrade surfaces.
+With `--artifact_transport local`, the Admin workstation downloads the exact release, verifies `SUPACLOUD-RELEASE.json`, SHA256 digests, file sizes, commit SHA, and architecture, and uploads an atomic SFTP staging tree. The server re-verifies digests offline as root and executes the upgrade transaction using the **target** `supacloud-platformd` binary inside an isolated transient systemd unit. Coordinated control-plane/Web Console/Edge Runtime upgrades require persisted `EDGE_RUNTIME_MODE=external`; Pingap and FerrisKey remain independent upgrade surfaces.
 
 To upgrade only the control plane and Web Console using remote release fetching on hosts with verified egress, omit `--edge_runtime_version`:
 
@@ -137,7 +137,7 @@ All upgrade paths share a non-blocking host-wide lock and publish atomic stage r
 ## Data-plane routing, backups, and observability
 
 - **Stage-2 application binary derivation cache**: When an application configures `delivery_tier` (`native-aot`, or `auto` promoted for verified `pureAotCompatible` bundles with `bundle/index.aot.ts` on Bun >= `1.5.0`), `supacloud-opsd` derives shared-runtime `.aot` artifacts (`--compile --aot --no-compile-runtime`, launched via `bun --aot-program-file`) inside a scrubbed `env_clear()` temporary sandbox using `/opt/supacloud/bun/<version>/bun` (60s timeout, 256 MiB ceiling) and caches `0400` artifacts under `/var/supacloud/application-derived-cache`, automatically pruning unreferenced generations during `platform gc_apply` (see [tiered-aot-governance.md](architecture/tiered-aot-governance.md)).
-- **Single-track Rust data plane**: Pingap routes REST/GraphQL to per-tenant Postrust (`:310x`), Auth to GoTrue (`:410x`), Realtime WebSockets to `supacloud-realtime-gateway` (`:4000`, see [edge-runtime-guide.md](edge-runtime-guide.md#realtime-gateway-model)), and `/functions/v1*` plus `/storage/v1*` directly to `supacloud-data-gateway` (`127.0.0.1:9112`), backed by `supacloud-worker-supervisor` (`127.0.0.1:9114`).
+- **Single-track Rust data plane**: Pingap routes REST/GraphQL to per-tenant Postrust (`:310x`), Auth to shared multi-realm FerrisKey (`:3333`) and `auth-broker`, Realtime WebSockets to pure-Rust `pgoutput` `supacloud-realtime-gateway` (`:4000`, see [edge-runtime-guide.md](edge-runtime-guide.md#realtime-gateway-model)), and `/functions/v1*` plus `/storage/v1*` directly to `supacloud-data-gateway` (`127.0.0.1:9112`), backed by `supacloud-worker-supervisor` (`127.0.0.1:9114`).
 - **Private cache & queues**: Consolidated `pgredis` cache/rate-limit endpoints run inside `supacloud-data-gateway` ([pgredis-runtime.md](pgredis-runtime.md)); workers receive request-scoped capabilities rather than database credentials, and PGMQ remains the sole platform queue.
 - **Storage & project S3**: Bound projects route strictly to their dedicated S3 backend with zero fallback on error ([image-service-imgproxy-compatibility.md](image-service-imgproxy-compatibility.md)).
 - **Backups, PITR & SLOs**: Combine `supacloud-opsd` scheduled platform backups with Pigsty `pgBackRest` physical inventory verification and off-host restore drills. Configure VictoriaLogs, Prometheus scrape targets, and SLO alert runbooks via [observability.md](observability.md) and [request-task-tracing.md](request-task-tracing.md).

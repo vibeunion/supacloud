@@ -41,6 +41,24 @@ export type StaticAspectSemanticRole =
  * Lowered by `@supacloud/compiler` into `generated/contracts.ts` (`SC6014`/`SC6015` schema-checked,
  * `SC4230` ratcheted) and auto-woven around the operation boundary with zero `src -> generated` imports.
  */
+export interface ContractWhenConditionSpec {
+  readonly field: string;
+  readonly equals?: string | number | boolean | null;
+  readonly notEquals?: string | number | boolean | null;
+  readonly in?: readonly (string | number | boolean | null)[];
+}
+
+export interface ModuleFabricSyntaxPatternRule {
+  readonly id?: string;
+  readonly pattern: string;
+  readonly where?: Readonly<Record<string, string>>;
+  readonly replaceWith?: string;
+  readonly allowFiles?: readonly string[];
+  readonly severity?: "error" | "warn";
+  readonly message?: string;
+  readonly suggestion?: string;
+}
+
 export interface InlineContractFieldRule {
   readonly path: string;
   /** Contract phase: `"precondition"` checks `context.input` before `next()` (default); `"postcondition"` checks `result` after `next()` while preserving `Object.is` identity. */
@@ -62,6 +80,8 @@ export interface InlineContractFieldRule {
   readonly uuid?: boolean;
   readonly url?: boolean;
   readonly phone?: boolean;
+  readonly luhn?: boolean;
+  readonly isoDateTime?: boolean;
   readonly uniqueItems?: boolean;
   readonly pattern?: string;
   readonly oneOf?: readonly (string | number | boolean)[];
@@ -72,6 +92,7 @@ export interface InlineContractFieldRule {
   readonly greaterThanOrEqualField?: string;
   readonly equalsField?: string;
   readonly notEqualsField?: string;
+  readonly when?: ContractWhenConditionSpec;
   readonly message?: string;
 }
 
@@ -96,6 +117,8 @@ export interface StaticAspectTargetMeta {
   readonly audit?: string;
   readonly cacheTags?: readonly string[];
   readonly invalidateTags?: readonly string[];
+  /** Zero-reflection monomorphic route cache-key projector emitted at compile time (`Metalama.Patterns.Caching.Formatters` equivalent). */
+  readonly compiledCacheKey?: (input: unknown) => string;
 }
 
 export interface StaticAspectEligibilityMeta {
@@ -167,6 +190,21 @@ export interface StaticAspectStatefulMeta {
   readonly reason: string;
 }
 
+export interface StaticAspectInternalMeta {
+  readonly reason?: string;
+  readonly allowModules?: readonly string[];
+  readonly allowTags?: readonly string[];
+  readonly allowBoundaries?: readonly ("controller" | "command" | "job" | "provider" | "aspect")[];
+  readonly allowReferenceKinds?: readonly (
+    | "module-import"
+    | "di-inject"
+    | "value-import"
+    | "type-import"
+    | "new-instantiation"
+    | "inheritance"
+  )[];
+}
+
 /**
  * Compile-time AST code metrics thresholds (`Metalama.Extensions.Metrics` parity -> `SC4249`).
  */
@@ -208,6 +246,8 @@ export interface StaticAspectMeta {
   readonly inheritable?: boolean;
   /** Marks this static aspect as experimental; cross-module usage requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
   readonly experimental?: string;
+  /** Restricts cross-module weaving of this static aspect unless authorized by `allowModules` / `allowTags` (`SC4257`). */
+  readonly internal?: boolean | string | StaticAspectInternalMeta;
   /** Audited opt-in for process-local mutable closure state (`SC4051` immutability waiver). */
   readonly stateful?: StaticAspectStatefulMeta;
 }
@@ -413,6 +453,8 @@ export interface ModuleFabricVerifyRule {
   readonly codeMetrics?: CodeMetricsThresholdsSpec;
   /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
   readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];
+  /** Custom declarative Oxc AST syntax-pattern rules and QuickFix templates (`SC4256`). */
+  readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];
   readonly severity?: "error" | "warn";
 }
 
@@ -472,6 +514,8 @@ export interface ControllerFabricVerifyRule {
   readonly requireImplements?: readonly string[];
   /** Require this controller class to extend one of the listed base classes (`SC4252`). */
   readonly requireExtends?: readonly string[];
+  /** Custom declarative Oxc AST syntax-pattern rules and QuickFix templates (`SC4256`). */
+  readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];
   readonly severity?: "error" | "warn";
 }
 
@@ -515,6 +559,32 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
     ...(meta.inheritable !== undefined ? { inheritable: meta.inheritable } : {}),
     ...(meta.experimental !== undefined && meta.experimental.trim().length > 0
       ? { experimental: meta.experimental.trim() }
+      : {}),
+    ...(meta.internal !== undefined && meta.internal !== false
+      ? {
+          internal:
+            typeof meta.internal === "boolean"
+              ? true
+              : typeof meta.internal === "string"
+                ? meta.internal.trim()
+                : Object.freeze({
+                    ...(typeof meta.internal.reason === "string" && meta.internal.reason.trim().length > 0
+                      ? { reason: meta.internal.reason.trim() }
+                      : {}),
+                    ...(meta.internal.allowModules !== undefined
+                      ? { allowModules: freezeShallowArray(meta.internal.allowModules)! }
+                      : {}),
+                    ...(meta.internal.allowTags !== undefined
+                      ? { allowTags: freezeShallowArray(meta.internal.allowTags)! }
+                      : {}),
+                    ...(meta.internal.allowBoundaries !== undefined
+                      ? { allowBoundaries: freezeShallowArray(meta.internal.allowBoundaries)! }
+                      : {}),
+                    ...(meta.internal.allowReferenceKinds !== undefined
+                      ? { allowReferenceKinds: freezeShallowArray(meta.internal.allowReferenceKinds)! }
+                      : {}),
+                  }),
+        }
       : {}),
     ...(meta.stateful !== undefined && typeof meta.stateful.reason === "string" && meta.stateful.reason.trim().length > 0
       ? { stateful: Object.freeze({ reason: meta.stateful.reason.trim() }) }

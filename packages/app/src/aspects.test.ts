@@ -1896,3 +1896,175 @@ test("First-class cancellation: AbortError does not trip circuit breaker and tag
   ).rejects.toMatchObject({ name: "AbortError" });
   expect((spans as OtelAspectSpanRecord[])[0]?.attributes["supacloud.cancelled"]).toBe(true);
 });
+
+test("Wave-3 Metalama 2026.1/2024.2 runtime: cache long-key 128-char compression, schemaVersion, fail-open store resilience, L1 deep-freeze, @Internal, and targeted suppressDiagnostics", async () => {
+  const {
+    DEFAULT_MAX_CACHE_KEY_LENGTH,
+    compressLongCacheKey,
+    createInMemoryReadCacheStore,
+    createReadCacheAspect,
+    defineStaticAspect,
+    getStaticAspectMeta,
+    readCacheAspect,
+  } = await import("./aspects");
+  const {
+    Injectable,
+    Internal,
+    Module,
+    getInjectableMeta,
+    getInternalMeta,
+    getModuleMeta,
+  } = await import("./decorators");
+
+  // 1. Long-key deterministic compression (default 128 chars) preserving Redis hash tags & tenant scope prefix
+  expect(DEFAULT_MAX_CACHE_KEY_LENGTH).toBe(128);
+  const longInputA = "x".repeat(260);
+  const longInputB = `${"x".repeat(259)}y`;
+  const rawKeyA = `{orders}:tenant:acme-corp:v2:route:orders.list:${longInputA}`;
+  const rawKeyB = `{orders}:tenant:acme-corp:v2:route:orders.list:${longInputB}`;
+  const compressedA = compressLongCacheKey(rawKeyA);
+  const compressedB = compressLongCacheKey(rawKeyB);
+  expect(compressedA.length).toBeLessThanOrEqual(128);
+  expect(compressedA.startsWith("{orders}:tenant:acme-corp:v2:")).toBe(true);
+  expect(compressedA).toContain("#h:");
+  expect(compressedA).not.toBe(compressedB);
+  expect(compressLongCacheKey(rawKeyA, 0)).toBe(rawKeyA);
+  expect(compressLongCacheKey(rawKeyA, Number.POSITIVE_INFINITY)).toBe(rawKeyA);
+
+  // 2. L1 createInMemoryReadCacheStore deepFreezeCacheSnapshot anti-mutation safety
+  const frozenStore = createInMemoryReadCacheStore({ freezeSnapshots: true });
+  const mutableSource = { items: [{ id: "o-1", qty: 2 }], total: 1 };
+  await frozenStore.set("orders:1", mutableSource, 60);
+  mutableSource.items[0]!.qty = 999;
+  const cachedHit = (await frozenStore.get("orders:1")) as typeof mutableSource;
+  expect(cachedHit.items[0]!.qty).toBe(2);
+  expect(Object.isFrozen(cachedHit)).toBe(true);
+  expect(Object.isFrozen(cachedHit.items)).toBe(true);
+  expect(Object.isFrozen(cachedHit.items[0])).toBe(true);
+  expect(() => {
+    (cachedHit as { total: number }).total = 42;
+  }).toThrow();
+
+  const unfrozenStore = createInMemoryReadCacheStore({ freezeSnapshots: false });
+  await unfrozenStore.set("orders:raw", { count: 1 }, 60);
+  expect(Object.isFrozen(await unfrozenStore.get("orders:raw"))).toBe(false);
+
+  // 3. schemaVersion rolling upgrade isolation while keeping tenant prefix eviction intact
+  const seenKeys: string[] = [];
+  const baseMem = createInMemoryReadCacheStore();
+  const trackingStore = {
+    get: (k: string) => {
+      seenKeys.push(k);
+      return baseMem.get(k);
+    },
+    set: (k: string, v: unknown, ttl: number) => baseMem.set(k, v, ttl),
+    deleteByPrefix: (p: string) => baseMem.deleteByPrefix!(p),
+  };
+  const cacheV1 = readCacheAspect({ ttlSeconds: 60, schemaVersion: 1, maxKeyLength: 96 }).instantiate(trackingStore);
+  const cacheV2 = readCacheAspect({ ttlSeconds: 60, schemaVersion: 2, maxKeyLength: 96 }).instantiate(trackingStore);
+  const overlongCtx = {
+    kind: "route" as const,
+    name: "GET /orders/search",
+    input: { filter: "q".repeat(180) },
+    requestContext: { tenantId: "t-88" },
+  };
+  let loaderCalls = 0;
+  expect(
+    await invokeAspect(overlongCtx, cacheV1, async () => {
+      loaderCalls += 1;
+      return { v: 1 };
+    }),
+  ).toEqual({ v: 1 });
+  expect(
+    await invokeAspect(overlongCtx, cacheV1, async () => {
+      loaderCalls += 1;
+      return { v: 99 };
+    }),
+  ).toEqual({ v: 1 });
+  expect(loaderCalls).toBe(1);
+  expect(seenKeys[0]!.length).toBeLessThanOrEqual(96);
+  expect(seenKeys[0]!.startsWith("tenant:t-88:v1:")).toBe(true);
+
+  expect(
+    await invokeAspect(overlongCtx, cacheV2, async () => {
+      loaderCalls += 1;
+      return { v: 2 };
+    }),
+  ).toEqual({ v: 2 });
+  expect(loaderCalls).toBe(2);
+  expect(await trackingStore.deleteByPrefix("tenant:t-88:")).toBe(2);
+
+  // 4. Distributed cache store transient error resilience (default onStoreError: "bypass", while missing tenant identity stays fail-closed!)
+  const cacheErrors: string[] = [];
+  const brokenStore = {
+    async get() {
+      throw new Error("ECONNRESET redisread");
+    },
+    async set() {
+      throw new Error("ECONNRESET rediswrite");
+    },
+    async registerTags() {
+      throw new Error("ECONNRESET redistags");
+    },
+  };
+  const resilientCache = createReadCacheAspect({
+    store: brokenStore,
+    ttlSeconds: 30,
+    varyBy: "tenant",
+    tags: ["orders:list"],
+    onCacheError: (_err, op) => {
+      cacheErrors.push(op);
+    },
+  });
+  // Fail-closed identity check still throws synchronously
+  await expect(
+    invokeAspect({ kind: "route", name: "GET /orders", input: {} }, resilientCache, async () => ({ ok: true })),
+  ).rejects.toThrow("ASPECT_CACHE_IDENTITY_REQUIRED");
+
+  // With valid tenant claim, broken Redis gracefully falls back to next()
+  const fallbackOut = await invokeAspect(
+    { kind: "route", name: "GET /orders", input: {}, requestContext: { tenantId: "t-1" } },
+    resilientCache,
+    async () => ({ items: ["live-db"] }),
+  );
+  expect(fallbackOut).toEqual({ items: ["live-db"] });
+  expect(cacheErrors).toEqual(["get", "set"]);
+
+  const strictCache = createReadCacheAspect({
+    store: brokenStore,
+    ttlSeconds: 30,
+    onStoreError: "throw",
+  });
+  await expect(
+    invokeAspect({ kind: "route", name: "GET /orders", input: {} }, strictCache, async () => ({ ok: true })),
+  ).rejects.toThrow("ECONNRESET redisread");
+
+  // 5. @Internal decorator & targeted suppressDiagnostics metadata
+  @Internal({ reason: "Core ledger engine", allowModules: ["billing-settlement"], allowTags: ["tier:pci"] })
+  @Injectable({ internal: { reason: "Core ledger engine", allowModules: ["billing-settlement"], allowTags: ["tier:pci"] } })
+  class LedgerPostingEngine {}
+
+  expect(getInternalMeta(LedgerPostingEngine)).toEqual({
+    reason: "Core ledger engine",
+    allowModules: ["billing-settlement"],
+    allowTags: ["tier:pci"],
+  });
+  expect(getInjectableMeta(LedgerPostingEngine)?.internal?.allowModules).toEqual(["billing-settlement"]);
+
+  const internalAspect = defineStaticAspect(
+    { effectKind: "observer", internal: { reason: "Internal audit hook", allowModules: ["audit-core"] } },
+    async (_ctx, next) => await next(),
+  );
+  expect(getStaticAspectMeta(internalAspect)?.internal).toEqual({
+    reason: "Internal audit hook",
+    allowModules: ["audit-core"],
+  });
+
+  @Module({
+    name: "orders",
+    suppressDiagnostics: [{ code: "SC4201", target: "legacy-sdk", reason: "Scoped waiver only for legacy-sdk adapter" }],
+  })
+  class ScopedSuppressedModule {}
+  expect(getModuleMeta(ScopedSuppressedModule)?.suppressDiagnostics?.[0]?.target).toBe("legacy-sdk");
+});
+

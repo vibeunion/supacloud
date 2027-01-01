@@ -4,6 +4,7 @@ import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { routeReturnProvenanceKey, routeSchemaGraphKey } from "./route-schema-aot";
 import { extractRouteReturnProvenance, type RouteStreamProvenanceMode } from "./analyze-provenance";
+import { extractInternalVisibilityFromClass } from "./internal-visibility";
 import {
   type AnalysisContext,
   type CallExpression,
@@ -416,15 +417,11 @@ export async function parseProvider(
       ? await classDeps(cls, ctx)
       : { deps: [], dependencyOptions: [], optionalDeps: [], selfDeps: [], skipSelfDeps: [], hostDeps: [], functionalInjects: [], missing: false };
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const internal = injectable?.internal ?? (cls ? extractInternalVisibilityFromClass(cls) : undefined);
     const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
-    if (missing) {
-      warn(ctx, "missing-deps", `provider ${className} 的部分构造依赖无法静态解析`, file, line);
-    }
+    if (missing) warn(ctx, "missing-deps", `provider ${className} 的部分构造依赖无法静态解析`, file, line);
     return {
-      token: className,
-      tokenKind: "class",
-      kind: "class",
-      useClass: className,
+      token: className, tokenKind: "class", kind: "class", useClass: className,
       scope: (await resolveScope({ ...(cls ? { cls } : {}), tokenName: className }, ctx)),
       deps,
       ...(dependencyOptions.length > 0 ? { dependencyOptions } : {}),
@@ -435,6 +432,7 @@ export async function parseProvider(
       ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
+      ...(internal ? { internal } : {}),
       ...(cls && hasDestroyHook(cls) ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
       ...(heritage ?? {}),
@@ -492,13 +490,11 @@ export async function parseProvider(
       }
     }
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const internal = injectable?.internal ?? (cls ? extractInternalVisibilityFromClass(cls) : undefined);
     const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
     await validateProviderCompatibility(provideExpr, useClassExpr, "class", token, ctx, file, line, multi === true);
     return {
-      token,
-      tokenKind,
-      kind: "class",
-      useClass,
+      token, tokenKind, kind: "class", useClass,
       scope: (await resolveScope({
         ...(explicitScope ? { explicit: explicitScope } : {}), ...(cls ? { cls } : {}), tokenName: token,
       }, ctx)),
@@ -512,6 +508,7 @@ export async function parseProvider(
       ...(multi === undefined ? {} : { multi }),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
+      ...(internal ? { internal } : {}),
       ...(cls && hasMethod(cls, "onDestroy") ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
       ...(heritage ?? {}),
@@ -2110,12 +2107,9 @@ export async function parseController(
   const effectiveScope: Scope = injectable?.scope
     ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
   const controllerHeritage = await extractClassHeritageContract(decl, ctx);
-
+  const ctrlInternal = injectable?.internal ?? extractInternalVisibilityFromClass(decl);
   return {
-    className: controllerClassName,
-    path,
-    scope: effectiveScope,
-    deps,
+    className: controllerClassName, path, scope: effectiveScope, deps,
     ...(hasOnDestroyFlag ? { hasOnDestroy: true } : {}),
     ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
     ...(dependencyOptions.length > 0 ? { dependencyOptions } : {}),
@@ -2130,9 +2124,8 @@ export async function parseController(
     ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
     ...(controllerSuppressDiagnostics.length > 0 ? { suppressDiagnostics: controllerSuppressDiagnostics } : {}),
     ...(controllerRebac ? { rebac: controllerRebac } : {}),
-    ...controllerHeritage,
-    routes,
-    file,
+    ...(ctrlInternal ? { internal: ctrlInternal } : {}),
+    ...controllerHeritage, routes, file,
     importPath: modulePath(ctx.rootDir, decl.getSourceFile().fileName),
     ...(Object.keys(schemaImports).length > 0 ? { schemaImports } : {}),
   };

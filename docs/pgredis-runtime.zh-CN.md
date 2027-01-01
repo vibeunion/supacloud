@@ -72,7 +72,40 @@ export class CatalogController {
 - **`SC4035` / `SC4105`**：禁止将读缓存切面织入非 `GET` 路由、流式路由或 `@Command` 写边界；确保缓存失效严格在 `next()` 成功后触发并保持 `@Command` 返回值的 `Object.is` 引用恒等。
 - **`SC4044`（`cache-missing-tenant-vary`）**：多租户路由启用读缓存却未按租户隔离（`varyBy: "tenant"`）时直接阻断编译；运行期若缺失已验证租户身份则以 `ASPECT_CACHE_IDENTITY_REQUIRED` 失败关闭，绝不退化为全局共享键。
 - **`SC4045`（`cache-tag-mismatch`）**：交叉核验缓存标签语法，确保每个失效标签均对应项目已声明的读取标签（开启 `requireCacheGovernance` 时双向闭合校验）。
-- **`DeterministicCacheKeyOptions`**：将 `[CacheKey]` / `[NotCacheKey]` 字段投影（`includeFields`、`excludeFields`、`ignoreUndefined`）编译为规范化键生成器，避免无关追踪参数打碎缓存命中率。
+- **`DeterministicCacheKeyOptions`、`compiledCacheKey`（`SC4055`）与 128 字符长键压缩**：编译期提取单态缓存键（`{ "x-cache-key": false }` 自动豁免字段，拦截凭据与公开 `@pii` 泄漏），对超长键应用 `compressLongCacheKey`（保留 `{slot}:` 与 `tenant:` 前缀），并支持 `schemaVersion` 与 L1 `freezeSnapshots` 深冻结。
+
+### 2.1 `CachingProfile` 命名配置、双层 L1+L2 `LayeredReadCacheStore`、级联标签 DAG（`SC4057`）与集群 `{hashTag}` 同槽共置
+
+对于高吞吐读多写少路径，`@supacloud/app` 与 `@supacloud/compiler` 进一步提供完整的企业级多级缓存拓扑与编译期契约（对齐 `Metalama.Patterns.Caching 2026.1`–`2027.0`）：
+
+1. **命名 `CachingProfile` 与分布式防击穿锁（`SC4056`）**：在 `supacloud.config.ts#cacheGovernance.profiles` 声明命名缓存模板并注入 `CACHING_PROFILES` + `CACHE_LOCK_MANAGER`，`profileReadCacheAspect({ profile: "hot-catalog" })` 在编译期折叠默认参数并支持 `isEnabled` 动态旁路、`slidingExpirationSeconds` 滑动续期、`isOverloaded` SWR 后台刷新过载退避，以及 `acquireLockTimeoutMs` + `onLockTimeout: "throw" | "bypass" | "serve-stale"` 双重检查防击穿锁。
+2. **双层 L1+L2 `createLayeredReadCacheStore` 与级联标签依赖 DAG（`SC4057`）**：在分布式 `pgredis`（L2）前挂载短 TTL 进程内 L1 热点护盾（默认 `readPreference: "prefer-primary"` 防止从滞后副本回填脏数据至 L1，失效时严格执行“先淘汰 L2 再淘汰 L1”）；在 `cacheGovernance.tagDependencies` 声明标签父子依赖有向无环图，编译器通过 `SC4057` 阻断环路与 `requireTagClosure` 孤立标签，并在构建期与运行期（`expandTransitiveCacheTags`）有界并发淘汰全部下游派生视图。
+3. **分片集群 `{hashTag}` 同槽共置与存储写重试**：`createPgRedisCacheStore(client, { clusterHashTag: "catalog-shard", writeRetryAttempts: 2, writeRetryDelayMs: 5 })` 将数据键 `{catalog-shard}:<key>` 与标签集合 `{catalog-shard}:tag:<tag>` 共置至同一 CRC16 哈希槽，彻底消除分片 Redis / `pgredis` 集群下 `invalidateTag` 多键批量 `DEL` 的 `CROSSSLOT` 错误，并在存储 I/O 层吸收瞬态网络抖动（绝不重放业务切面 `next()`）。
+
+```ts
+import {
+  createInMemoryReadCacheStore,
+  createLayeredReadCacheStore,
+  createPgRedisCacheStore,
+} from "@supacloud/app";
+
+const l2 = createPgRedisCacheStore(pgRedisClient, {
+  clusterHashTag: "catalog-shard",
+  writeRetryAttempts: 2,
+  writeRetryDelayMs: 5,
+});
+
+export const layeredCacheStore = createLayeredReadCacheStore({
+  l1: createInMemoryReadCacheStore({ freezeSnapshots: true }),
+  l2,
+  l1MaxTtlSeconds: 3,
+  readPreference: "prefer-primary",
+  invalidationMaxConcurrency: 8,
+  tagDependencies: {
+    "catalog:root": ["catalog:items", "catalog:featured"],
+  },
+});
+```
 
 ## 3. Web Console 与运维处置流程
 

@@ -4,7 +4,7 @@
 
 > Status: product boundary and acceptance contract
 >
-> Updated: 2026-12-25
+> Updated: 2027-01-01
 
 This document defines the primary SupaCloud product boundary and its four release acceptance gates:
 
@@ -32,12 +32,12 @@ The TypeScript application framework (`@supacloud/app`, `@supacloud/compiler`, `
 | Primary architecture acceptance target | `amd64` |
 | Database substrate | Pigsty `v4.7.0`, PostgreSQL 19 (`PG_VERSION=19`) |
 | Edge gateway | SupaCloud-managed Pingap service (`crates/pingap-edge`) with safe `zstd`/`gzip` compression and static-asset cache headers |
-| Control & data plane | Static musl Rust daemons (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), per-tenant Postrust `v6.0.0` & GoTrue `v2.200.0`, Rust `realtime-gateway`, Rust `image-gateway`, Edge Runtime, Web Console, and VictoriaLogs |
+| Control & data plane | Static musl Rust daemons (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), shared multi-realm FerrisKey `v0.10.x` (`:3333`, zero-password-reset migration from legacy GoTrue `v2.200.0`), per-tenant Postrust `v6.0.0`, pure-Rust `pgoutput` `realtime-gateway`, Rust `image-gateway`, Edge Runtime, Web Console, and VictoriaLogs |
 | Storage | JuiceFS with PostgreSQL metadata by default, or an explicit per-project S3-compatible binding |
 | Artifact mode | Published, SHA256-verified, provenance/Ed25519-attested release artifacts |
 | HA claim | None for the single-host baseline |
 
-Other Linux distributions, `arm64` hosts, Podman single-node (`podman`), and Standalone remain supported within their documented boundaries in [deployment-profiles.md](deployment-profiles.md), and require separate evidence rather than inheriting primary Pigsty acceptance claims. Coordinated control-plane/Web Console/Edge Runtime upgrades require persisted `EDGE_RUNTIME_MODE=external`; Pingap and GoTrue upgrade on independent surfaces.
+Other Linux distributions, `arm64` hosts, Podman single-node (`podman`), and Standalone remain supported within their documented boundaries in [deployment-profiles.md](deployment-profiles.md), and require separate evidence rather than inheriting primary Pigsty acceptance claims. Coordinated control-plane/Web Console/Edge Runtime upgrades require persisted `EDGE_RUNTIME_MODE=external`; Pingap and FerrisKey upgrade on independent surfaces.
 
 ## Support matrix
 
@@ -48,7 +48,7 @@ Other Linux distributions, `arm64` hosts, Podman single-node (`podman`), and Sta
 | Podman single-node and other OS/`arm64` paths | Deployment-specific / separate acceptance | Governed by [deployment-profiles.md](deployment-profiles.md) and [podman-cluster-migration.md](podman-cluster-migration.md) |
 | Offline air-gap bundles | Supported delivery mode | Ed25519-signed `linux-amd64` / `linux-arm64` `.run` and `.tar.xz` bundles; see [offline-airgap-delivery.md](offline-airgap-delivery.md) |
 | External project-scoped S3 storage | Deployment-specific / separate acceptance | Explicit per-project S3 binding with zero fallback to global storage; see [image-service-imgproxy-compatibility.md](image-service-imgproxy-compatibility.md) |
-| Zero-control-plane data-plane serving | Independent systemd cgroups | `supacloud-data-gateway` (`:9112`), `supacloud-worker-supervisor` (`:9114`), Postrust, and GoTrue serve active signed tenant snapshots without `PartOf=supacloud.service`; not a multi-host HA claim |
+| Zero-control-plane data-plane serving | Independent systemd cgroups | `supacloud-data-gateway` (`:9112`), `supacloud-worker-supervisor` (`:9114`), Postrust, and FerrisKey (`:3333`) serve active signed tenant snapshots without `PartOf=supacloud.service`; not a multi-host HA claim |
 | HA, multi-node scheduling, and multi-region failover | Out of scope for single-host baseline | Requires dedicated Patroni/cluster failover, capacity, and recovery drills |
 | Application framework, compiler, SDK, and AI tools | Optional development layer | Accelerates typed feature delivery; never required to provision or operate projects |
 
@@ -67,9 +67,9 @@ Every mutating operation follows six steps:
 5. Reconcile unknown or interrupted observations against the original mutation ID before admitting new mutations.
 6. Record succeeded, auto-CAS-rolled-back, or operator-action-required outcomes.
 
-### Data plane (`data-gateway`, `worker-supervisor`, Postrust, GoTrue, Realtime)
+### Data plane (`data-gateway`, `worker-supervisor`, Postrust, FerrisKey, Realtime)
 
-Pingap routes authenticated REST and read-only GraphQL directly to per-tenant Postrust (`:310x`), Auth to per-tenant or SupAuth-owner GoTrue (`:410x`), Realtime WebSockets to `supacloud-realtime-gateway` (`:4000`), and `/functions/v1*` plus `/storage/v1*` directly to `supacloud-data-gateway` (`127.0.0.1:9112`). `data-gateway` verifies JWTs and opaque `sb_*` keys from signed tenant snapshots, serves the private `pgredis` L1 + `LISTEN/NOTIFY` cache/rate-limit plane, enforces distributed locks and 4-state idempotency barriers, and dispatches synchronous worker traffic and PGMQ background admissions without traversing the control-plane HTTP listener.
+Pingap routes authenticated REST and read-only GraphQL directly to per-tenant Postrust (`:310x`), Auth (`/auth/v1/*` & `/realms/{ref}/*`) to shared multi-realm FerrisKey (`:3333`) and `auth-broker`, Realtime WebSockets to pure-Rust `pgoutput` `supacloud-realtime-gateway` (`:4000`), and `/functions/v1*` plus `/storage/v1*` directly to `supacloud-data-gateway` (`127.0.0.1:9112`). `data-gateway` verifies JWTs and opaque `sb_*` keys from signed tenant snapshots, serves the private `pgredis` L1 + `LISTEN/NOTIFY` cache/rate-limit plane, enforces distributed locks and 4-state idempotency barriers, and dispatches synchronous worker traffic and PGMQ background admissions without traversing the control-plane HTTP listener.
 
 ### Delivery optimization boundary
 
@@ -81,7 +81,7 @@ Pingap enables negotiated `zstd`/`gzip` encoding where route contracts allow it 
 | --- | --- |
 | Platform release | A verified tuple of `platformd`, `opsd`, `data-gateway`, `worker-supervisor`, Web Console, Edge Runtime, configuration contracts, and pinned component versions |
 | Project application release | An immutable project bundle (Edge Functions, Pages archive, schedules, and forward migration inventory) orchestrated by `opsd` |
-| Infrastructure upgrade | An independent Pigsty, PostgreSQL, Pingap, GoTrue, Realtime, storage, or OS transition with its own rollback rules |
+| Infrastructure upgrade | An independent Pigsty, PostgreSQL, Pingap, FerrisKey, Realtime, storage, or OS transition with its own rollback rules |
 | Restore receipt | Dated evidence that an independent snapshot was restored and verified across DB, objects, secrets, routes, functions, and cross-tenant isolation, with measured RPO/RTO |
 
 ## Four acceptance gates
@@ -104,19 +104,19 @@ Pingap enables negotiated `zstd`/`gzip` encoding where route contracts allow it 
 
 ## Security isolation and package boundary checklist
 
-Merging a pull request is not a production deploy (合码≠上线). `docker/self-host` boots a single GoTrue and Postrust container and never substitutes for Gate 2 multi-project Pigsty verification.
+Merging a pull request is not a production deploy (合码≠上线). `docker/self-host` boots a single-tenant evaluation stack and never substitutes for Gate 2 multi-project Pigsty + multi-realm FerrisKey verification.
 
 | Gate | Pass condition |
 | --- | --- |
 | Tenant secrets | `db_password`, `jwt_secret`, `anon_key`, `service_role_key`, and `s3_secret_key` are stored only in AES-256-GCM `*_encrypted` columns (`enc:v2:` HKDF-SHA256 + AAD; legacy `enc:v1:` auto-rewrapped during `init-db`). Lookups use key hashes (`anon_key_hash`, `service_role_key_hash`, `secret_key_hash`). Startup migrates any residual plaintext, verifies decrypt round-trip, and clears plaintext columns. |
 | CONNECT | Provisioned project and branch databases `REVOKE CONNECT` from `PUBLIC` and `supabase_realtime_admin`. `role_<ref>` and `authenticator_<ref>` receive `CONNECT` only on `supa_<ref>`. |
 | HBA pairing | Pigsty `pg_hba.conf` admits loopback `authenticator_<ref>` and `role_<ref>` on `127.0.0.1/32` only when they belong to the `NOLOGIN` role named identically to the database (`db: samerole`), followed by an explicit reject rule for unpaired logins. |
-| Cluster LOGIN audit | `supabase_auth_admin` (GoTrue) and `supabase_admin` (Realtime CDC) retain cluster-wide names required upstream. `GET /v1/system/cluster-login-audit` reports active sessions without exposing passwords or SQL text. A leaked cluster password still opens tenant databases as those roles; audit is not isolation. |
-| Default app init | Bare `supacloud app init` is template `minimal`. It installs `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, and Effect. The data-plane client remains `@supabase/supabase-js`. `--template client` is the supabase-js-only scaffold. `command` and `model-command` remain explicit recipes. |
+| Cluster LOGIN audit | `supabase_auth_admin` (Auth projection/migration compatibility) and `supabase_admin` (`pgoutput` Realtime CDC) retain cluster-wide names required upstream. `GET /v1/system/cluster-login-audit` reports active sessions without exposing passwords or SQL text. A leaked cluster password still opens tenant databases as those roles; audit is not isolation. |
+| Default app init | Bare `supacloud app init` is template `minimal`. It installs `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, and Effect. The data-plane client remains `@supabase/supabase-js`. `--template client` is the supabase-js-only scaffold. `command`, `model-command`, `fullstack`, and `enterprise-vibecoding` remain explicit recipes. |
 | ZenStack & DB split | ZenStack and Kysely live in `@supacloud/db-zenstack`. `@supacloud/db` splits zero-eval runtime primitives from offline governance (lazy `libpg-query`) and does not depend on ZenStack; the Rust control plane never imports ZenStack. |
 | Angular boundary | The optional Angular `inject()` adapter and `HttpClient` live exclusively in `@supacloud/app/runtime`. `@supacloud/app`, `@supacloud/app/core`, `@supacloud/app/http`, and `@supacloud/app/pending-work` remain Angular-free. |
 | Compose vs Pigsty | A `docker/self-host` boot is never recorded as a Gate 2 two-project Pigsty pass. |
-| Realtime share | The default Realtime engine on `:4000` is the Rust `supacloud-realtime-gateway` (`SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir rollback). Production traffic share remains `uncounted` until measured on a named host below. |
+| Realtime share | The Realtime engine on `:4000` is the pure-Rust `pgoutput` `supacloud-realtime-gateway` (legacy Elixir `container` rollback and `wal2json` are retired). Production traffic share remains `uncounted` until measured on a named host below. |
 | Gates 2–4 and HA | Claimed only from dated passes on named real hosts, never from repository merges alone. |
 
 ### Re-applying Pigsty HBA pairing

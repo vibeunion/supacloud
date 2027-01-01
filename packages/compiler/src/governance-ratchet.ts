@@ -4,8 +4,11 @@ import { join, resolve } from "node:path";
 import { parse as babelParse, type ParseResult, type ParserPlugin } from "@babel/parser";
 import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-parser/lib/esm/main.js";
 import type { DataCatalogDocument } from "./data-catalog";
+import { checkDiagnosticSuppressionRatchet } from "./diagnostic-suppressions";
 import { expandNonRecursiveJsonRefs, inspectAotCoverage, routeSchemaGraphKey, type AotCoverageReport } from "./route-schema-aot";
 import { countTestAssertionsWithRustSync, parseSupacloudConfigTreeWithRustSync, primeRustRatchetBatchSync } from "./rust-ast-engine";
+import { checkWave6ArchitectureRuleRatchet, checkWave6ConfigRatchet } from "./governance-ratchet-wave6";
+import { hasSyntaxPatternsWeakened } from "./syntax-pattern-governance";
 import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
 
@@ -585,6 +588,18 @@ function compareVerifyObjectAst(
             if (!cSet?.has(item)) pushErr(`requireImplementContracts[${idx}].${reqKey} dropped ${JSON.stringify(item)}`);
           }
         }
+      }
+    }
+  }
+  const baseSp = astArrayOf(baseVerify.get("syntaxPatterns"));
+  if (baseSp && baseSp.length > 0) {
+    const currSp = astArrayOf(currVerify.get("syntaxPatterns"));
+    if (!currSp || currSp.length < baseSp.length) pushErr("syntaxPatterns removed or shrunk");
+    else {
+      const cPats = new Set(currSp.map((n) => astStringOf(astObjectOf(n)?.get("pattern"))).filter(Boolean));
+      for (const bNode of baseSp) {
+        const bPat = astStringOf(astObjectOf(bNode)?.get("pattern"));
+        if (bPat && !cPats.has(bPat)) pushErr(`syntaxPatterns dropped pattern ${JSON.stringify(bPat)}`);
       }
     }
   }
@@ -1618,6 +1633,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               });
             }
           }
+          checkWave6ArchitectureRuleRatchet(obj, currObj, id, diagnostics);
           if (astStringOf(obj.get("kind")) === "layer-architecture") {
             if (astBooleanOf(obj.get("allowSameLayer")) === false && astBooleanOf(currObj.get("allowSameLayer")) !== false) {
               diagnostics.push({
@@ -2121,7 +2137,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                 });
                 continue;
               }
-              for (const boolKey of ["required", "notEmpty", "trimmed", "integer", "positive", "nonNegative", "email", "uuid", "url", "phone", "uniqueItems"] as const) {
+              for (const boolKey of ["required", "notEmpty", "trimmed", "integer", "positive", "nonNegative", "email", "uuid", "url", "phone", "luhn", "isoDateTime", "uniqueItems"] as const) {
                 if (astBooleanOf(baseFo.get(boolKey)) === true && astBooleanOf(currFo.get(boolKey)) !== true) {
                   diagnostics.push({
                     severity: "error",
@@ -2369,6 +2385,55 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           }
         }
       }
+
+      // SC4230: cacheGovernance & cacheGovernance.profiles ratchet
+      const baseCg = astObjectOf(baseTree.get("cacheGovernance"));
+      if (baseCg) {
+        const currCg = astObjectOf(currTree.get("cacheGovernance"));
+        if (astBooleanOf(baseCg.get("requireTagClosure")) === true && astBooleanOf(currCg?.get("requireTagClosure")) !== true) {
+          diagnostics.push({
+            severity: "error",
+            code: "ratchet-governance-downgrade",
+            errorCode: "SC4230",
+            file: "supacloud.config.ts",
+            message: "Governance ratchet rejected disabling cacheGovernance.requireTagClosure.",
+            suggestion: "Keep cacheGovernance.requireTagClosure: true intact in supacloud.config.ts.",
+          });
+        }
+        const baseProfiles = astObjectOf(baseCg.get("profiles"));
+        if (baseProfiles && baseProfiles.size > 0) {
+          const currProfiles = astObjectOf(currCg?.get("profiles"));
+          for (const [pName, bProfNode] of baseProfiles.entries()) {
+            const cProfNode = currProfiles?.get(pName);
+            if (!cProfNode) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removal of cacheGovernance.profiles["${pName}"].`,
+                suggestion: "Preserve declared CachingProfile contracts in cacheGovernance.profiles.",
+              });
+              continue;
+            }
+            const bProf = astObjectOf(bProfNode);
+            const cProf = astObjectOf(cProfNode);
+            const bVary = astStringOf(bProf?.get("varyBy"));
+            const cVary = astStringOf(cProf?.get("varyBy"));
+            if ((bVary === "tenant" || bVary === "principal") && cVary === "public") {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected widening cacheGovernance.profiles["${pName}"].varyBy from "${bVary}" to "public".`,
+                suggestion: "Keep tenant/principal isolation intact on existing cache profiles.",
+              });
+            }
+          }
+        }
+      }
+      checkWave6ConfigRatchet(baseTree, currTree, diagnostics);
     }
   }
 
@@ -2639,6 +2704,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             }
           }
         }
+        if (hasSyntaxPatternsWeakened(bv.syntaxPatterns, cv.syntaxPatterns)) droppedSections.push("verify.syntaxPatterns");
       }
       if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0) {
         const currWeave = currMod.fabric?.weave ?? [];
@@ -2728,6 +2794,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               droppedCtrl.push(`verify.${reqKey}`);
             }
           }
+          if (hasSyntaxPatternsWeakened(bv.syntaxPatterns, cv.syntaxPatterns)) droppedCtrl.push("verify.syntaxPatterns");
         }
         if (baseCtrl.fabric.weave && baseCtrl.fabric.weave.length > 0) {
           const currCtrlWeave = currCtrl.fabric?.weave ?? [];
@@ -2823,58 +2890,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    // Scoped suppressDiagnostics anti-escape-hatch ratchet (SC4233)
-    const collectSuppressionKeys = (g: ApplicationGraph): Map<string, { readonly code: string; readonly owner: string; readonly file: string; readonly line?: number }> => {
-      const map = new Map<string, { readonly code: string; readonly owner: string; readonly file: string; readonly line?: number }>();
-      const norm = (c: string): string => (/^sc\d{4}$/i.test(c.trim()) ? c.trim().toUpperCase() : c.trim());
-      for (const m of g.modules) {
-        for (const s of m.suppressDiagnostics ?? []) {
-          const k = `module:${m.name}::${norm(s.code)}`;
-          map.set(k, { code: norm(s.code), owner: `module ${m.name}`, file: s.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
-        }
-        for (const c of m.controllers) {
-          for (const s of c.suppressDiagnostics ?? []) {
-            const k = `controller:${m.name}.${c.className}::${norm(s.code)}`;
-            map.set(k, { code: norm(s.code), owner: `controller ${c.className}`, file: s.file ?? c.file, ...(s.line ? { line: s.line } : {}) });
-          }
-          for (const r of c.routes) {
-            const op = `${r.method} ${joinRoutePaths(c.path, r.path)}`;
-            for (const s of r.suppressDiagnostics ?? []) {
-              const k = `route:${m.name}.${c.className}.${r.handler}::${norm(s.code)}`;
-              map.set(k, { code: norm(s.code), owner: `route ${op}`, file: s.file ?? c.file, ...(s.line ? { line: s.line } : {}) });
-            }
-          }
-        }
-        for (const cmd of m.commands) {
-          for (const s of cmd.suppressDiagnostics ?? []) {
-            const k = `command:${m.name}.${cmd.name}::${norm(s.code)}`;
-            map.set(k, { code: norm(s.code), owner: `command ${cmd.name}`, file: s.file ?? cmd.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
-          }
-        }
-        for (const job of m.jobs ?? []) {
-          for (const s of job.suppressDiagnostics ?? []) {
-            const k = `job:${m.name}.${job.name}::${norm(s.code)}`;
-            map.set(k, { code: norm(s.code), owner: `job ${job.name}`, file: s.file ?? job.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
-          }
-        }
-      }
-      return map;
-    };
-    const baseSupps = collectSuppressionKeys(input.baseGraph);
-    const currSupps = collectSuppressionKeys(input.currentGraph);
-    for (const [k, entry] of currSupps.entries()) {
-      if (!baseSupps.has(k)) {
-        diagnostics.push({
-          severity: "error",
-          code: "ratchet-escape-hatch-added",
-          errorCode: "SC4233",
-          file: entry.file,
-          ...(entry.line !== undefined ? { line: entry.line } : {}),
-          message: `Governance ratchet rejected newly added suppressDiagnostics (${entry.code}) on ${entry.owner}.`,
-          suggestion: "Resolve the underlying diagnostic instead of adding new suppressDiagnostics escape hatches against baseline.",
-        });
-      }
-    }
+    // Scoped suppressDiagnostics anti-escape-hatch & target-widening ratchet (SC4233)
+    diagnostics.push(...checkDiagnosticSuppressionRatchet(input.baseGraph, input.currentGraph));
   }
 
   const baseCov =

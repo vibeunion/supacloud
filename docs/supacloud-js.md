@@ -8,8 +8,8 @@ SupaCloud layers official client libraries cleanly on top of `@supabase/supabase
 
 | Package / Subpath | Responsibility |
 | --- | --- |
-| `@supabase/supabase-js` | Canonical browser & server client for GoTrue sessions, Postrust REST, Storage uploads, and Realtime sockets |
-| `@supacloud/js` (root) | `createSupaCloudClient({ supabase })`: background tasks (`tasks`), PGMQ queues (`queues`), lifecycle webhooks, China/OAuth helpers, and signed image/PDF render URL builders (`storage.pdf`) |
+| `@supabase/supabase-js` | Canonical browser & server client for Supabase / FerrisKey OIDC sessions, Postrust REST, Storage uploads, and Realtime sockets |
+| `@supacloud/js` (root) | `createSupaCloudClient({ supabase })` & `SupaCloudFerrisKeyOidcClient`: multi-realm FerrisKey OIDC PKCE/RFC 8693 client, background tasks (`tasks`), PGMQ queues (`queues`), lifecycle webhooks, China/OAuth helpers, `pgvector` codecs, and signed image/PDF render URL builders (`storage.pdf`) |
 | `@supacloud/js/task-events` | WebSocket `/ws/tasks` progress event stream client with bounded reconnects |
 | `@supacloud/js/contracts` & `./query` | Shared procedure-client envelope types, `Idempotency-Key` helpers, and cache-tag descriptors |
 | `@supacloud/js/realtime` & `./reactive` | Typed Realtime topic helpers and RxJS/signal stream adapters |

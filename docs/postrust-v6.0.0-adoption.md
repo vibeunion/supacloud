@@ -28,7 +28,7 @@ Starting in Postrust `5.0.0+`, `PGRST_OPENAPI_ROOT` defaults to `false` even whe
 Each project runs its own `supacloud-postrust@<ref>.service` systemd unit on a deterministic localhost port (`>= 3100`):
 
 - Connects exclusively to `supa_<ref>` as `authenticator_<ref>` (guarded by Pigsty HBA `db: samerole` pairing) and executes `SET LOCAL ROLE` into `anon`, `authenticated`, or `service_role` after verifying the project JWT (or SupAuth owner JWKS).
-- Desired component state (`active` vs. `paused`) is persisted per project and reconciled independently of GoTrue so REST maintenance or schema reloads never drop active Auth sessions.
+- Desired component state (`active` vs. `paused`) is persisted per project and reconciled independently of FerrisKey Auth realms so REST maintenance or schema reloads never drop active Auth sessions.
 - During every `supacloud-opsd` Release Saga (`postrust_schema_synced` stage), new Edge Functions or Pages releases are blocked from activating until Postrust converges across three escalating tiers:
   1. **Tier 1 (`NOTIFY`)**: Emits `SELECT pg_notify('pgrst', 'reload schema')` and polls the Postrust OpenAPI root for the expected table/RPC schema fingerprint.
   2. **Tier 2 (`SIGUSR1`)**: Verifies `/proc/<pid>/stat` process `starttime` ticks against `<ref>_postrust.current` and delivers `SIGUSR1` when `NOTIFY` listeners lag.

@@ -17,6 +17,75 @@ const ASPECT_BUILDER_FUNCTIONS = new Set([
   "defineInjectableAspectFactory",
 ]);
 
+const FABRIC_BUILDER_FUNCTIONS = new Set([
+  "defineModuleFabric",
+  "defineControllerFabric",
+  "defineTransitiveModuleFabric",
+]);
+
+const TS_QUALIFIED_AST_HANDLE_NAMES = new Set([
+  "Program",
+  "SourceFile",
+  "TypeChecker",
+  "LanguageService",
+  "CompilerHost",
+  "Node",
+  "Symbol",
+  "Type",
+  "Declaration",
+  "ClassDeclaration",
+  "MethodDeclaration",
+  "InterfaceDeclaration",
+  "CallExpression",
+  "ObjectLiteralExpression",
+  "Decorator",
+]);
+
+const UNQUALIFIED_COMPILER_AST_HANDLE_NAMES = new Set([
+  "Program",
+  "SourceFile",
+  "TypeChecker",
+  "LanguageService",
+  "CompilerHost",
+]);
+
+function detectCompilerAstHandleType(typeNode: ts.TypeNode | undefined, sf: ts.SourceFile): string | undefined {
+  if (!typeNode) return undefined;
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const name = typeNode.typeName;
+    if (ts.isQualifiedName(name)) {
+      const left = name.left.getText(sf);
+      const right = name.right.text;
+      if ((left === "ts" || left.endsWith(".ts")) && TS_QUALIFIED_AST_HANDLE_NAMES.has(right)) {
+        return `${left}.${right}`;
+      }
+    } else if (ts.isIdentifier(name) && UNQUALIFIED_COMPILER_AST_HANDLE_NAMES.has(name.text)) {
+      return name.text;
+    }
+    if (typeNode.typeArguments) {
+      for (const arg of typeNode.typeArguments) {
+        const hit = detectCompilerAstHandleType(arg, sf);
+        if (hit) return hit;
+      }
+    }
+    return undefined;
+  }
+  if (ts.isUnionTypeNode(typeNode) || ts.isIntersectionTypeNode(typeNode)) {
+    for (const member of typeNode.types) {
+      const hit = detectCompilerAstHandleType(member, sf);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (ts.isArrayTypeNode(typeNode)) {
+    return detectCompilerAstHandleType(typeNode.elementType, sf);
+  }
+  if (ts.isTypeOperatorNode(typeNode) || ts.isParenthesizedTypeNode(typeNode)) {
+    return detectCompilerAstHandleType(typeNode.type, sf);
+  }
+  return undefined;
+}
+
 const MUTATING_COLLECTION_METHODS = new Set([
   "push",
   "pop",
@@ -428,12 +497,30 @@ export async function scanAspectImmutability(sourceFiles: readonly SourceTextFil
       !item.content.includes("defineStaticAspect")
       && !item.content.includes("defineBoundaryAdvice")
       && !item.content.includes("defineInjectableAspect")
+      && !item.content.includes("defineModuleFabric")
+      && !item.content.includes("defineControllerFabric")
+      && !item.content.includes("defineTransitiveModuleFabric")
     ) {
       continue;
     }
 
     const sf = await ts.createSourceFile(item.file, item.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const inspectedInnerCalls = new Set<ts.CallExpression>();
+    const fileAstHandleBindings = new Map<string, string>();
+    const indexAstHandleBindings = (node: ts.Node): void => {
+      if (
+        (ts.isVariableDeclaration(node) || ts.isParameterDeclaration(node) || ts.isPropertyDeclaration(node))
+        && ts.isIdentifier(node.name)
+        && node.type
+      ) {
+        const handleType = detectCompilerAstHandleType(node.type, sf);
+        if (handleType) {
+          fileAstHandleBindings.set(node.name.text, handleType);
+        }
+      }
+      ts.forEachChild(node, indexAstHandleBindings);
+    };
+    indexAstHandleBindings(sf);
 
     const pushViolation = (node: ts.Node, message: string, suggestion: string): void => {
       const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
@@ -447,6 +534,136 @@ export async function scanAspectImmutability(sourceFiles: readonly SourceTextFil
         message,
         suggestion,
       });
+    };
+
+    const scanDurableAstHandlesInBuilder = (builderNode: ts.CallExpression, ownerKind: "aspect" | "fabric", ownerName: string): void => {
+      const reportedHandles = new Set<string>();
+      const walk = (curr: ts.Node): void => {
+        if ((ts.isParameterDeclaration(curr) || ts.isVariableDeclaration(curr)) && curr.type) {
+          const handleType = detectCompilerAstHandleType(curr.type, sf);
+          if (handleType) {
+            const bindLabel = ts.isIdentifier(curr.name) ? curr.name.text : curr.name.getText(sf);
+            const key = `decl:${bindLabel}:${handleType}`;
+            if (!reportedHandles.has(key)) {
+              reportedHandles.add(key);
+              pushViolation(
+                curr,
+                `Static ${ownerKind} "${ownerName}" declares compiler AST handle "${bindLabel}: ${handleType}" ([Durable] violation).`,
+                "Extract plain serializable string/JSON metadata at compile time instead of pinning live ts.Program / ts.SourceFile / ts.TypeChecker AST handles inside aspects or fabrics.",
+              );
+            }
+          }
+        } else if (ts.isIdentifier(curr) && fileAstHandleBindings.has(curr.text)) {
+          const parent = curr.parent;
+          const isTypeRef = parent !== undefined && (ts.isTypeReferenceNode(parent) || ts.isQualifiedName(parent));
+          const isOwnDeclName =
+            parent !== undefined
+            && (ts.isVariableDeclaration(parent) || ts.isParameterDeclaration(parent) || ts.isPropertyDeclaration(parent))
+            && parent.name === curr;
+          if (!isTypeRef && !isOwnDeclName) {
+            const handleType = fileAstHandleBindings.get(curr.text)!;
+            const key = `ref:${curr.text}:${handleType}`;
+            if (!reportedHandles.has(key)) {
+              reportedHandles.add(key);
+              pushViolation(
+                curr,
+                `Static ${ownerKind} "${ownerName}" captures outer compiler AST handle "${curr.text}" (${handleType}) ([Durable] violation).`,
+                "Do not retain ts.Program / ts.SourceFile / ts.TypeChecker handles in aspect or fabric closures; pass immutable serializable descriptors instead.",
+              );
+            }
+          }
+        }
+        ts.forEachChild(curr, walk);
+      };
+      walk(builderNode);
+    };
+
+    const scanMutationFunctionScope = (
+      fn: ts.FunctionLikeDeclaration,
+      allowedDiParams: ReadonlySet<string>,
+      ownerKind: "aspect" | "fabric",
+      ownerName: string,
+    ): void => {
+      const locals = collectLocalDeclarationsInScope(fn);
+      const reportedBindings = new Set<string>();
+
+      const checkTarget = (
+        mutNode: ts.Node,
+        root: string,
+        description: string,
+      ): void => {
+        if (locals.has(root) || allowedDiParams.has(root)) {
+          return;
+        }
+        if (reportedBindings.has(`${root}:${description}`)) {
+          return;
+        }
+        reportedBindings.add(`${root}:${description}`);
+        pushViolation(
+          mutNode,
+          ownerKind === "fabric"
+            ? `Compile-time fabric "${ownerName}" mutates outer closure state "${description}"; fabrics must remain strictly pure and immutable (LAMA0870).`
+            : `Static aspect "${ownerName}" mutates outer closure state "${description}" across invocations without declaring stateful.reason.`,
+          ownerKind === "fabric"
+            ? "Keep defineModuleFabric / defineControllerFabric / defineTransitiveModuleFabric declarations pure static value specifications with zero outer state mutation."
+            : `Move shared mutable state into an application/request-scoped DI port via defineInjectableAspect({ deps: [...] }), or explicitly opt in via stateful: { reason: "..." }.`,
+        );
+      };
+
+      const scanBody = (curr: ts.Node): void => {
+        if (ts.isBinaryExpression(curr) && ASSIGNMENT_OPERATORS.has(curr.operatorToken.kind)) {
+          for (const target of extractAssignmentTargetRoots(curr.left)) {
+            checkTarget(curr, target.root, target.pathText);
+          }
+        } else if (
+          (ts.isPrefixUnaryExpression(curr) || ts.isPostfixUnaryExpression(curr))
+          && (curr.operator === ts.SyntaxKind.PlusPlusToken || curr.operator === ts.SyntaxKind.MinusMinusToken)
+        ) {
+          const target = extractRootIdentifier(curr.operand);
+          if (target) {
+            checkTarget(curr, target.root, target.pathText);
+          }
+        } else if (ts.isDeleteExpression(curr)) {
+          const target = extractRootIdentifier(curr.expression);
+          if (target) {
+            checkTarget(curr, target.root, target.pathText);
+          }
+        } else if (ts.isCallExpression(curr) && ts.isPropertyAccessExpression(curr.expression)) {
+          const methodName = curr.expression.name.text;
+          if (MUTATING_COLLECTION_METHODS.has(methodName)) {
+            const target = extractRootIdentifier(curr.expression.expression);
+            if (target) {
+              checkTarget(curr, target.root, `${target.pathText}.${methodName}()`);
+            }
+          }
+          if (
+            methodName === "assign"
+            && ts.isIdentifier(curr.expression.expression)
+            && curr.expression.expression.text === "Object"
+            && curr.arguments[0]
+          ) {
+            const target = extractRootIdentifier(curr.arguments[0]);
+            if (target) {
+              checkTarget(curr, target.root, `Object.assign(${target.pathText}, ...)`);
+            }
+          }
+        } else if (
+          ts.isPropertyAccessExpression(curr)
+          && ts.isIdentifier(curr.expression)
+          && GLOBAL_MUTABLE_ROOTS.has(curr.expression.text)
+          && curr.parent
+          && ts.isBinaryExpression(curr.parent)
+          && curr.parent.left === curr
+          && ASSIGNMENT_OPERATORS.has(curr.parent.operatorToken.kind)
+        ) {
+          checkTarget(curr.parent, curr.expression.text, `${curr.expression.text}.${curr.name.text}`);
+        }
+        ts.forEachChild(curr, scanBody);
+      };
+
+      if (fn.body) {
+        scanBody(fn.body);
+      }
     };
 
     const visitFile = (node: ts.Node): void => {
@@ -465,6 +682,9 @@ export async function scanAspectImmutability(sourceFiles: readonly SourceTextFil
           };
           markInner(node);
 
+          const ownerName = findEnclosingAspectName(node);
+          scanDurableAstHandlesInBuilder(node, "aspect", ownerName);
+
           const collected = collectInvocationCallbacksFromBuilderCall(node);
           if (collected.invalidStateful) {
             pushViolation(
@@ -478,82 +698,46 @@ export async function scanAspectImmutability(sourceFiles: readonly SourceTextFil
             if (entry.stateful.validReason) {
               continue;
             }
-            const locals = collectLocalDeclarationsInScope(entry.fn);
-            const reportedBindings = new Set<string>();
+            scanMutationFunctionScope(entry.fn, entry.allowedDiParams, "aspect", entry.aspectName);
+          }
+        } else if (leaf && FABRIC_BUILDER_FUNCTIONS.has(leaf)) {
+          inspectedInnerCalls.add(node);
+          const fabricName = findEnclosingAspectName(node);
+          scanDurableAstHandlesInBuilder(node, "fabric", fabricName);
 
-            const checkTarget = (
-              mutNode: ts.Node,
-              root: string,
-              description: string,
-            ): void => {
-              if (locals.has(root) || entry.allowedDiParams.has(root)) {
-                return;
-              }
-              if (reportedBindings.has(`${root}:${description}`)) {
-                return;
-              }
-              reportedBindings.add(`${root}:${description}`);
-              pushViolation(
-                mutNode,
-                `Static aspect "${entry.aspectName}" mutates outer closure state "${description}" across invocations without declaring stateful.reason.`,
-                `Move shared mutable state into an application/request-scoped DI port via defineInjectableAspect({ deps: [...] }), or explicitly opt in via stateful: { reason: "..." }.`,
-              );
-            };
-
-            const scanBody = (curr: ts.Node): void => {
-              if (ts.isBinaryExpression(curr) && ASSIGNMENT_OPERATORS.has(curr.operatorToken.kind)) {
-                for (const target of extractAssignmentTargetRoots(curr.left)) {
-                  checkTarget(curr, target.root, target.pathText);
-                }
-              } else if (
-                (ts.isPrefixUnaryExpression(curr) || ts.isPostfixUnaryExpression(curr))
-                && (curr.operator === ts.SyntaxKind.PlusPlusToken || curr.operator === ts.SyntaxKind.MinusMinusToken)
-              ) {
-                const target = extractRootIdentifier(curr.operand);
-                if (target) {
-                  checkTarget(curr, target.root, target.pathText);
-                }
-              } else if (ts.isDeleteExpression(curr)) {
-                const target = extractRootIdentifier(curr.expression);
-                if (target) {
-                  checkTarget(curr, target.root, target.pathText);
-                }
-              } else if (ts.isCallExpression(curr) && ts.isPropertyAccessExpression(curr.expression)) {
-                const methodName = curr.expression.name.text;
-                if (MUTATING_COLLECTION_METHODS.has(methodName)) {
-                  const target = extractRootIdentifier(curr.expression.expression);
-                  if (target) {
-                    checkTarget(curr, target.root, `${target.pathText}.${methodName}()`);
-                  }
-                }
-                if (
-                  methodName === "assign"
-                  && ts.isIdentifier(curr.expression.expression)
-                  && curr.expression.expression.text === "Object"
-                  && curr.arguments[0]
-                ) {
-                  const target = extractRootIdentifier(curr.arguments[0]);
-                  if (target) {
-                    checkTarget(curr, target.root, `Object.assign(${target.pathText}, ...)`);
-                  }
-                }
-              } else if (
-                ts.isPropertyAccessExpression(curr)
-                && ts.isIdentifier(curr.expression)
-                && GLOBAL_MUTABLE_ROOTS.has(curr.expression.text)
-                && curr.parent
-                && ts.isBinaryExpression(curr.parent)
-                && curr.parent.left === curr
-                && ASSIGNMENT_OPERATORS.has(curr.parent.operatorToken.kind)
-              ) {
-                checkTarget(curr.parent, curr.expression.text, `${curr.expression.text}.${curr.name.text}`);
-              }
-              ts.forEachChild(curr, scanBody);
-            };
-
-            if (entry.fn.body) {
-              scanBody(entry.fn.body);
+          // Scan any enclosing factory function wrapping define*Fabric(...) AND any nested functions/getters/setters/IIFEs inside the fabric spec.
+          let enclosingFn: ts.FunctionLikeDeclaration | undefined;
+          let parentCursor: ts.Node | undefined = node.parent;
+          while (parentCursor) {
+            if (
+              ts.isFunctionDeclaration(parentCursor)
+              || ts.isFunctionExpression(parentCursor)
+              || ts.isArrowFunction(parentCursor)
+            ) {
+              enclosingFn = parentCursor;
+              break;
             }
+            parentCursor = parentCursor.parent;
+          }
+          if (enclosingFn) {
+            scanMutationFunctionScope(enclosingFn, new Set<string>(), "fabric", fabricName);
+          } else {
+            const scannedFns = new Set<ts.FunctionLikeDeclaration>();
+            const walkFabric = (curr: ts.Node): void => {
+              if (
+                (ts.isArrowFunction(curr)
+                  || ts.isFunctionExpression(curr)
+                  || ts.isMethodDeclaration(curr)
+                  || ts.isGetAccessorDeclaration(curr)
+                  || ts.isSetAccessorDeclaration(curr))
+                && !scannedFns.has(curr)
+              ) {
+                scannedFns.add(curr);
+                scanMutationFunctionScope(curr, new Set<string>(), "fabric", fabricName);
+              }
+              ts.forEachChild(curr, walkFabric);
+            };
+            walkFabric(node);
           }
         }
       }

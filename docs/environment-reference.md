@@ -32,7 +32,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service` (`@supacloud/edge-runtime`) | External Bun Worker Thread Pool executing `/proc/self/fd`-attested zero-eval Edge Function bundles (`EDGE_RUNTIME_MODE=external`) |
 | `:4000` | `supacloud-realtime-gateway` (`crates/realtime-gateway`) | Pure-Rust Realtime WebSocket server (native `pgoutput` `CopyBoth` streaming, `table_invalidated` Broadcast, Local-First Shapes, CRDT, Presence, `realtime.messages` RLS) |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway` (`crates/jit-gateway`) | Control listener (`:9012`) and CIDR-allowlisted ephemeral TCP PostgreSQL proxy range (`6600-6699`) |
-| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | Per-project isolated Postrust `v6.0.0` REST/GraphQL and GoTrue `v2.200.0` Auth instances |
+| `:310x` / `:3333` | `supacloud-postrust@<ref>` / `supacloud-ferriskey` | Per-project isolated Postrust `v6.0.0` REST/GraphQL (`:310x`) and shared Zero-Fork multi-realm FerrisKey `v0.10.x` OIDC authority (`:3333`) |
 
 ## 3. Bootstrap, Installation & Upgrade Variables (`setup.sh`, `install.sh`, `crates/installer`, `crates/ops-tooling`)
 
@@ -56,7 +56,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `DATABASE_URL` / `MASTER_TOKEN` / `SECRETS_ENCRYPTION_KEY` | Generated (`0600` `management-api.env`) | Control-plane metadata DB URL, root operator token, and `enc:v2:` HKDF-SHA256 master encryption key |
 | `SUPACLOUD_API_BIND` / `SUPACLOUD_API_HOST` / `SUPACLOUD_API_PORT` / `SUPACLOUD_API_EXTERNAL_URL` | `:8080` / `:9090` | `studio-host` / `control-bff` listener bind address, port, and public base URL |
 | `SUPACLOUD_BASE_DOMAIN` | Derived from `SUPABASE_PUBLIC_DOMAIN` | Root domain used to derive per-project API/Pages hostnames |
-| `SUPACLOUD_AUTH_RUNTIME_MODE` / `SUPACLOUD_AUTH_RUNTIME_OWNER_REF` / `SUPACLOUD_AUTH_ISSUER` | `local` \| `shared` (SupAuth) | Selects per-project GoTrue (`local`) or shared asymmetric ES256/RS256 JWKS identity authority (`SupAuth`) |
+| `SUPACLOUD_AUTH_RUNTIME_MODE` / `SUPACLOUD_AUTH_RUNTIME_OWNER_REF` / `SUPACLOUD_AUTH_ISSUER` | `local` \| `shared` (SupAuth) | Selects per-project FerrisKey OIDC realm (`local`, `/realms/{ref}`) or shared asymmetric ES256/RS256 JWKS identity authority (`SupAuth`) |
 | `SUPACLOUD_APPLICATION_RUNTIME_PORT_RANGE` | Internal loopback range | Local port allocation range assigned by `control-bff` to managed compiled application units |
 | `SUPACLOUD_BUN_EXECUTABLE` / `SUPACLOUD_ALLOW_STAGE2_BUN_OVERRIDE` | `/opt/supacloud/bun/<ver>/bun` / `false` | Stage-2 Bun binary override permitted only for non-root local test harnesses |
 | `SUPACLOUD_AUTOBACKUP_ENABLED` / `SUPACLOUD_AUTOBACKUP_DIR` / `SUPACLOUD_AUTOBACKUP_INTERVAL_SECS` | `true` / `/var/lib/supacloud/backups/platform` / `21600` | `supacloud-opsd` scheduled backup toggle, output directory, and cadence (every 6 hours) |
@@ -88,7 +88,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `SUPACLOUD_API_TOKEN` / `SUPACLOUD_ACCESS_TOKEN` / `SUPABASE_SERVICE_ROLE_KEY` | `supacloud` CLI | Project or collaborator bearer credential (never commit or bundle into browser assets) |
 | `SUPACLOUD_FORCE_LEGACY` / `SUPACLOUD_PREFER_NATIVE_{CLI,ADMIN,UMBRELLA}` | `supacloud`, `supacloud-admin`, `supacloudctl` | Pure-Rust CLIs run by default (`true`); set `SUPACLOUD_FORCE_LEGACY=true` (or `PREFER_NATIVE_*=false`) to force the legacy TypeScript CLI path |
 | `SUPACLOUD_READ_ONLY` / `SUPACLOUD_ADMIN_HOME` / `SUPACLOUD_ADMIN_NATIVE_BIN` | `supacloud-admin` | Read-only operator safety lock, local operator profile store directory, and optional native binary override |
-| `SUPACLOUD_AUTH_MODE` / `SUPACLOUD_AUTH_UPSTREAM_URL` | `supacloud-standalone` | Selects in-process loopback OAuth 2.1/OIDC `dev_auth` or upstream GoTrue/SupAuth delegation in Standalone |
+| `SUPACLOUD_AUTH_MODE` / `SUPACLOUD_AUTH_UPSTREAM_URL` | `supacloud-standalone` | Selects in-process loopback OAuth 2.1/OIDC `dev_auth` or upstream FerrisKey/SupAuth delegation in Standalone |
 | `SUPACLOUD_STARTER_POSTGRES_BIN` | `crates/standalone` & integration tests | Explicit path to PostgreSQL `bin/` directory (`initdb`, `postgres`) on developer workstations |
 | `SUPACLOUD_OFFLINE` | `supacloud-compiler` (`1` / `true`) | Downgrades `databaseGovernance.mode: "enforce"` to hermetic offline SQL/contract verification (`check --offline`) |
 | `SUPACLOUD_ASPECT_LOG` | `@supacloud/app` | Enables structured diagnostic logging of static aspect pipeline invocations during local development/testing |

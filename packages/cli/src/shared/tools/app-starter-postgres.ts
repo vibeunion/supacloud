@@ -258,12 +258,11 @@ export async function createDeliveryApplication(modules: CompiledModule[], lifec
     },
   };
   const host = createBunSqlHost({ max: 12, connectionTimeout: 5 });
-  const pool = host.pool;
   let closing: Promise<void> | undefined;
   const close = () => closing ??= host.close();
   let stage: "attachments" | "uploads" | "postgres" | "application" = "attachments";
   try {
-    const database = createBunCommandDatabase(pool);
+    const database = createBunCommandDatabase(host.pool);
     const attachmentOptions = attachments === "enabled" ? {
       database, tenantId: settings.tenantId, projectId: settings.identity.projectId,
       service: createClient(required("SUPACLOUD_URL"), required("SUPACLOUD_SERVICE_ROLE_KEY"), {

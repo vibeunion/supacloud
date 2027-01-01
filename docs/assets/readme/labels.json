@@ -32,7 +32,7 @@
     },
     "build-runtime": {
       "title": "From application declarations to AOT execution",
-      "description": "Application declarations pass through the static compiler to monomorphic TypeScript artifacts. At runtime @supacloud/host serves compiled modules directly on Bun.serve with zero Elysia dependency, and Stage-2 derive-binary compiles verified bundles into bytecode or native AOT executables.",
+      "description": "Application declarations pass through the static compiler to monomorphic TypeScript artifacts. At runtime @supacloud/host serves compiled modules directly on Bun.serve with zero Elysia dependency, and two-mode Stage-2 delivery runs js-bundle JIT or derives verified native-aot binaries.",
       "subtitle": "Compile-time analysis, static code generation and HTTP hosting stay cleanly separated.",
       "compileLane": "COMPILE TIME",
       "runtimeLane": "RUNTIME",
@@ -68,10 +68,10 @@
           "Durable Command receipt and audit"
         ],
         [
-          "Three-tier Stage-2 AOT",
-          "derive-binary --tier",
-          "compatible / aot-compatible",
-          "native-aot via index.aot.ts"
+          "Two-mode Stage-2 AOT",
+          "Hosted js-bundle / native-aot",
+          "derive-binary (--pgo-auto)",
+          "Typed bundle/index.aot.ts"
         ]
       ],
       "note": "Passing compilation proves static contract alignment, not business correctness or production deployment."
@@ -166,7 +166,7 @@
     },
     "build-runtime": {
       "title": "从应用声明到静态 AOT 执行",
-      "description": "应用声明经过静态编译器产出单态 TypeScript 代码。运行时由 @supacloud/host 直接基于 Bun.serve 托管（零 Elysia 依赖），并支持 Stage-2 derive-binary 按档位派生字节码或原生 AOT 可执行文件。",
+      "description": "应用声明经过静态编译器产出单态 TypeScript 代码。运行时由 @supacloud/host 直接基于 Bun.serve 托管（零 Elysia 依赖），并通过双模式 Stage-2 交付运行 js-bundle 或派生原生 native-aot 二进制。",
       "subtitle": "编译期分析、静态代码生成与 HTTP 宿主边界清晰解耦。",
       "compileLane": "编译期",
       "runtimeLane": "运行期",
@@ -202,10 +202,10 @@
           "持久化 Command 回执与审计"
         ],
         [
-          "Stage-2 三档渐进派生",
-          "derive-binary --tier",
-          "compatible / aot-compatible",
-          "基于 index.aot.ts 的 native-aot"
+          "Stage-2 双模式 AOT 派生",
+          "托管 js-bundle / native-aot",
+          "derive-binary (--pgo-auto)",
+          "类型保留 index.aot.ts"
         ]
       ],
       "note": "编译通过仅证明静态契约一致，不代表业务逻辑正确或已完成生产部署验收。"
@@ -300,7 +300,7 @@
     },
     "build-runtime": {
       "title": "De las declaraciones de aplicación a la ejecución AOT",
-      "description": "Las declaraciones pasan por el compilador estático hacia artefactos TypeScript monomórficos. En ejecución @supacloud/host sirve los módulos directamente sobre Bun.serve sin depender de Elysia, y Stage-2 derive-binary genera ejecutables bytecode o AOT nativos verificados.",
+      "description": "Las declaraciones pasan por el compilador estático hacia artefactos TypeScript monomórficos. En ejecución @supacloud/host sirve los módulos directamente sobre Bun.serve sin depender de Elysia, y Stage-2 de dos modos ejecuta js-bundle o deriva binarios native-aot verificados.",
       "subtitle": "El análisis en compilación, la generación estática y el host HTTP mantienen responsabilidades separadas.",
       "compileLane": "TIEMPO DE COMPILACIÓN",
       "runtimeLane": "EJECUCIÓN",
@@ -336,10 +336,10 @@
           "Recibo y auditoría durable de Command"
         ],
         [
-          "Stage-2 AOT de tres niveles",
-          "derive-binary --tier",
-          "compatible / aot-compatible",
-          "native-aot con index.aot.ts"
+          "Stage-2 AOT de dos modos",
+          "js-bundle / native-aot",
+          "derive-binary (--pgo-auto)",
+          "index.aot.ts con tipos"
         ]
       ],
       "note": "Compilar demuestra alineación de contratos estáticos, no corrección funcional ni despliegue en producción."

@@ -1,10 +1,10 @@
 # supacloud-auth-broker (`crates/auth-broker`)
 
-Authentication broker and external OTP/SMS provider abstractions for SupaCloud control-plane and GoTrue hooks.
+Authentication broker, Abyss OIDC federation bridge, native WeChat Mini-Program adapter, and external OTP/SMS provider abstractions for SupaCloud control-plane and Zero-Fork multi-realm FerrisKey `v0.10.x` OIDC.
 
 ## Responsibilities & Invariants
 
-- Implements Tencent Cloud SMS OTP dispatch (`tencent_sms`), GoTrue `send_sms_hook` HMAC signature verification, and project-scoped SMS provider routing.
+- Implements the zero-fork Abyss OIDC federation bridge (`/auth/v1/bridge/oidc/{provider}/*` for WeChat Web/MP, Alipay, DingTalk, WeCom, and Feishu), native WeChat Mini-Program login (`POST /auth/v1/wechat/miniprogram`), and Tencent Cloud SMS OTP dispatch (`tencent_sms`) via RFC 8693 Token Exchange.
 - Integrates with `supacloud-meta-db` encrypted secret storage so provider credentials never appear in plaintext logs or project environment exports.
 
 ## Crate Metadata

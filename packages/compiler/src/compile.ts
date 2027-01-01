@@ -17,6 +17,7 @@ import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
+import { applyCompileTimeCacheProfiles } from "./infra-governance";
 import { ensureCompilerEnvCache } from "./incremental";
 import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
@@ -534,7 +535,12 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
   }));
-  const rendered = renderApplication(graph, {
+  const emitGraph = applyCompileTimeCacheProfiles(
+    graph,
+    options.cacheGovernance?.profiles,
+    options.cacheGovernance?.tagDependencies,
+  );
+  const rendered = renderApplication(emitGraph, {
     ...options,
     ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),
@@ -964,6 +970,21 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       }
     } catch {
       mismatches.push(".supacloud/ai-digest.md: generated artifact is missing from disk");
+    }
+  }
+  if (rendered.aspectIntrospectionJson !== undefined) {
+    const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
+    const introspectionPath = join(projectRoot, ".supacloud", "aspects.introspection.json");
+    try {
+      await access(introspectionPath);
+      const diskIntrospection = typeof Bun !== "undefined" && typeof Bun.file === "function"
+        ? await Bun.file(introspectionPath).text()
+        : await readFile(introspectionPath, "utf8");
+      if (diskIntrospection !== rendered.aspectIntrospectionJson) {
+        mismatches.push(".supacloud/aspects.introspection.json: disk artifact differs from current compiler output");
+      }
+    } catch {
+      mismatches.push(".supacloud/aspects.introspection.json: generated artifact is missing from disk");
     }
   }
 

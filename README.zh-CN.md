@@ -4,7 +4,7 @@
 
 **用 AI 构建类型明确的业务应用，把多个隔离项目稳定运行在自己掌控的基础设施上。**
 
-SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离、Release Saga 原子发布、Pingap 网关路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成、240 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁以及按变更范围收敛的验证闭环。
+SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离（默认开启 `pgvector`）、零分叉多 Realm FerrisKey `v0.10.x` OIDC（`:3333`）、纯 Rust `pgoutput` Realtime（`Shapes` + `yrs` CRDT + `x-supacloud-min-lsn` 因果一致性读）、零中间件 `PeerMesh` + PG 19 CAS 多节点协同、纯 Rust `RMQTT 5.0` -> 分片 PGMQ 物联网桥接、Release Saga 原子发布、无 Header 自定义域名 Pingap 路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成（双模式 `publishAot: false | true`）、Metalama 2027.0 8 层 Fabric 切面、260 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）审查报告、6 项只读编译器 MCP 工具以及按变更范围收敛的验证闭环。
 
 [快速开始](#快速开始) · [选择运行边界](#选择运行边界) · [架构设计](#架构设计) · [文档导航](#文档导航)
 
@@ -24,7 +24,7 @@ SupaCloud 面向既希望发挥 AI 辅助研发效率，又不愿让 Agent 在�
 | 把架构违规挡在编译期 | 双层静态 AOT 代码生成、Metalama 风格编译期 Fabric 切面、`FORCE ROW LEVEL SECURITY` 对账与 `verifyZeroEval` 零动态求值校验。 |
 | 长期运营多租户项目 | 纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`）、Pingap 网关、Web Console 与 PITR 恢复流程。 |
 
-业务规则、实体关系和对象级授权归应用管；租户隔离（`supa_<ref>`）、密钥边界、不可变产物激活与宿主机生命周期归平台管。需要跨应用统一登录时，可接入外部 SupAuth 身份中心并通过非对称 JWKS 验签，不必在每个业务库重复维护用户表。
+业务规则、实体关系和对象级授权归应用管；租户隔离（`supa_<ref>`）、零分叉多 Realm FerrisKey `v0.10.x` OIDC 认证（`/realms/{project_ref}` 兼容 `/auth/v1/*` 网关路由、ES256/RS256 非对称 JWKS 与 HMAC 签名 `supa_<ref>.auth.users` 只读投影）、密钥边界、不可变产物激活与宿主机生命周期归平台管；跨系统统一单点登录亦可按需联邦外部 SupAuth JWKS 身份源。
 
 <!-- section:choose -->
 ## 选择运行边界
@@ -39,7 +39,7 @@ SupaCloud 面向既希望发挥 AI 辅助研发效率，又不愿让 Agent 在�
 | 开发模块化、强契约业务后端与全栈应用 | [应用开发框架手册](docs/application-framework.zh-CN.md) | 可选的 `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel 技术栈；脚手架演示配置不等于生产部署。 |
 | 本地开发、CI 工作树或小型单项目主机 | [SupaCloud 单文件版](#supacloud-lite) | 纯 Rust 单文件二进制（`crates/standalone`）+ 私有 Unix Socket PostgreSQL + 内嵌 `SCR1` Bun Worker 与 `/_studio`。 |
 
-需要共享控制平面、租户级 GoTrue/Postrust 独立进程与统一备份治理时选完整平台；单进程即可满足本地开发、每工作树隔离测试或轻量单项目托管时选单文件版。
+需要共享控制平面、多 Realm FerrisKey OIDC 与租户级 Postrust 独立进程及统一备份治理时选完整平台；单进程即可满足本地开发、每工作树隔离测试或轻量单项目托管时选单文件版。
 
 <!-- section:start -->
 ## 快速开始
@@ -91,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 
 ### 开发业务应用
 
-请使用已发布的 `@supacloud/cli` 及其配套框架版本。模板选型（`minimal`、`client`、`command`、`model-command`）与渐进治理档位（`starter`、`standard`、`enterprise`）见[应用开发框架手册](docs/application-framework.zh-CN.md)。
+请使用已发布的 `@supacloud/cli` 及其配套框架版本。模板选型（`minimal`、`client`、`command`、`model-command`、`fullstack`、`enterprise-vibecoding`）与渐进治理档位（`starter`、`standard`、`enterprise`）见[应用开发框架手册](docs/application-framework.zh-CN.md)。
 
 ```bash
 npm install -g @supacloud/cli
@@ -101,7 +101,7 @@ bun install
 bun run check
 ```
 
-默认 `app init`（`minimal`，别名 `app`）生成 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve` 宿主）与 Effect 应用栈，并以 `@supabase/supabase-js` 作为数据面客户端。纯前端或仅需客户端 SDK 的目录请使用 `supacloud app init --template client`。控制面开通项目时不会编译或加载应用层代码。
+默认 `app init`（`minimal`）生成 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve` 宿主）与 Effect 应用栈，并以 `@supabase/supabase-js` 作为数据面客户端。纯前端或仅需客户端 SDK 的目录请使用 `supacloud app init --template client`。控制面开通项目时不会编译或加载应用层代码。
 
 <a id="supacloud-lite"></a>
 ### 运行 SupaCloud 单文件版（Standalone）
@@ -139,7 +139,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持三档渐进式 `publishAot` 治理（`false` -> `"compatible"` -> `true` / `aotProfile`: `"compatible"` | `"aot-compatible"` | `"strict"`）与 Stage-2 派生交付（`compatible` / `aot-compatible` / `native-aot`，以及托管态 `js-bundle` / `native-aot` / `auto`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[三档 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
+常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行 8 层 Metalama Fabric 编译期架构约束与 `260` 项诊断（`SC1xxx`–`SC8xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，采用对齐 `.NET PublishAot` 的双模式契约（默认 `publishAot: false` 运行 JSC FTL JIT `js-bundle`，`publishAot: true` 基于已核验 `bundle/index.aot.ts` 产出 100% 静态 `native-aot`，托管控制面支持 `"auto"` 配置态自动晋升，本地 CLI 另提供可选 `publishAot: "compatible"` / `explain-aot` 迁移诊断桥接）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[双模式 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
 
 ### 从请求到项目级隔离存储
 
@@ -179,9 +179,9 @@ SupaCloud 将传统研发中割裂的两层能力——**自托管多项目 BaaS
 | 能力维度 | SupaCloud（完整平台 & 单文件版） | Supabase（Cloud / 官方 Docker 自托管） | Appwrite | PocketBase | Convex / Firebase |
 | --- | --- | --- | --- | --- | --- |
 | **多租户隔离与承载密度** | 单台/集群 Linux 并发承载多项目：每项目独立 PG 19 `supa_<ref>`、专属角色、`samerole` HBA 配对、`enc:v2:` 密钥与无锁 Rust `data-gateway` | 公有云托管；官方 Docker 自托管每套 Compose 仅单项目（多项目需手工复制目录与端口） | 多容器 PHP/Swoole 栈共享 MariaDB 实例按表隔离 | 单 Go 二进制绑定单项目嵌入式 SQLite 文件 | 闭源公有云多租户托管，无完整多租户私有化控制面 |
-| **中间件依赖复杂度** | **零外部中间件**（仅 `Rust + PostgreSQL 19 + Bun`；内置 `pgredis` L1 + `LISTEN/NOTIFY` 缓存限流与 PGMQ 队列） | Kong、GoTrue、PostgREST、Elixir Realtime、Vector、Supavisor、imgproxy 等 12+ 容器组件 | MariaDB、Redis、Swoole Workers、Traefik、ClamAV 等多套中间件 | 零外部中间件（单进程 SQLite，受单写节点并发上限约束） | 绑定专有云存储与封闭查询运行时 |
-| **跨面原子发布与回滚** | `opsd` Release Saga v2 统一编排 SQL 迁移、三级 Postrust 重载、云函数、前端 Pages 与定时任务，异常自动逆拓扑 CAS 回滚 | 数据库迁移与 Edge Functions 分离推送；前端需额外部署至 Vercel / Cloudflare | 函数与站点独立部署，无跨数据库 Schema 与代码产物的原子回滚状态机 | 手工替换二进制与执行迁移 | 云端原子推送，但锁定专有非关系型/封闭 Schema 引擎（无法复用原生 PostgreSQL 生态） |
-| **离线内网、单二进制与政企认证** | Ed25519 签名 Linux 离线 `.run` 安装包 + 零 Docker `SCR1` 单文件版 + 原生内建微信/支付宝/钉钉 OAuth、腾讯云短信与 SupAuth 共享 JWKS | Cloud 强依赖公网；Docker 自托管需手工搬运多镜像并自建国内登录代理 | 强依赖 Docker 容器编排，无单二进制离线自解压交付 | 单文件二进制轻量易用，但不具备 PostgreSQL 19 `FORCE RLS` 与企业控制面 | 纯公有云锁定，不支持物理隔离内网交付 |
+| **中间件依赖与多节点集群** | **零外部中间件**（仅 `Rust + PostgreSQL 19 + Bun`：内嵌 `PeerMesh` + PG 19 栅栏租约/CAS 集群协同、纯 Rust `pgoutput` Realtime `Shapes` + `yrs` CRDT + `x-supacloud-min-lsn` 因果读、`pgredis` L1 + `LISTEN/NOTIFY` `{hashTag}`、分片 PGMQ + `RMQTT 5.0` 物联网桥接、默认预装 `pgvector`） | Kong、GoTrue、PostgREST、Elixir Realtime、Vector、Supavisor、imgproxy 等 12+ 容器组件 | MariaDB、Redis、Swoole Workers、Traefik、ClamAV 等多套中间件 | 零外部中间件（单进程 SQLite，受单写节点并发上限约束） | 绑定专有云存储与封闭查询运行时 |
+| **跨面原子发布与回滚** | `opsd` Release Saga v2 统一编排 SQL 迁移、三级 Postrust 重载、云函数、前端 Pages、定时任务以及分布式 Pingap ACME/TLS 与无 Header 自定义域名 CAS 同步，异常自动逆拓扑 CAS 回滚 | 数据库迁移与 Edge Functions 分离推送；前端需额外部署至 Vercel / Cloudflare | 函数与站点独立部署，无跨数据库 Schema 与代码产物的原子回滚状态机 | 手工替换二进制与执行迁移 | 云端原子推送，但锁定专有非关系型/封闭 Schema 引擎（无法复用原生 PostgreSQL 生态） |
+| **离线内网、单二进制与政企认证** | Ed25519 签名 Linux 离线 `.run` 安装包 + 零 Docker `SCR1` 单文件版 + 零分叉多 Realm FerrisKey `v0.10.x` OIDC（`:3333`，Passkey/TOTP/DCR/RFC 8693 与存量 GoTrue 零改密平迁）、Abyss 联邦桥（微信/支付宝/钉钉/企微/飞书）、小程序与腾讯云短信 OTP | Cloud 强依赖公网；Docker 自托管需手工搬运多镜像并自建国内登录代理 | 强依赖 Docker 容器编排，无单二进制离线自解压交付 | 单文件二进制轻量易用，但不具备 PostgreSQL 19 `FORCE RLS` 与企业控制面 | 纯公有云锁定，不支持物理隔离内网交付 |
 
 协议兼容边界与选型建议详见 [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](docs/supacloud-vs-supabase.zh-CN.md)。
 
@@ -189,24 +189,24 @@ SupaCloud 将传统研发中割裂的两层能力——**自托管多项目 BaaS
 
 | 工程维度 | SupaCloud（`app` + `compiler` + `host` + `db`） | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 |
 | --- | --- | --- | --- | --- | --- |
-| **依赖注入与模块边界** | 构建期 `ts.TypeChecker` 静态拓扑展开为零容器单态工厂；编译期拦截循环依赖（`SC1001`）、跨作用域泄漏（`SC1002`）与跨切片越界（`SC1003`） | 运行期 `reflect-metadata` 动态容器查找；作用域错配与循环常推迟至启动或请求期暴露 | 运行期字符串/类绑定 IoC 容器；无编译期作用域 DAG 证明 | 链式 `.decorate()` / `.derive()` 上下文传递；无模块化 DI 容器 | `avvio` 插件树与装饰器挂载；无模块化 DI 容器 |
-| **切面治理、零 `eval` 与 Native AOT** | 8 层静态 Metalama Fabric + 静态 TypeBox `Code()` 校验器 + `O(K)` 单遍响应序列化；**100% 零 `eval`**（兼容 `--disallow-code-generation-from-strings=strict` 与 Stage-2 单二进制 AOT） | 运行期 Guard/Interceptor/Pipe 动态链 + RxJS 包装 + `class-validator` 反射遍历，阻碍静态裁剪 | 运行期中间件 + VineJS 校验器，面向 Node.js，无单二进制 Native AOT 管线 | 运行期 TypeBox `TypeCompiler` 调用 `new Function` 动态拼装代码，在严格零 `eval` / AOT 沙箱中直接阻断 | `ajv` 与 `fast-json-stringify` 默认依赖运行期 `new Function` 动态编译 |
-| **跨语言边界与零落盘直引** | TS 7.1 `contentMapper` + Rust Oxc 零落盘原生 `import` `.zmodel`、`.linq`（含 `groupBy`/`having`/Keyset 游标）、`.logdef`（`Symbol.dispose`）、`.read.sql` 与 `.graphql` | 仅标准 `.ts`；Prisma / GraphQL 依赖外部 CLI 先落盘生成胶水文件 | 仅标准 `.ts` + Edge 服务端模板 | 仅标准 `.ts`（大规模链式路由泛型易拖慢 `tsc` 推导与 IDE 响应） | 仅标准 `.ts` / `.js` |
+| **依赖注入与模块边界** | 构建期 `ts.TypeChecker` 静态拓扑展开为零容器单态工厂；编译期拦截循环依赖（`SC1001`）、跨作用域泄漏（`SC1002`）、跨切片越界（`SC1003`）、`@Internal`/`@Closed` 可见性（`SC4257`/`SC4258`）与 `includeDerivedTypes` 派生继承门禁 | 运行期 `reflect-metadata` 动态容器查找；作用域错配与循环常推迟至启动或请求期暴露 | 运行期字符串/类绑定 IoC 容器；无编译期作用域 DAG 证明 | 链式 `.decorate()` / `.derive()` 上下文传递；无模块化 DI 容器 | `avvio` 插件树与装饰器挂载；无模块化 DI 容器 |
+| **切面治理、零 `eval` 与 Native AOT** | 8 层静态 Metalama Fabric、命名 `CachingProfile`（`L1+L2` + `{hashTag}`）、静态 TypeBox `Code()`、`O(K)` 响应序列化、双模式 `publishAot: false | true`（`js-bundle` / `native-aot`）、离线 `aspects --html` 与 SARIF 2.1.0，以及 6 项只读编译器 MCP 工具（**100% 零 `eval`**） | 运行期 Guard/Interceptor/Pipe 动态链 + RxJS 包装 + `class-validator` 反射遍历，阻碍静态裁剪 | 运行期中间件 + VineJS 校验器，面向 Node.js，无单二进制 Native AOT 管线 | 运行期 TypeBox `TypeCompiler` 调用 `new Function` 动态拼装代码，在严格零 `eval` / AOT 沙箱中直接阻断 | `ajv` 与 `fast-json-stringify` 默认依赖运行期 `new Function` 动态编译 |
+| **跨语言边界与零落盘直引** | TS 7.1 `contentMapper` + Rust Oxc 零落盘原生 `import` `.zmodel`、`.linq`（含 `groupBy`/`having`/Keyset 游标）、`.logdef`（`Symbol.dispose` + 强类型 `Counter`/`Histogram` 指标 `SC6025`）、`.read.sql` 与 `.graphql` | 仅标准 `.ts`；Prisma / GraphQL 依赖外部 CLI 先落盘生成胶水文件 | 仅标准 `.ts` + Edge 服务端模板 | 仅标准 `.ts`（大规模链式路由泛型易拖慢 `tsc` 推导与 IDE 响应） | 仅标准 `.ts` / `.js` |
 | **数据库 RLS、索引与持久化命令** | ZModel 投射 PG 19 `FORCE RLS`（`SC4235` InitPlan）、`SC4255` B-tree 复合索引一键写回 + 嵌入式 PGlite `EXPLAIN` 全表扫描/外排拦截、单次 RTT `@Command` CTE 账本与 `Effect` 错误穷尽校验 | 无内置数据库治理；第三方 ORM 无编译期 RLS 或复合索引覆盖证明，幂等与 Outbox 靠手工拼装 | Lucid ActiveRecord 运行期拼装查询，无编译期 RLS 或索引门禁；异步队列依赖外部 Redis | 无内置数据层、持久化命令账本与编译期 SQL 物理计划门禁 | 纯 HTTP 传输微内核；领域治理与数据库策略需自行搭建 |
 
-完整的十维机制拆解与客观适用边界详见 [SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 架构对比指南](docs/framework-comparison.zh-CN.md)。
+完整的十维机制拆解、16 维五框架 AOP 支持矩阵及同场景语法对照详见 [SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 及 .NET / Metalama 架构对比指南](docs/framework-comparison.zh-CN.md)。
 
 <!-- section:compatibility -->
 ## 保证与证据边界
 
 | 边界 | 工程口径 |
 | --- | --- |
-| 仓库合码与正式发版 | 代码合入 `main` 不等于 npm 包或二进制已发布，更不等于生产已上线（合码≠上线）。`docker/self-host` 仅运行单实例 GoTrue 与 Postrust，不能证明多项目 Pigsty 隔离。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，见[自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md)。 |
+| 仓库合码与正式发版 | 代码合入 `main` 不等于 npm 包或二进制已发布，更不等于生产已上线（合码≠上线）。`docker/self-host` 仅用于单租户容器联调体验，不能证明多项目 Pigsty 与多 Realm FerrisKey 隔离。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，见[自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md)。 |
 | Pigsty 与 PostgreSQL 基线 | 新装默认锁定 Pigsty `v4.7.0` 与 PostgreSQL 19（`PG_VERSION=19`）。存量升级与跨大版本演练请按 [PostgreSQL 与 Pigsty 升级手册](docs/postgres-major-upgrade.zh-CN.md)执行。 |
 | 兼容窗口与自动退役 | 版本门控编译器自动退役（通过 `supacloud-compiler migrate --write` 自动迁移已退役的 `SC9001`–`SC9009`）、Edge Runtime 兼容纪元与网关零流量切换开关统一遵循[兼容性与自动退役策略](docs/compatibility-and-deprecation-policy.zh-CN.md)。 |
 | 生成契约协同升级 | `@supacloud/compiler`、`@supacloud/app`、`@supacloud/host`、`@supacloud/db` 与 `generated/` 产物须同步升级，并通过 `supacloud-compiler check` 校验零漂移。 |
 | Supabase 客户端与协议 | 兼容范围限定在已文档化并纳入测试的 REST、Auth、Storage、Realtime、Functions 与 PGMQ 工作流，不承诺复刻全部 Supabase Cloud 托管商业特性。 |
-| 单文件版（Standalone） | 进程内 Auth 面向本地开发与单项目轻量部署；需要完整独立 GoTrue 能力时请使用完整平台。 |
+| 单文件版（Standalone） | 进程内回环 OIDC `dev_auth` 面向本地开发与单项目轻量部署；需要多 Realm FerrisKey OIDC、Abyss 联邦身份源与多项目隔离时请使用完整平台。 |
 | 运行时机制边界 | 内存单测不能证明 PostgreSQL 事务原子性或外部 S3 行为；Worker 预热与自动重试用于降低延迟与瞬态抖动，不是无条件零冷启动或零丢失承诺。 |
 
 <!-- section:docs -->
@@ -215,7 +215,7 @@ SupaCloud 将传统研发中割裂的两层能力——**自托管多项目 BaaS
 | 主题域 | 核心手册 |
 | --- | --- |
 | 产品总览与竞品对比 | [项目全景介绍](docs/project-introduction.zh-CN.md) · [自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase / BaaS 对比](docs/supacloud-vs-supabase.zh-CN.md) · [主流框架架构对比](docs/framework-comparison.zh-CN.md) |
-| 平台架构与 Rust 底座 | [多租户控制与数据面架构](docs/architecture-multi-tenant.zh-CN.md) · [Rust 自治运维与 Release Saga](docs/rust-ops-cutover.zh-CN.md) · [静态 AOP 规范](docs/architecture/static-aop.zh-CN.md) · [Metalama 编译期对齐](docs/architecture/metalama-alignment.zh-CN.md) |
+| 平台架构与 Rust 底座 | [多租户控制与数据面架构](docs/architecture-multi-tenant.zh-CN.md) · [Rust 自治运维与 Release Saga](docs/rust-ops-cutover.zh-CN.md) · [静态 AOP 规范](docs/architecture/static-aop.zh-CN.md) · [双模式 AOT 治理](docs/architecture/tiered-aot-governance.zh-CN.md) · [Metalama 编译期对齐](docs/architecture/metalama-alignment.zh-CN.md) |
 | 安装部署与日常运维 | [部署档次指南](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [平台安装与运维](docs/platform-operations.zh-CN.md) · [环境变量与运行配置](docs/environment-reference.zh-CN.md) · [PostgreSQL 19 升级](docs/postgres-major-upgrade.zh-CN.md) |
 | 应用工程与数据库治理 | [Vibecoding 黄金路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用开发框架](docs/application-framework.zh-CN.md) · [数据库治理与环境晋级](docs/database-governance.zh-CN.md) · [主流框架架构对比](docs/framework-comparison.zh-CN.md) · [编译器诊断码速查](docs/errors/README.md) |
 | 运行时、交付与客户端 | [CLI 与 MCP 指南](docs/cli-guide.zh-CN.md) · [Edge Runtime 与异步队列](docs/edge-runtime-guide.zh-CN.md) · [前端静态托管](docs/frontend-hosting.zh-CN.md) · [持久化命令与审批流](docs/approval-durable.zh-CN.md) · [@supacloud/js 客户端 SDK](docs/supacloud-js.zh-CN.md) |

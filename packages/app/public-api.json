@@ -44,6 +44,16 @@
       "signature": "export interface ApplicationEventStreamOptions {\n    maxQueue?: number;\n    overflow?: EventOverflowStrategy;\n}"
     },
     {
+      "name": "applyCacheSchemaVersion",
+      "kind": "value",
+      "signature": "export declare function applyCacheSchemaVersion(baseKey: string, schemaVersion?: string | number): string;"
+    },
+    {
+      "name": "ArchitectureReferenceKind",
+      "kind": "type",
+      "signature": "export type ArchitectureReferenceKind = \"module-import\" | \"di-inject\" | \"value-import\" | \"type-import\" | \"new-instantiation\" | \"inheritance\";"
+    },
+    {
       "name": "Aspect",
       "kind": "type",
       "signature": "export type Aspect<TResult = unknown> = (context: AspectContext, next: AspectNext<TResult>) => TResult | Promise<TResult>;"
@@ -214,6 +224,16 @@
       "signature": "export interface BoundaryAdviceOptions<TResult = unknown> extends Omit<StaticAspectMeta, \"effectKind\"> {\n    readonly before?: (context: AspectContext) => void | Promise<void>;\n    readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;\n    readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;\n    readonly finally?: (context: AspectContext) => void | Promise<void>;\n}"
     },
     {
+      "name": "CACHE_LOCK_MANAGER",
+      "kind": "value",
+      "signature": "export declare const CACHE_LOCK_MANAGER: any;"
+    },
+    {
+      "name": "CACHE_LOCK_MANAGER_PORT",
+      "kind": "value",
+      "signature": "export declare const CACHE_LOCK_MANAGER_PORT: InjectionToken<CacheLockManager>;"
+    },
+    {
       "name": "cacheInvalidationAspect",
       "kind": "value",
       "signature": "export declare const cacheInvalidationAspect: InjectableAspectFactory<CacheInvalidationStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
@@ -222,6 +242,46 @@
       "name": "CacheInvalidationStaticAspectConfig",
       "kind": "type",
       "signature": "export interface CacheInvalidationStaticAspectConfig {\n    readonly tags?: readonly string[];\n    readonly prefixes?: readonly string[];\n    readonly useTargetInvalidateTags?: boolean;\n}"
+    },
+    {
+      "name": "CacheLockHandle",
+      "kind": "type",
+      "signature": "export interface CacheLockHandle {\n    release(): void | Promise<void>;\n}"
+    },
+    {
+      "name": "CacheLockManager",
+      "kind": "type",
+      "signature": "export interface CacheLockManager {\n    tryAcquire(key: string, timeoutMs: number): Promise<CacheLockHandle | null>;\n}"
+    },
+    {
+      "name": "CacheLockTimeoutStrategy",
+      "kind": "type",
+      "signature": "export type CacheLockTimeoutStrategy = \"throw\" | \"bypass\" | \"serve-stale\";"
+    },
+    {
+      "name": "CacheTagDependencyMap",
+      "kind": "type",
+      "signature": "export type CacheTagDependencyMap = Readonly<Record<string, readonly string[]>>;"
+    },
+    {
+      "name": "CACHING_PROFILES",
+      "kind": "value",
+      "signature": "export declare const CACHING_PROFILES: any;"
+    },
+    {
+      "name": "CACHING_PROFILES_PORT",
+      "kind": "value",
+      "signature": "export declare const CACHING_PROFILES_PORT: InjectionToken<CachingProfileRegistry>;"
+    },
+    {
+      "name": "CachingProfileRegistry",
+      "kind": "type",
+      "signature": "export interface CachingProfileRegistry {\n    readonly profiles: Readonly<Record<string, Readonly<CachingProfileSpec>>>;\n    get(name: string): Readonly<CachingProfileSpec> | undefined;\n    has(name: string): boolean;\n}"
+    },
+    {
+      "name": "CachingProfileSpec",
+      "kind": "type",
+      "signature": "export interface CachingProfileSpec {\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryByMode;\n    readonly allowSharedPublicCache?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutStrategy;\n}"
     },
     {
       "name": "CAN_DEACTIVATE_METADATA",
@@ -257,6 +317,26 @@
       "name": "ClassProvider",
       "kind": "type",
       "signature": "export interface ClassProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useClass: Type<T> | ForwardRefFn<Type<T>>;\n    deps?: ProviderDep[];\n}"
+    },
+    {
+      "name": "Closed",
+      "kind": "value",
+      "signature": "export declare function Closed(options?: string | ClosedOptions): ClassDecorator;"
+    },
+    {
+      "name": "CLOSED_METADATA",
+      "kind": "value",
+      "signature": "export declare const CLOSED_METADATA = \"supacloud:closed\";"
+    },
+    {
+      "name": "ClosedMeta",
+      "kind": "type",
+      "signature": "export type ClosedMeta = Readonly<ClosedOptions>;"
+    },
+    {
+      "name": "ClosedOptions",
+      "kind": "type",
+      "signature": "export interface ClosedOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
     },
     {
       "name": "CodeMetricsThresholdsSpec",
@@ -359,6 +439,11 @@
       "signature": "export type CommandRuntimeMode = \"required\" | \"none\";"
     },
     {
+      "name": "compressLongCacheKey",
+      "kind": "value",
+      "signature": "export declare function compressLongCacheKey(key: string, maxKeyLength?: number): string;"
+    },
+    {
       "name": "computed",
       "kind": "value",
       "signature": "export declare function computed<T>(computation: () => T): Signal<T>;"
@@ -379,6 +464,11 @@
       "signature": "export type ContractDecoder<T> = (value: unknown) => T;"
     },
     {
+      "name": "ContractWhenConditionSpec",
+      "kind": "type",
+      "signature": "export interface ContractWhenConditionSpec {\n    readonly field: string;\n    readonly equals?: string | number | boolean | null;\n    readonly notEquals?: string | number | boolean | null;\n    readonly in?: readonly (string | number | boolean | null)[];\n}"
+    },
+    {
       "name": "Controller",
       "kind": "value",
       "signature": "export declare function Controller(pathOrOptions?: string | ControllerOptions): ClassDecorator;"
@@ -396,7 +486,7 @@
     {
       "name": "ControllerFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ControllerFabricVerifyRule {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly StaticAspectHttpMethod[];\n    readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, \"targets\">[];\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ControllerFabricVerifyRule {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly StaticAspectHttpMethod[];\n    readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, \"targets\">[];\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ControllerFabricWeaveRule",
@@ -434,6 +524,11 @@
       "signature": "export declare function createBearerAuthInterceptor(tokenOrGetter: string | (() => string | Promise<string>)): HttpInterceptorFn;"
     },
     {
+      "name": "createCachingProfileRegistry",
+      "kind": "value",
+      "signature": "export declare function createCachingProfileRegistry(profiles: Readonly<Record<string, CachingProfileSpec>>): CachingProfileRegistry;"
+    },
+    {
       "name": "createCommandAuthzAuthorizer",
       "kind": "value",
       "signature": "export declare function createCommandAuthzAuthorizer<TInvocation extends CommandRuntimeInvocation<CommandRuntimeDescriptor> = CommandRuntimeInvocation>(port: AuthzExplainPort, options: CommandAuthzAuthorizerOptions): CommandRuntimeAuthorizer<TInvocation>;"
@@ -454,9 +549,34 @@
       "signature": "export declare function createHeaderInterceptor(headers: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)): HttpInterceptorFn;"
     },
     {
+      "name": "createInMemoryCacheLockManager",
+      "kind": "value",
+      "signature": "export declare function createInMemoryCacheLockManager(): CacheLockManager;"
+    },
+    {
+      "name": "createLayeredReadCacheStore",
+      "kind": "value",
+      "signature": "export declare function createLayeredReadCacheStore(options: LayeredReadCacheStoreOptions): LayeredReadCacheStore;"
+    },
+    {
+      "name": "createPgRedisCacheStore",
+      "kind": "value",
+      "signature": "export declare function createPgRedisCacheStore(client: PgRedisClientLike, options?: PgRedisCacheStoreOptions): ReadCacheStore;"
+    },
+    {
       "name": "createRebacGuardAspect",
       "kind": "value",
       "signature": "export declare function createRebacGuardAspect(port: AuthzExplainPort, config?: RebacGuardAspectConfig): Aspect;"
+    },
+    {
+      "name": "createRequestMemoizeAspect",
+      "kind": "value",
+      "signature": "export declare function createRequestMemoizeAspect(options?: RequestMemoizeAspectOptions): Aspect;"
+    },
+    {
+      "name": "createRequestScopedMemoizer",
+      "kind": "value",
+      "signature": "export declare function createRequestScopedMemoizer<TScope extends object, TKey, TValue>(loader: (scope: TScope, key: TKey) => TValue | Promise<TValue>, serializeKey?: (key: TKey) => string): (scope: TScope, key: TKey) => Promise<TValue>;"
     },
     {
       "name": "createResourcePermissionGuard",
@@ -524,9 +644,19 @@
       "signature": "export declare function decodeHttpContract<T>(decode: ContractDecoder<T>, value: unknown, boundary: \"request\" | \"response\"): T;"
     },
     {
+      "name": "deepFreezeCacheSnapshot",
+      "kind": "value",
+      "signature": "export declare function deepFreezeCacheSnapshot<T>(value: T, seen?: any): T;"
+    },
+    {
       "name": "DEFAULT_EFFECT_ROUTE_POLICY",
       "kind": "value",
       "signature": "export declare const DEFAULT_EFFECT_ROUTE_POLICY: {\n    required: true;\n    dependencies: readonly [];\n    errors: readonly [];\n    retry: \"none\";\n};"
+    },
+    {
+      "name": "DEFAULT_MAX_CACHE_KEY_LENGTH",
+      "kind": "value",
+      "signature": "export declare const DEFAULT_MAX_CACHE_KEY_LENGTH = 128;"
     },
     {
       "name": "DEFAULT_SCOPE",
@@ -646,7 +776,7 @@
     {
       "name": "DiagnosticSuppressionDeclaration",
       "kind": "type",
-      "signature": "export interface DiagnosticSuppressionDeclaration {\n    readonly code: string;\n    readonly reason: string;\n}"
+      "signature": "export interface DiagnosticSuppressionDeclaration {\n    readonly code: string;\n    readonly reason: string;\n    readonly target?: string;\n}"
     },
     {
       "name": "DiscriminatedSseOutput",
@@ -732,6 +862,11 @@
       "name": "ExistingProvider",
       "kind": "type",
       "signature": "export interface ExistingProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useExisting: Token<T>;\n}"
+    },
+    {
+      "name": "expandTransitiveCacheTags",
+      "kind": "value",
+      "signature": "export declare function expandTransitiveCacheTags(rootTags: readonly string[], tagDependencies?: CacheTagDependencyMap): string[];"
     },
     {
       "name": "extractCacheScopeIdentity",
@@ -894,6 +1029,11 @@
       "signature": "export declare const Get: any;"
     },
     {
+      "name": "getClosedMeta",
+      "kind": "value",
+      "signature": "export declare function getClosedMeta(target: object): ClosedMeta | undefined;"
+    },
+    {
       "name": "getCommandMeta",
       "kind": "value",
       "signature": "export declare function getCommandMeta(target: object): CommandMeta | undefined;"
@@ -932,6 +1072,11 @@
       "name": "getInjectParams",
       "kind": "value",
       "signature": "export declare function getInjectParams(target: object): Record<number, Token>;"
+    },
+    {
+      "name": "getInternalMeta",
+      "kind": "value",
+      "signature": "export declare function getInternalMeta(target: object): InternalMeta | undefined;"
     },
     {
       "name": "getJobMeta",
@@ -1089,6 +1234,21 @@
       "signature": "export interface HttpRequestPayload {\n    method: string;\n    url: string;\n    headers: Record<string, string>;\n    body?: unknown;\n    context?: HttpContext;\n    replay?: HttpReplayPolicy;\n    signal?: AbortSignal;\n}"
     },
     {
+      "name": "Immutable",
+      "kind": "value",
+      "signature": "export declare function Immutable(): ClassDecorator;"
+    },
+    {
+      "name": "IMMUTABLE_TYPE_METADATA",
+      "kind": "value",
+      "signature": "export declare const IMMUTABLE_TYPE_METADATA: unique symbol;"
+    },
+    {
+      "name": "ImmutableValue",
+      "kind": "type",
+      "signature": "export interface ImmutableValue {\n    readonly __supacloudImmutableBrand?: true;\n}"
+    },
+    {
       "name": "InferAspectDepsTuple",
       "kind": "type",
       "signature": "export type InferAspectDepsTuple<TDeps extends readonly ProviderDep[]> = {\n    readonly [K in keyof TDeps]: InferAspectDepValue<TDeps[K]>;\n};"
@@ -1181,12 +1341,12 @@
     {
       "name": "InjectableMeta",
       "kind": "type",
-      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n    experimental?: string;\n}"
+      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n    experimental?: string;\n    internal?: InternalMeta;\n}"
     },
     {
       "name": "InjectableOptions",
       "kind": "type",
-      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n    experimental?: string;\n}"
+      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n    experimental?: string;\n    internal?: boolean | string | InternalOptions;\n}"
     },
     {
       "name": "InjectionToken",
@@ -1201,7 +1361,37 @@
     {
       "name": "InlineContractFieldRule",
       "kind": "type",
-      "signature": "export interface InlineContractFieldRule {\n    readonly path: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly required?: boolean;\n    readonly notEmpty?: boolean;\n    readonly trimmed?: boolean;\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly min?: number;\n    readonly max?: number;\n    readonly exclusiveMin?: number;\n    readonly exclusiveMax?: number;\n    readonly multipleOf?: number;\n    readonly integer?: boolean;\n    readonly positive?: boolean;\n    readonly nonNegative?: boolean;\n    readonly email?: boolean;\n    readonly uuid?: boolean;\n    readonly url?: boolean;\n    readonly phone?: boolean;\n    readonly uniqueItems?: boolean;\n    readonly pattern?: string;\n    readonly oneOf?: readonly (string | number | boolean)[];\n    readonly notOneOf?: readonly (string | number | boolean)[];\n    readonly lessThanField?: string;\n    readonly lessThanOrEqualField?: string;\n    readonly greaterThanField?: string;\n    readonly greaterThanOrEqualField?: string;\n    readonly equalsField?: string;\n    readonly notEqualsField?: string;\n    readonly message?: string;\n}"
+      "signature": "export interface InlineContractFieldRule {\n    readonly path: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly required?: boolean;\n    readonly notEmpty?: boolean;\n    readonly trimmed?: boolean;\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly min?: number;\n    readonly max?: number;\n    readonly exclusiveMin?: number;\n    readonly exclusiveMax?: number;\n    readonly multipleOf?: number;\n    readonly integer?: boolean;\n    readonly positive?: boolean;\n    readonly nonNegative?: boolean;\n    readonly email?: boolean;\n    readonly uuid?: boolean;\n    readonly url?: boolean;\n    readonly phone?: boolean;\n    readonly luhn?: boolean;\n    readonly isoDateTime?: boolean;\n    readonly uniqueItems?: boolean;\n    readonly pattern?: string;\n    readonly oneOf?: readonly (string | number | boolean)[];\n    readonly notOneOf?: readonly (string | number | boolean)[];\n    readonly lessThanField?: string;\n    readonly lessThanOrEqualField?: string;\n    readonly greaterThanField?: string;\n    readonly greaterThanOrEqualField?: string;\n    readonly equalsField?: string;\n    readonly notEqualsField?: string;\n    readonly when?: ContractWhenConditionSpec;\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "InMemoryReadCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface InMemoryReadCacheStoreOptions {\n    readonly now?: () => number;\n    readonly freezeSnapshots?: boolean;\n}"
+    },
+    {
+      "name": "Internal",
+      "kind": "value",
+      "signature": "export declare function Internal(options?: string | InternalOptions): ClassDecorator;"
+    },
+    {
+      "name": "INTERNAL_METADATA",
+      "kind": "value",
+      "signature": "export declare const INTERNAL_METADATA = \"supacloud:internal\";"
+    },
+    {
+      "name": "InternalBoundaryRole",
+      "kind": "type",
+      "signature": "export type InternalBoundaryRole = \"controller\" | \"command\" | \"job\" | \"provider\" | \"aspect\";"
+    },
+    {
+      "name": "InternalMeta",
+      "kind": "type",
+      "signature": "export type InternalMeta = Readonly<InternalOptions>;"
+    },
+    {
+      "name": "InternalOptions",
+      "kind": "type",
+      "signature": "export interface InternalOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly allowBoundaries?: readonly InternalBoundaryRole[];\n    readonly allowReferenceKinds?: readonly ArchitectureReferenceKind[];\n}"
     },
     {
       "name": "isCancellationError",
@@ -1232,6 +1422,11 @@
       "name": "isForwardRef",
       "kind": "value",
       "signature": "export declare function isForwardRef(fn: unknown): fn is ForwardRefFn;"
+    },
+    {
+      "name": "isImmutableType",
+      "kind": "value",
+      "signature": "export declare function isImmutableType(target: unknown): boolean;"
     },
     {
       "name": "isPlatformBrowser",
@@ -1339,6 +1534,21 @@
       "signature": "export declare class JsonPipe implements PipeTransform<unknown, string> {\n    transform(value: unknown, space?: number): string;\n}"
     },
     {
+      "name": "LayeredCacheReadPreference",
+      "kind": "type",
+      "signature": "export type LayeredCacheReadPreference = \"prefer-primary\" | \"prefer-replica\";"
+    },
+    {
+      "name": "LayeredReadCacheStore",
+      "kind": "type",
+      "signature": "export interface LayeredReadCacheStore extends ReadCacheStore {\n    readonly l1MaxTtlSeconds: number;\n    readonly readPreference: LayeredCacheReadPreference;\n    readonly invalidationMaxConcurrency: number;\n    readonly tagDependencies: Readonly<Record<string, readonly string[]>>;\n}"
+    },
+    {
+      "name": "LayeredReadCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface LayeredReadCacheStoreOptions {\n    readonly l1: ReadCacheStore;\n    readonly l2: ReadCacheStore;\n    readonly l1MaxTtlSeconds?: number;\n    readonly readPreference?: LayeredCacheReadPreference;\n    readonly populateL1OnL2Hit?: boolean;\n    readonly tagDependencies?: CacheTagDependencyMap;\n    readonly invalidationMaxConcurrency?: number;\n    readonly onL2Read?: (key: string, readPreference: LayeredCacheReadPreference) => void;\n}"
+    },
+    {
       "name": "LifecycleHooks",
       "kind": "type",
       "signature": "export type LifecycleHooks = Partial<OnInit & OnDestroy>;"
@@ -1444,6 +1654,11 @@
       "signature": "export interface ModuleFabricSpec {\n    readonly importers?: ModuleFabricImporterRule;\n    readonly verify?: ModuleFabricVerifyRule;\n    readonly weave?: readonly ModuleFabricWeaveRule[];\n}"
     },
     {
+      "name": "ModuleFabricSyntaxPatternRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricSyntaxPatternRule {\n    readonly id?: string;\n    readonly pattern: string;\n    readonly where?: Readonly<Record<string, string>>;\n    readonly replaceWith?: string;\n    readonly allowFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n    readonly suggestion?: string;\n}"
+    },
+    {
       "name": "ModuleFabricVerifyCacheGovernanceRule",
       "kind": "type",
       "signature": "export interface ModuleFabricVerifyCacheGovernanceRule {\n    readonly requireTenantVary?: boolean;\n    readonly requireTagClosure?: boolean;\n}"
@@ -1471,7 +1686,7 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];\n    readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
@@ -1584,6 +1799,16 @@
       "signature": "export declare function permissionGrantSatisfies(granted: readonly string[], required: string, implies?: Readonly<Record<string, readonly string[]>>): boolean;"
     },
     {
+      "name": "PgRedisCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface PgRedisCacheStoreOptions {\n    readonly clusterHashTag?: string;\n    readonly writeRetryAttempts?: number;\n    readonly writeRetryDelayMs?: number;\n}"
+    },
+    {
+      "name": "PgRedisClientLike",
+      "kind": "type",
+      "signature": "export interface PgRedisClientLike {\n    get(key: string): Promise<string | null>;\n    set(key: string, value: string, options?: {\n        ex?: number;\n    }): Promise<unknown>;\n    del?(...keys: string[]): Promise<unknown>;\n    sadd?(key: string, ...members: string[]): Promise<unknown>;\n    smembers?(key: string): Promise<readonly string[]>;\n}"
+    },
+    {
       "name": "Pipe",
       "kind": "value",
       "signature": "export declare function Pipe(options: PipeMetadata): ClassDecorator;"
@@ -1627,6 +1852,11 @@
       "name": "Post",
       "kind": "value",
       "signature": "export declare const Post: any;"
+    },
+    {
+      "name": "profileReadCacheAspect",
+      "kind": "value",
+      "signature": "export declare const profileReadCacheAspect: InjectableAspectFactory<ReadCacheStaticAspectConfig | void, readonly [\n    typeof READ_CACHE_STORE_PORT,\n    {\n        readonly token: typeof CACHING_PROFILES;\n        readonly optional: true;\n    },\n    {\n        readonly token: typeof CACHE_LOCK_MANAGER;\n        readonly optional: true;\n    }\n]>;"
     },
     {
       "name": "provideAppInitializer",
@@ -1734,9 +1964,29 @@
       "signature": "export declare const readCacheAspect: InjectableAspectFactory<ReadCacheStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
     },
     {
+      "name": "ReadCacheErrorHandler",
+      "kind": "type",
+      "signature": "export type ReadCacheErrorHandler = (error: unknown, operation: ReadCacheErrorOperation, cacheKey: string) => void;"
+    },
+    {
+      "name": "ReadCacheErrorOperation",
+      "kind": "type",
+      "signature": "export type ReadCacheErrorOperation = \"get\" | \"set\" | \"registerTags\";"
+    },
+    {
       "name": "ReadCacheStaticAspectConfig",
       "kind": "type",
-      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly ttlSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n}"
+      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly profile?: string;\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutStrategy;\n}"
+    },
+    {
+      "name": "ReadCacheStore",
+      "kind": "type",
+      "signature": "export interface ReadCacheStore {\n    get(key: string): Promise<unknown | undefined>;\n    set(key: string, value: unknown, ttlSeconds: number): Promise<void>;\n    delete?(key: string): Promise<void>;\n    deleteByPrefix?(prefix: string): Promise<number>;\n    registerTags?(key: string, tags: readonly string[]): Promise<void>;\n    invalidateTag?(tag: string): Promise<number>;\n}"
+    },
+    {
+      "name": "ReadCacheStoreErrorStrategy",
+      "kind": "type",
+      "signature": "export type ReadCacheStoreErrorStrategy = \"bypass\" | \"throw\";"
     },
     {
       "name": "ReadCacheVaryBy",
@@ -1772,6 +2022,21 @@
       "name": "REQUEST_CONTEXT",
       "kind": "value",
       "signature": "export declare const REQUEST_CONTEXT: any;"
+    },
+    {
+      "name": "requestMemoizeAspect",
+      "kind": "value",
+      "signature": "export declare const requestMemoizeAspect: InjectableAspectFactory<RequestMemoizeStaticAspectConfig | void, readonly []>;"
+    },
+    {
+      "name": "RequestMemoizeAspectOptions",
+      "kind": "type",
+      "signature": "export interface RequestMemoizeAspectOptions {\n    readonly namespace?: string;\n    readonly keyFn?: (context: AspectContext) => string;\n    readonly fallbackKeyBuilder?: (namespace: string, input: unknown) => string;\n    readonly singleflight?: boolean;\n    readonly shouldMemoize?: (result: unknown) => boolean;\n}"
+    },
+    {
+      "name": "RequestMemoizeStaticAspectConfig",
+      "kind": "type",
+      "signature": "export interface RequestMemoizeStaticAspectConfig {\n    readonly namespace?: string;\n    readonly singleflight?: boolean;\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n}"
     },
     {
       "name": "REQUIRE_PERMISSION_METADATA",
@@ -2184,6 +2449,11 @@
       "signature": "export type StaticAspectHttpMethod = \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";"
     },
     {
+      "name": "StaticAspectInternalMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectInternalMeta {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly allowBoundaries?: readonly (\"controller\" | \"command\" | \"job\" | \"provider\" | \"aspect\")[];\n    readonly allowReferenceKinds?: readonly (\"module-import\" | \"di-inject\" | \"value-import\" | \"type-import\" | \"new-instantiation\" | \"inheritance\")[];\n}"
+    },
+    {
       "name": "StaticAspectJsonPrimitive",
       "kind": "type",
       "signature": "export type StaticAspectJsonPrimitive = string | number | boolean | null;"
@@ -2196,7 +2466,7 @@
     {
       "name": "StaticAspectMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n    readonly optionsStrategy?: StaticAspectOptionsStrategy;\n    readonly inheritable?: boolean;\n    readonly experimental?: string;\n    readonly stateful?: StaticAspectStatefulMeta;\n}"
+      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n    readonly optionsStrategy?: StaticAspectOptionsStrategy;\n    readonly inheritable?: boolean;\n    readonly experimental?: string;\n    readonly internal?: boolean | string | StaticAspectInternalMeta;\n    readonly stateful?: StaticAspectStatefulMeta;\n}"
     },
     {
       "name": "StaticAspectOptionsStrategy",
@@ -2231,7 +2501,7 @@
     {
       "name": "StaticAspectTargetMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n    readonly transaction?: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags?: readonly string[];\n    readonly invalidateTags?: readonly string[];\n}"
+      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n    readonly transaction?: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags?: readonly string[];\n    readonly invalidateTags?: readonly string[];\n    readonly compiledCacheKey?: (input: unknown) => string;\n}"
     },
     {
       "name": "stripTrailingSlash",

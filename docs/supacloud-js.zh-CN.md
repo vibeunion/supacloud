@@ -8,8 +8,8 @@ SupaCloud 官方客户端库以无侵入分层方式构建在 `@supabase/supabas
 
 | 包名 / 子路径 | 核心职责 |
 | --- | --- |
-| `@supabase/supabase-js` | GoTrue 会话、Postrust REST、Storage 上传与 Realtime WebSocket 标准客户端 |
-| `@supacloud/js`（根入口） | `createSupaCloudClient({ supabase })`：后台异步任务（`tasks`）、PGMQ 队列（`queues`）、生命周期 Webhook、国内 OAuth 辅助方法以及带签名的图片/PDF 渲染 URL 构造器（`storage.pdf`） |
+| `@supabase/supabase-js` | Supabase / FerrisKey OIDC 会话、Postrust REST、Storage 上传与 Realtime WebSocket 标准客户端 |
+| `@supacloud/js`（根入口） | `createSupaCloudClient({ supabase })` 与 `SupaCloudFerrisKeyOidcClient`：多 Realm FerrisKey OIDC PKCE/RFC 8693 客户端、后台异步任务（`tasks`）、PGMQ 队列（`queues`）、生命周期 Webhook、国内 OAuth 辅助方法、`pgvector` 编解码器以及带签名的图片/PDF 渲染 URL 构造器（`storage.pdf`） |
 | `@supacloud/js/task-events` | WebSocket `/ws/tasks` 任务进度流客户端（内置有界自动重连） |
 | `@supacloud/js/contracts` & `./query` | 生成客户端共享响应信封、`Idempotency-Key` 辅助类型与缓存标签描述符 |
 | `@supacloud/js/realtime` & `./reactive` | 强类型 Realtime 频道辅助工具与响应式流适配器 |

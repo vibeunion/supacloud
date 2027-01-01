@@ -61,7 +61,7 @@
 - **触发条件**：逻辑还原或自动化异机恢复演练未通过 Schema、校验和或健康探针验收。
 - **排查与恢复步骤**：
   1. 确保现网 DNS 与 Pingap 路由严禁切往任何未完成验收的还原目标。
-  2. 审阅还原回执中的偏差明细，核对 `SECRETS_ENCRYPTION_KEY` 一致性、PostgreSQL 19 扩展版本（`pgvector`、`pgmq`、`wal2json`）及 S3 对象计数后，在干净库上重新执行还原。
+  2. 审阅还原回执中的偏差明细，核对 `SECRETS_ENCRYPTION_KEY` 一致性、PostgreSQL 19 扩展版本（`pgvector`、`pgmq`）及内置 `pgoutput` 逻辑复制配置与 S3 对象计数后，在干净库上重新执行还原。
 
 <a id="log-ingestion-delay"></a>
 ### 日志入库与外部投递延迟（`#log-ingestion-delay`）
@@ -96,15 +96,15 @@
 - **排查与恢复步骤**：
   1. 访问 `http://127.0.0.1:4000/healthcheck` 检查活跃连接数、订阅主题与高频广播租户。
   2. 收窄过宽的 PostgreSQL CDC 逻辑复制发布范围，或降低高频频道单条负载扇出，使弱网移动端/浏览器客户端及时消费。
-  3. 若正常客户端亦出现网关侧异常丢包增长，按第 3 节第 1 条执行 Realtime 容器引擎紧急回退。
+  3. 若正常客户端亦出现网关侧异常丢包或 `pgoutput` 复制槽停滞，按第 3 节第 1 条执行复制槽巡检与网关恢复。
 
 ## 3. 五大高频线上故障三命令紧急止血单
 
-### 1. Realtime `:4000` 异常 → 显式回退至容器引擎
+### 1. Realtime `:4000` 异常 → `pgoutput` 逻辑复制槽巡检与网关重启恢复
 
 ```bash
-sudo sed -i 's/^SUPACLOUD_REALTIME_ENGINE=.*/SUPACLOUD_REALTIME_ENGINE=container/' /etc/supabase/install.env
-sudo systemctl restart supacloud-realtime.service
+sudo -u postgres psql -c "SELECT slot_name, plugin, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal FROM pg_replication_slots;"
+sudo systemctl restart supacloud-realtime-gateway.service
 curl -fsS http://127.0.0.1:4000/healthcheck
 ```
 

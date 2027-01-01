@@ -782,6 +782,7 @@ export function createSupabaseAuthAuthority(options: {
           authorization: authHeader,
           apikey: options.anonKey,
         },
+        signal: request.signal,
       });
       if (!res.ok) return null;
       const payload: unknown = await res.json().catch(() => null);

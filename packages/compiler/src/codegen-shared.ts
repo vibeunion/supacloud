@@ -77,6 +77,8 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateRlsMatrixTests?: boolean;
   /** Emit compact (<4KB) AI navigation digest in .supacloud/ai-digest.md. */
   generateAiDigest?: boolean;
+  /** Emit build-time persistent aspect introspection index in .supacloud/aspects.introspection.json. */
+  generateAspectIntrospection?: boolean;
   /** Emit finite state machine transition guards in fsm.ts. */
   generateFsm?: boolean;
   /** Emit typed pgvector + FTS RRF hybrid search client in hybrid-search.ts. */

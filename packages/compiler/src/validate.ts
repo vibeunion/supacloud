@@ -17,8 +17,10 @@ import { findClosestMatch } from "./util";
 import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, expandCanonicalTokenAliases, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
 import { validateInfraOperationContracts } from "./infra-governance";
+import { validateExperimentalDependencies, validateInternalDependencies } from "./internal-visibility";
 import { validateRebacOperationContracts } from "./rebac-governance";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
+import { validatePlatformRequirements } from "./platform-requirements";
 
 export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: string }> = {
   "circular-dependency": { code: "SC1001", docsUrl: "https://supacloud.dev/errors/SC1001" },
@@ -277,18 +279,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-mutable-closure-state"] = {
   code: "SC4051",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4051`,
 };
-COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = {
-  code: "SC4052",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052`,
-};
-COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = {
-  code: "SC4053",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053`,
-};
-COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = {
-  code: "SC4054",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054`,
-};
+COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = { code: "SC4052", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052` };
+COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = { code: "SC4053", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053` };
+COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = { code: "SC4054", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054` };
+COMPILER_DIAGNOSTIC_CODES["internal-dependency-usage"] = { code: "SC4257", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4257` };
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
@@ -325,18 +319,18 @@ COMPILER_DIAGNOSTIC_CODES["arch-code-metrics-threshold"] = {
   code: "SC4249",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4249`,
 };
-COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"] = {
-  code: "SC4250",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4250`,
-};
-COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"] = {
-  code: "SC4251",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4251`,
-};
+COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"] = { code: "SC4250", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4250` };
+COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"] = { code: "SC4251", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4251` };
 COMPILER_DIAGNOSTIC_CODES["arch-implement-contract"] = { code: "SC4252", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4252` };
 COMPILER_DIAGNOSTIC_CODES["arch-forbid-legacy-aot-package"] = { code: "SC4253", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4253` };
 COMPILER_DIAGNOSTIC_CODES["aot-polymorphic-object-shape"] = { code: "SC4254", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4254` };
 COMPILER_DIAGNOSTIC_CODES["linq-missing-composite-index"] = { code: "SC4255", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4255` };
+COMPILER_DIAGNOSTIC_CODES["arch-syntax-pattern-violation"] = { code: "SC4256", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4256` };
+COMPILER_DIAGNOSTIC_CODES["internal-only-implement-violation"] = { code: "SC4258", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4258` };
+COMPILER_DIAGNOSTIC_CODES["cache-key-field-violation"] = { code: "SC4055", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4055` };
+COMPILER_DIAGNOSTIC_CODES["invalid-cache-profile"] = { code: "SC4056", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4056` };
+COMPILER_DIAGNOSTIC_CODES["cache-tag-dependency-cycle"] = { code: "SC4057", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4057` };
+COMPILER_DIAGNOSTIC_CODES["unsupported-platform-matrix"] = { code: "SC4058", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4058` };
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = { code: "SC6014", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014` };
 COMPILER_DIAGNOSTIC_CODES["contract-invalid-rule"] = { code: "SC6015", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6015` };
 
@@ -391,6 +385,11 @@ export function validateGraph(
 
   let moduleBoundaries: ModuleBoundaryRule[] | undefined;
   if (typeof options === "object") {
+    if (options.platformRequirements) {
+      diagnostics.push(
+        ...validatePlatformRequirements(options.platformRequirements, options.platformActuals),
+      );
+    }
     try {
       moduleBoundaries = resolveModuleBoundaries({
         ...(options.moduleBoundaryPreset ? { preset: options.moduleBoundaryPreset } : {}),
@@ -1497,119 +1496,8 @@ export function validateGraph(
     const modDir = normMod.slice(0, slashIdx + 1);
     return normCand.startsWith(modDir);
   };
-  const consumerAllowsExperimental = (
-    consumer: ModuleNode,
-    identifiers: readonly (string | undefined)[],
-  ): boolean => {
-    const allow = consumer.allowExperimental;
-    if (!allow || allow.length === 0) return false;
-    if (allow.includes("*")) return true;
-    return identifiers.some((id) => Boolean(id && allow.includes(id)));
-  };
-
-  const reportedExperimentalPairs = new Set<string>();
-  for (const targetModule of graph.modules) {
-    if (!targetModule.experimental) continue;
-    for (const edge of collectModuleConsumers(graph, targetModule)) {
-      const consumer = edge.consumer;
-      if (consumer.className === "SupaCloudRootProviders") continue;
-      if (consumerAllowsExperimental(consumer, [targetModule.name, targetModule.className])) continue;
-      const pairKey = `mod:${consumer.name}->${targetModule.name}`;
-      if (reportedExperimentalPairs.has(pairKey)) continue;
-      reportedExperimentalPairs.add(pairKey);
-      error(
-        "experimental-dependency-usage",
-        `Module "${consumer.name}" depends on experimental module "${targetModule.name}" (${targetModule.experimental}) without opting in via allowExperimental.`,
-        consumer.file,
-        consumer.line,
-        `Add allowExperimental: [${JSON.stringify(targetModule.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
-        {
-          type: "allow_experimental_dependency",
-          targetFile: consumer.file,
-          targetModule: consumer.name,
-          dependency: targetModule.name,
-        },
-      );
-    }
-  }
-
-  for (const consumer of graph.modules) {
-    if (consumer.className === "SupaCloudRootProviders") continue;
-    const checkExperimentalDep = (
-      token: string,
-      scope: Scope,
-      flags: { self?: boolean; skipSelf?: boolean },
-      ownerFile: string,
-      ownerLine?: number,
-    ): void => {
-      const res = resolveDependency(graph, consumer, token, scope, flags);
-      if (res.kind !== "provider") return;
-      const targetProv = res.target.provider;
-      const targetMod = res.target.module;
-      if (!targetProv.experimental) return;
-      if (targetMod.name === consumer.name) return;
-      if (targetMod.className === "SupaCloudRootProviders" && isSameFeatureDirectory(consumer.file, targetProv.file)) {
-        return;
-      }
-      if (consumerAllowsExperimental(consumer, [targetProv.token, targetProv.useClass, targetMod.name, targetMod.className])) {
-        return;
-      }
-      const pairKey = `prov:${consumer.name}->${targetProv.token}`;
-      if (reportedExperimentalPairs.has(pairKey)) return;
-      reportedExperimentalPairs.add(pairKey);
-      error(
-        "experimental-dependency-usage",
-        `Module "${consumer.name}" injects experimental provider "${targetProv.token}" (${targetProv.experimental}) from "${targetMod.name}" without opting in via allowExperimental.`,
-        ownerFile,
-        ownerLine,
-        `Add allowExperimental: [${JSON.stringify(targetProv.token)}] to @Module("${consumer.name}") to explicitly opt in.`,
-        {
-          type: "allow_experimental_dependency",
-          targetFile: consumer.file,
-          targetModule: consumer.name,
-          dependency: targetProv.token,
-        },
-      );
-    };
-
-    for (const owner of [...consumer.providers, ...consumer.controllers]) {
-      const ownerLine = "line" in owner ? owner.line : undefined;
-      for (const [idx, dep] of owner.deps.entries()) {
-        checkExperimentalDep(dep, owner.scope, dependencyFlags(owner, dep, idx), owner.file, ownerLine);
-      }
-      if ("useExisting" in owner && owner.useExisting) {
-        checkExperimentalDep(owner.useExisting, owner.scope, {}, owner.file, ownerLine);
-      }
-    }
-
-    for (const aspect of collectModuleWovenAspects(consumer)) {
-      const aspectScope = aspect.diScope ?? "application";
-      for (const [idx, dep] of (aspect.deps ?? []).entries()) {
-        checkExperimentalDep(dep, aspectScope, dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, idx), consumer.file, consumer.line);
-      }
-      if (!aspect.experimental) continue;
-      const aspectLocalFile = aspect.file ?? (aspect.importPath ? `${aspect.importPath}.ts` : undefined);
-      const isSameModuleAspect = aspect.importModule === undefined && isSameFeatureDirectory(consumer.file, aspectLocalFile);
-      if (isSameModuleAspect) continue;
-      if (consumerAllowsExperimental(consumer, [aspect.name, aspect.importModule])) continue;
-      const pairKey = `asp:${consumer.name}->${aspect.name}`;
-      if (reportedExperimentalPairs.has(pairKey)) continue;
-      reportedExperimentalPairs.add(pairKey);
-      error(
-        "experimental-dependency-usage",
-        `Module "${consumer.name}" weaves experimental aspect "${aspect.name}" (${aspect.experimental}) without opting in via allowExperimental.`,
-        consumer.file,
-        consumer.line,
-        `Add allowExperimental: [${JSON.stringify(aspect.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
-        {
-          type: "allow_experimental_dependency",
-          targetFile: consumer.file,
-          targetModule: consumer.name,
-          dependency: aspect.name,
-        },
-      );
-    }
-  }
+  diagnostics.push(...validateExperimentalDependencies(graph, COMPILER_ERROR_DOCS_PREFIX));
+  diagnostics.push(...validateInternalDependencies(graph, COMPILER_ERROR_DOCS_PREFIX));
 
   // Angular Ivy-style Tree-Shaking: Detect unreferenced root providers
   const referencedTokens = new Set<string>();
