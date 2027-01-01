@@ -548,7 +548,7 @@ const __ISO_DT_RE = /^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\
 function __checkLuhn(raw: string): boolean {
   const cleaned = raw.replace(/[\\s-]+/g, "");
   if (cleaned.length < 12 || cleaned.length > 19 || !/^\\d+$/.test(cleaned)) return false;
-  let sum = 0, alt = false;
+  let sum: number = 0, alt: boolean = false;
   for (let i = cleaned.length - 1; i >= 0; i -= 1) {
     let d = cleaned.charCodeAt(i) - 48;
     if (alt) { d *= 2; if (d > 9) d -= 9; }

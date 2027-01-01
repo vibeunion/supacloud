@@ -562,6 +562,14 @@ export async function scanRoslynFlowAndImmutabilitySemantics(
       const sym = await checker.getSymbolAtLocation(root);
       const decls = sym ? await ts.declarationsOf(sym) : [];
       if (decls.some((d) => boundaryParamDecls.has(d))) {
+        let firstProp: string | undefined;
+        let cursor = unwrappedTarget;
+        while (ts.isPropertyAccessExpression(cursor) || ts.isElementAccessExpression(cursor)) {
+          if (ts.isPropertyAccessExpression(cursor)) firstProp = cursor.name.text;
+          cursor = unwrapExpr(cursor.expression);
+        }
+        const rootType = await checker.getTypeAtLocation(root);
+        if (firstProp === "set" && checker.getPropertyOfType(rootType, "set")) return undefined;
         return `immutable boundary input "${root.text}"`;
       }
       const rootType = await checker.getTypeAtLocation(root);
