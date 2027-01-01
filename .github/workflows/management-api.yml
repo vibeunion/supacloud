@@ -558,7 +558,7 @@ jobs:
       - name: Build Rust app-compiler and opsd
         if: ${{ matrix.name == 'App Compiler' }}
         run: |
-          cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-app-compiler
+          cargo build --release --locked --manifest-path crates/Cargo.toml -p supacloud-app-compiler
           cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
 
       - name: Test package
@@ -664,7 +664,7 @@ jobs:
           shared-key: rust-workspace-check
 
       - name: Build Rust app-compiler engine
-        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-app-compiler
+        run: cargo build --release --locked --manifest-path crates/Cargo.toml -p supacloud-app-compiler
 
       - name: Verify native command and Workflow boundaries
         env:
