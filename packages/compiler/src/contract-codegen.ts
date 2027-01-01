@@ -64,6 +64,7 @@ export interface ContractFieldRuleSpec {
 
 export interface ContractValidatorSpec {
   readonly name: string;
+  readonly phase?: "precondition" | "postcondition";
   readonly fields: readonly ContractFieldRuleSpec[];
   readonly knownPaths?: readonly string[];
   /** Optional explicit primitive field types keyed by contract path (verified for SC6015 rule-type compatibility). */
@@ -629,7 +630,10 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
   const validRules: ContractFieldRuleSpec[] = [];
   const knownSet = spec.knownPaths ? new Set(spec.knownPaths) : null;
 
-  for (const rule of spec.fields) {
+  for (const rawRule of spec.fields) {
+    const rule: ContractFieldRuleSpec = spec.phase !== undefined && rawRule.phase === undefined
+      ? { ...rawRule, phase: spec.phase }
+      : rawRule;
     if (!PATH_RE.test(rule.path)) {
       diagnostics.push({
         severity: "error",

@@ -280,9 +280,9 @@ export class OrdersModule {}
     ).toEqual(["tenant", "cases", "cases:list"]);
 
     await layered.set("k:list", { rows: [1, 2] }, 60);
-    await layered.registerTags("k:list", ["cases:list"]);
+    await layered.registerTags!("k:list", ["cases:list"]);
     await layered.set("k:detail", { id: 1 }, 60);
-    await layered.registerTags("k:detail", ["cases:detail"]);
+    await layered.registerTags!("k:detail", ["cases:detail"]);
 
     // Hot L1 hit does not touch L2
     expect(await layered.get("k:list")).toEqual({ rows: [1, 2] });
@@ -294,7 +294,7 @@ export class OrdersModule {}
     expect(l2Reads).toEqual([{ key: "k:list", pref: "prefer-primary" }]);
 
     // Invalidating root "tenant" cascades through "cases" -> ["cases:list", "cases:detail"] across both L2 and L1
-    const evicted = await layered.invalidateTag("tenant");
+    const evicted = await layered.invalidateTag!("tenant");
     expect(evicted).toBeGreaterThanOrEqual(2);
     expect(await layered.get("k:list")).toBeUndefined();
     expect(await layered.get("k:detail")).toBeUndefined();

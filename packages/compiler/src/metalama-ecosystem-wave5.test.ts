@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   AspectExecutionError,
+  type AspectContext,
+} from "../../app/src/aspect";
+import {
   CACHE_LOCK_MANAGER,
   CACHING_PROFILES,
   READ_CACHE_STORE,
@@ -13,7 +16,6 @@ import {
   createInMemoryReadCacheStore,
   createReadCacheAspect,
   profileReadCacheAspect,
-  type AspectContext,
   type CacheLockHandle,
   type CacheLockManager,
 } from "../../app/src/aspects";
@@ -88,7 +90,10 @@ function makeRouteContext(name: string, input: unknown = { id: "item-1" }): Aspe
     input,
     requestContext: { tenantId: "t-acme", principalId: "u-1" },
     target: {
+      kind: "route",
+      name,
       module: "CatalogModule",
+      moduleTags: [],
       httpMethod: "GET",
       routePath: "/catalog/items",
     },

@@ -5,16 +5,16 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   Immutable,
-  READ_CACHE_STORE,
   type ImmutableValue,
   createRequestMemoizeAspect,
   createRequestScopedMemoizer,
   requestMemoizeAspect,
-} from "@supacloud/app";
+} from "../../app/src/memoization";
 import {
+  READ_CACHE_STORE,
   createInMemoryReadCacheStore,
   createReadCacheAspect,
-} from "@supacloud/app/aspects";
+} from "../../app/src/aspects";
 import { compileProject } from "./compile";
 import { renderContractsModule } from "./contract-codegen";
 import { applyDiagnosticFix } from "./fixes";
@@ -217,6 +217,7 @@ export class OrdersModule {}
   test("Feature 2 (SC6016): @Immutable() & ImmutableValue deep boundary immutability analyzer blocks in-place mutations while permitting constructor init & pure copies", async () => {
     @Immutable()
     class RuntimeCheckDto implements ImmutableValue {
+      declare readonly __supacloudImmutableBrand?: true;
       readonly amount: number;
       constructor(amount: number) {
         this.amount = amount;

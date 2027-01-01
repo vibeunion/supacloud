@@ -4,17 +4,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   DEFAULT_MAX_CACHE_KEY_LENGTH,
-  Internal,
-  READ_CACHE_STORE,
   applyCacheSchemaVersion,
   compressLongCacheKey,
   deepFreezeCacheSnapshot,
-  type ReadCacheStore,
-} from "@supacloud/app";
+} from "../../app/src/memoization";
+import { Internal } from "../../app/src/decorators";
 import {
+  READ_CACHE_STORE,
+  type ReadCacheStore,
   createInMemoryReadCacheStore,
   createReadCacheAspect,
-} from "@supacloud/app/aspects";
+} from "../../app/src/aspects";
 import {
   type AspectIntrospectionManifest,
   formatAspectIntrospectionText,
@@ -124,7 +124,7 @@ describe("Metalama Ecosystem & Roslyn NetAnalyzers Wave 3 — Full Non-Invasive 
     expect(Object.isFrozen(frozenObj.nested.items)).toBe(true);
 
     const l1Store = createInMemoryReadCacheStore({ freezeSnapshots: true });
-    await l1Store.set("k1", { profile: { role: "admin" } }, { ttlSeconds: 60 });
+    await l1Store.set("k1", { profile: { role: "admin" } }, 60);
     const cachedHit = (await l1Store.get("k1")) as { profile: { role: string } };
     expect(Object.isFrozen(cachedHit)).toBe(true);
     expect(() => {
@@ -428,10 +428,12 @@ export class OrdersModule {}
           name: "orders",
           className: "OrdersModule",
           file: "orders.module.ts",
+          line: 1,
           imports: [],
           providers: [],
           controllers: [],
           commands: [],
+          queries: [],
           exports: [],
           suppressDiagnostics: [
             {
@@ -442,7 +444,7 @@ export class OrdersModule {}
           ],
         },
       ],
-      externalDependencies: [],
+      externalTokens: [],
     });
 
     // 1. Widening { code, target: "legacy-sdk" } -> { code } is blocked by SC4233

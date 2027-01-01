@@ -2,7 +2,12 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": ["bun"]
+    "rootDir": "../..",
+    "types": ["bun"],
+    "paths": {
+      "typebox": ["./node_modules/typebox"],
+      "typebox/*": ["./node_modules/typebox/*"]
+    }
   },
   "include": [
     "src/**/*.test.ts",
