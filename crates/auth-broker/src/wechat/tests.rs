@@ -709,7 +709,9 @@ async fn ferriskey_realm_miniprogram_login_preserves_legacy_uuid_via_rfc8693_tok
         Arc::clone(&state),
         "seagoo".to_owned(),
         Method::POST,
-        "/v1/projects/seagoo/auth/wechat/miniprogram".parse().unwrap(),
+        "/v1/projects/seagoo/auth/wechat/miniprogram"
+            .parse()
+            .unwrap(),
         HeaderMap::new(),
         json!({
             "app_id": "wx_fk_app",

@@ -270,8 +270,7 @@ pub fn build_broker_subject_assertion(
             format!("Failed to initialize RFC 8693 encoding key: {e}"),
         )
     })?;
-    encode(&Header::new(Algorithm::HS256), &claims, &encoding_key)
-    .map_err(|e| {
+    encode(&Header::new(Algorithm::HS256), &claims, &encoding_key).map_err(|e| {
         FerrisKeyBrokerError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "FERRISKEY_ASSERTION_SIGN_FAILED",

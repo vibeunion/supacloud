@@ -388,7 +388,12 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
         ferriskey_admin_token: fk.admin_token.clone(),
         broker_client_id: fk.broker_client_id.clone(),
         broker_client_secret: fk.broker_client_secret.clone(),
-        otp_ttl_secs: u64::from(sms_config.otp_validity_minutes.unwrap_or(supacloud_auth_broker::tencent_sms::DEFAULT_OTP_VALIDITY_MINUTES).max(1)) * 60,
+        otp_ttl_secs: u64::from(
+            sms_config
+                .otp_validity_minutes
+                .unwrap_or(supacloud_auth_broker::tencent_sms::DEFAULT_OTP_VALIDITY_MINUTES)
+                .max(1),
+        ) * 60,
         sms_config,
         sms_credentials: supacloud_auth_broker::tencent_sms::TencentSmsCredentials {
             secret_id,
@@ -516,7 +521,11 @@ pub async fn receive_ferriskey_webhook(
                 .map(str::to_owned)
         })
     {
-        if let Ok(pool) = state.tenant_pools.get_or_init_pool(&project_ref, dsn, dsn).await {
+        if let Ok(pool) = state
+            .tenant_pools
+            .get_or_init_pool(&project_ref, dsn, dsn)
+            .await
+        {
             if let Ok(pg_client) = pool.get().await {
                 match apply_webhook_projection_pg(&pg_client, &plan).await {
                     Ok(rows) => pg_rows_affected = Some(rows),
@@ -632,7 +641,9 @@ pub async fn migrate_project_to_ferriskey(
     let cli_args = build_ferris_ctl_import_command(
         &FerrisCtlImportSpec {
             source_url: api_url.clone(),
-            passwords_csv_path: format!("/var/lib/supacloud/migrations/{project_ref}_passwords.csv"),
+            passwords_csv_path: format!(
+                "/var/lib/supacloud/migrations/{project_ref}_passwords.csv"
+            ),
             target_realm: project_ref.clone(),
             include_unconfirmed: req.include_unconfirmed,
             dry_run: req.dry_run,
@@ -745,7 +756,8 @@ pub async fn provision_project_ferriskey_realm(
         "{}/v1/projects/{project_ref}/auth/webhooks/ferriskey",
         api_url.trim_end_matches('/')
     );
-    let blueprint = FerrisKeyProvisionBlueprint::for_project(&project_ref, redirects, webhook_endpoint);
+    let blueprint =
+        FerrisKeyProvisionBlueprint::for_project(&project_ref, redirects, webhook_endpoint);
 
     let saved_ext = crate::wechat_auth::load_external_providers_map(&state, &project_ref).await;
     let abyss_providers: Vec<Value> = [
@@ -856,8 +868,10 @@ pub async fn get_project_ferriskey_status(
             }
         }
     }
-    let webhook_endpoint = format!("{base_trimmed}/v1/projects/{project_ref}/auth/webhooks/ferriskey");
-    let blueprint = FerrisKeyProvisionBlueprint::for_project(&realm, redirects, webhook_endpoint.clone());
+    let webhook_endpoint =
+        format!("{base_trimmed}/v1/projects/{project_ref}/auth/webhooks/ferriskey");
+    let blueprint =
+        FerrisKeyProvisionBlueprint::for_project(&realm, redirects, webhook_endpoint.clone());
 
     let saved_ext = crate::wechat_auth::load_external_providers_map(&state, &project_ref).await;
     let china_mem = state
@@ -1084,7 +1098,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signed_ferriskey_webhook_projects_and_deduplicates_users_and_migration_preserves_uuid() {
+    async fn signed_ferriskey_webhook_projects_and_deduplicates_users_and_migration_preserves_uuid()
+    {
         let state = test_bff_state();
         let router = crate::build_control_bff_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1196,7 +1211,10 @@ mod tests {
         assert_eq!(status_json["engine"], "ferriskey");
         assert_eq!(status_json["realm"], "seagoo");
         assert_eq!(status_json["projected_users_count"], 1);
-        assert_eq!(status_json["domestic_channels"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            status_json["domestic_channels"].as_array().unwrap().len(),
+            8
+        );
 
         // OAuth Server status, DCR toggle, and OAuth Client CRUD align with FerrisKey Realm contracts
         let oauth_resp = client
@@ -1214,7 +1232,9 @@ mod tests {
         assert_eq!(oauth_json["migration_status"], "oidc_es256_migrated");
 
         let mig_oauth_resp = client
-            .post(format!("{base}/v1/projects/seagoo/auth/oauth-server/migrate"))
+            .post(format!(
+                "{base}/v1/projects/seagoo/auth/oauth-server/migrate"
+            ))
             .header("authorization", "Bearer master-tok")
             .json(&json!({ "allow_dynamic_registration": false }))
             .send()
@@ -1240,10 +1260,15 @@ mod tests {
         let created_client: Value = create_client_resp.json().await.unwrap();
         let cid = created_client["client_id"].as_str().unwrap().to_owned();
         assert_eq!(created_client["registration_type"], "manual");
-        assert!(created_client["client_secret"].as_str().unwrap().starts_with("sboas_"));
+        assert!(created_client["client_secret"]
+            .as_str()
+            .unwrap()
+            .starts_with("sboas_"));
 
         let del_client_resp = client
-            .delete(format!("{base}/v1/projects/seagoo/auth/oauth-clients/{cid}"))
+            .delete(format!(
+                "{base}/v1/projects/seagoo/auth/oauth-clients/{cid}"
+            ))
             .header("authorization", "Bearer master-tok")
             .send()
             .await

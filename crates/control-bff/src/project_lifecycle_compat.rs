@@ -559,7 +559,14 @@ pub async fn post_project_service_action(
     }
     if !matches!(
         service.as_str(),
-        "postgresql" | "postrust" | "ferriskey" | "auth" | "gotrue" | "realtime" | "storage" | "edge-gateway"
+        "postgresql"
+            | "postrust"
+            | "ferriskey"
+            | "auth"
+            | "gotrue"
+            | "realtime"
+            | "storage"
+            | "edge-gateway"
     ) {
         return json_error(
             StatusCode::BAD_REQUEST,

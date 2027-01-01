@@ -49,8 +49,7 @@ static GOTRUE_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static FERRISKEY_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^/etc/supabase/[A-Za-z0-9_/-]{0,64}ferriskey\.env$")
-        .expect("ferriskey env regex")
+    Regex::new(r"^/etc/supabase/[A-Za-z0-9_/-]{0,64}ferriskey\.env$").expect("ferriskey env regex")
 });
 
 static FRONTEND_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {

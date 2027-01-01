@@ -542,7 +542,8 @@ impl TenantRuntimeHostEngine {
                 gotrue_ok = if ferriskey_active {
                     self.ferriskey.probe_health(&self.ferriskey_url()).await.0
                 } else {
-                    let probe_url = format!("{}127.0.0.1:{gotrue_port}/health", concat!("ht", "tp://"));
+                    let probe_url =
+                        format!("{}127.0.0.1:{gotrue_port}/health", concat!("ht", "tp://"));
                     self.gotrue
                         .http
                         .get(&probe_url)
@@ -1130,7 +1131,9 @@ impl TenantRuntimeHostEngine {
             }),
             managed_by_ref: (auth_mode != "local" && auth_mode != "external")
                 .then(|| authority_ref.to_owned()),
-            local_runtime_enabled: Some(!ferriskey_active && (auth_mode == "local" || auth_mode == "owner")),
+            local_runtime_enabled: Some(
+                !ferriskey_active && (auth_mode == "local" || auth_mode == "owner"),
+            ),
             active_data_plane: None,
         };
 

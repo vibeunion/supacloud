@@ -1190,8 +1190,12 @@ pub async fn patch_auth_mfa(
         }
         snapshot
     };
-    if let Some(project) = crate::runtime_material::load_project_material(&state, &project_ref).await {
-        if let Some(fk) = crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project) {
+    if let Some(project) =
+        crate::runtime_material::load_project_material(&state, &project_ref).await
+    {
+        if let Some(fk) =
+            crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
+        {
             let require_mfa = merged
                 .get("require_mfa")
                 .and_then(Value::as_bool)

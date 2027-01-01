@@ -200,10 +200,12 @@ pub async fn proxy_auth_v1(
         project.clone()
     };
 
-    let ferriskey_cfg = crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &authority);
+    let ferriskey_cfg =
+        crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &authority);
 
     if is_wechat_subpath {
-        let (base_url, admin_token, fk_realm, fk_cid, fk_sec) = if let Some(ref fk) = ferriskey_cfg {
+        let (base_url, admin_token, fk_realm, fk_cid, fk_sec) = if let Some(ref fk) = ferriskey_cfg
+        {
             (
                 fk.base_url.clone(),
                 fk.admin_token.clone(),
@@ -279,11 +281,7 @@ pub async fn proxy_auth_v1(
                 }
             };
             return crate::ferriskey_routes::dispatch_native_ferriskey_sms_otp(
-                &state,
-                &project,
-                fk,
-                &subpath,
-                body_bytes,
+                &state, &project, fk, &subpath, body_bytes,
             )
             .await;
         }
@@ -654,7 +652,10 @@ pub(crate) async fn proxy_gotrue_oauth_clients_request(
                         "client_secret_basic".to_owned()
                     }
                 });
-            mapped.insert("token_endpoint_auth_method".to_owned(), Value::String(auth_m));
+            mapped.insert(
+                "token_endpoint_auth_method".to_owned(),
+                Value::String(auth_m),
+            );
             if let Some(uris) = obj.get("redirect_uris").and_then(Value::as_array) {
                 let valid_uris: Vec<Value> = uris
                     .iter()

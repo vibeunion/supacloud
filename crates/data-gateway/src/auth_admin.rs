@@ -312,7 +312,11 @@ pub(crate) fn sign_role_token(
         .or_else(|| env.get("GOTRUE_JWT_ISS"))
         .filter(|s| !s.is_empty())
         .cloned()
-        .or_else(|| fk_base.as_ref().map(|base| format!("{base}/realms/{realm}")))
+        .or_else(|| {
+            fk_base
+                .as_ref()
+                .map(|base| format!("{base}/realms/{realm}"))
+        })
         .unwrap_or_else(|| format!("supacloud-{project}"));
     let claims = if fk_base.is_some() {
         json!({

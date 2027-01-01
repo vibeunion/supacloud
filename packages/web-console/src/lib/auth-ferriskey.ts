@@ -186,8 +186,9 @@ function reqStringArray(record: Record<string, unknown>, key: string, label: str
 function parseClientSpec(value: unknown, label: string): FerrisKeyBlueprintClientSpec {
   const rec = asRecord(value, label);
   const publicClient = reqBool(rec, "public_client", label);
-  const rawClientType = typeof rec.client_type === "string"
-    ? rec.client_type
+  const clientType = rec["client_type"];
+  const rawClientType = typeof clientType === "string"
+    ? clientType
     : publicClient
       ? "public"
       : "confidential";
@@ -205,15 +206,18 @@ function parseClientSpec(value: unknown, label: string): FerrisKeyBlueprintClien
 export function parseFerrisKeyBlueprint(value: unknown): FerrisKeyBlueprintSummary {
   const rec = asRecord(value, "blueprint");
   // Supports both direct Rust `FerrisKeyProvisionBlueprint` serde wire format and normalized UI summary
-  if (typeof rec.realm === "string" && rec.settings && typeof rec.settings === "object") {
-    const settings = asRecord(rec.settings, "settings");
-    const mappers = Array.isArray(rec.aegis_protocol_mappers) ? rec.aegis_protocol_mappers : [];
+  const rawRealm = rec["realm"];
+  const rawSettings = rec["settings"];
+  if (typeof rawRealm === "string" && rawSettings && typeof rawSettings === "object") {
+    const settings = asRecord(rawSettings, "settings");
+    const rawMappers = rec["aegis_protocol_mappers"];
+    const mappers = Array.isArray(rawMappers) ? rawMappers : [];
     const realmName = reqString(rec, "realm", "blueprint");
     return {
       realm_name: realmName,
       default_signing_algorithm: reqString(settings, "default_signing_algorithm", "settings"),
-      web_client: parseClientSpec(rec.public_web_client, "public_web_client"),
-      broker_client: parseClientSpec(rec.confidential_broker_client, "confidential_broker_client"),
+      web_client: parseClientSpec(rec["public_web_client"], "public_web_client"),
+      broker_client: parseClientSpec(rec["confidential_broker_client"], "confidential_broker_client"),
       aegis_rls_scope: {
         name: "supacloud-rls",
         default_scope_type: `DEFAULT (${mappers.length} mappers)`,
@@ -225,13 +229,13 @@ export function parseFerrisKeyBlueprint(value: unknown): FerrisKeyBlueprintSumma
       },
     };
   }
-  const scope = asRecord(rec.aegis_rls_scope, "aegis_rls_scope");
-  const webhook = asRecord(rec.webhook, "webhook");
+  const scope = asRecord(rec["aegis_rls_scope"], "aegis_rls_scope");
+  const webhook = asRecord(rec["webhook"], "webhook");
   return {
     realm_name: reqString(rec, "realm_name", "blueprint"),
     default_signing_algorithm: reqString(rec, "default_signing_algorithm", "blueprint"),
-    web_client: parseClientSpec(rec.web_client, "web_client"),
-    broker_client: parseClientSpec(rec.broker_client, "broker_client"),
+    web_client: parseClientSpec(rec["web_client"], "web_client"),
+    broker_client: parseClientSpec(rec["broker_client"], "broker_client"),
     aegis_rls_scope: {
       name: reqString(scope, "name", "aegis_rls_scope"),
       default_scope_type: reqString(scope, "default_scope_type", "aegis_rls_scope"),
@@ -277,10 +281,10 @@ export function parseFerrisKeyStatusSnapshot(
 ): FerrisKeyStatusSnapshot {
   if (!isProjectRef(expectedProjectRef)) throw new Error("Invalid project reference");
   const rec = asRecord(value, "status");
-  if (rec.engine !== "ferriskey" || rec.project_ref !== expectedProjectRef) {
+  if (rec["engine"] !== "ferriskey" || rec["project_ref"] !== expectedProjectRef) {
     throw new Error("Invalid FerrisKey status identity");
   }
-  const rawChannels = rec.domestic_channels;
+  const rawChannels = rec["domestic_channels"];
   if (!Array.isArray(rawChannels)) throw new Error("Invalid FerrisKey status: domestic_channels");
   return {
     engine: "ferriskey",
@@ -293,7 +297,7 @@ export function parseFerrisKeyStatusSnapshot(
     webhook_endpoint: reqString(rec, "webhook_endpoint", "status"),
     webhook_events: reqStringArray(rec, "webhook_events", "status"),
     projected_users_count: reqNonNegInt(rec, "projected_users_count", "status"),
-    blueprint: parseFerrisKeyBlueprint(rec.blueprint),
+    blueprint: parseFerrisKeyBlueprint(rec["blueprint"]),
     domestic_channels: rawChannels.map(parseDomesticChannel),
   };
 }
@@ -305,16 +309,17 @@ export function parseProvisionFerrisKeyResult(
 ): ProvisionFerrisKeyResult {
   if (!isProjectRef(expectedProjectRef)) throw new Error("Invalid project reference");
   const rec = asRecord(value, "provision");
-  if (rec.engine !== "ferriskey" || rec.project_ref !== expectedProjectRef) {
+  if (rec["engine"] !== "ferriskey" || rec["project_ref"] !== expectedProjectRef) {
     throw new Error("Invalid FerrisKey provision identity");
   }
-  const providers = rec.abyss_domestic_oidc_providers;
+  const providers = rec["abyss_domestic_oidc_providers"];
   if (!Array.isArray(providers)) throw new Error("Invalid FerrisKey provision providers");
-  const appliedLive = requestedLive && rec.live_receipt !== null && rec.live_receipt !== undefined;
+  const liveReceipt = rec["live_receipt"];
+  const appliedLive = requestedLive && liveReceipt !== null && liveReceipt !== undefined;
   return {
     engine: "ferriskey",
     project_ref: expectedProjectRef,
-    blueprint: parseFerrisKeyBlueprint(rec.blueprint),
+    blueprint: parseFerrisKeyBlueprint(rec["blueprint"]),
     abyss_provider_count: providers.length,
     applied_live: appliedLive,
   };
@@ -324,10 +329,10 @@ function parsePasswordDisposition(rawDisposition: unknown): MigratedPasswordStra
   if (rawDisposition === "EmptyPasswordless") return "no_password_social_or_otp";
   if (rawDisposition && typeof rawDisposition === "object" && !Array.isArray(rawDisposition)) {
     const rec = Object.fromEntries(Object.entries(rawDisposition));
-    if (rec.ValidBcrypt && typeof rec.ValidBcrypt === "object") {
+    if (rec["ValidBcrypt"] && typeof rec["ValidBcrypt"] === "object") {
       return "bcrypt_preserved_auto_argon2id";
     }
-    if (rec.UnsupportedFormat && typeof rec.UnsupportedFormat === "object") {
+    if (rec["UnsupportedFormat"] && typeof rec["UnsupportedFormat"] === "object") {
       return "unsupported_hash_reset_required";
     }
   }
@@ -336,7 +341,7 @@ function parsePasswordDisposition(rawDisposition: unknown): MigratedPasswordStra
 
 function parseMigratedUserPreview(value: unknown): MigratedFerrisKeyUserPreview {
   const rec = asRecord(value, "migrated_user");
-  const fromDisposition = parsePasswordDisposition(rec.password_disposition);
+  const fromDisposition = parsePasswordDisposition(rec["password_disposition"]);
   const strategy = fromDisposition ?? reqString(rec, "password_strategy", "migrated_user");
   if (
     strategy !== "bcrypt_preserved_auto_argon2id"
@@ -364,11 +369,11 @@ export function parseMigrateFerrisKeyResult(
 ): MigrateFerrisKeyResult {
   if (!isProjectRef(expectedProjectRef)) throw new Error("Invalid project reference");
   const rec = asRecord(value, "migration");
-  if (rec.engine !== "ferriskey" || rec.project_ref !== expectedProjectRef) {
+  if (rec["engine"] !== "ferriskey" || rec["project_ref"] !== expectedProjectRef) {
     throw new Error("Invalid FerrisKey migration identity");
   }
-  const summaryRec = asRecord(rec.summary, "migration_summary");
-  const usersRaw = rec.users;
+  const summaryRec = asRecord(rec["summary"], "migration_summary");
+  const usersRaw = rec["users"];
   if (!Array.isArray(usersRaw)) throw new Error("Invalid FerrisKey migration users");
   const migratedKey = "eligible_users" in summaryRec ? "eligible_users" : "migrated_users";
   const noPasswordKey = "passwordless_count" in summaryRec ? "passwordless_count" : "no_password_count";
@@ -401,7 +406,8 @@ async function readErrorMessage(response: Response, fallback: string): Promise<s
   const payload: unknown = await response.json().catch(() => null);
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
     const rec = Object.fromEntries(Object.entries(payload));
-    if (typeof rec.message === "string" && rec.message.trim()) return rec.message.trim();
+    const message = rec["message"];
+    if (typeof message === "string" && message.trim()) return message.trim();
   }
   return fallback;
 }
@@ -415,7 +421,7 @@ export async function loadFerrisKeyStatus(
   signal?.throwIfAborted();
   const response = await request(
     `/v1/projects/${encodeURIComponent(projectRef)}/auth/ferriskey/status`,
-    { signal },
+    signal === undefined ? {} : { signal },
   );
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, "Failed to load FerrisKey status"));
@@ -443,7 +449,7 @@ export async function provisionFerrisKeyRealm(
         allowed_redirect_uris: cleanedRedirects,
         apply_live: Boolean(input.apply_live),
       }),
-      signal,
+      ...(signal === undefined ? {} : { signal }),
     },
   );
   if (!response.ok) {
@@ -472,7 +478,7 @@ export async function migrateProjectToFerrisKey(
         include_deleted: Boolean(input.include_deleted),
         include_anonymous: Boolean(input.include_anonymous),
       }),
-      signal,
+      ...(signal === undefined ? {} : { signal }),
     },
   );
   if (!response.ok) {
@@ -497,7 +503,10 @@ export async function setAuthUserSuspended(
   const endpoint = suspend
     ? `/v1/projects/${encodeURIComponent(projectRef)}/auth/users/${encodeURIComponent(userId)}/suspend`
     : `/v1/projects/${encodeURIComponent(projectRef)}/auth/users/${encodeURIComponent(userId)}/unsuspend`;
-  const response = await request(endpoint, { method: "POST", signal });
+  const response = await request(endpoint, {
+    method: "POST",
+    ...(signal === undefined ? {} : { signal }),
+  });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, `Failed to ${action} user`));
   }
@@ -524,14 +533,14 @@ export async function generateAuthUserActionLink(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type: linkType }),
-      signal,
+      ...(signal === undefined ? {} : { signal }),
     },
   );
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, "Failed to generate action link"));
   }
   const rec = asRecord(await response.json(), "action_link");
-  const props = asRecord(rec.properties, "action_link_properties");
+  const props = asRecord(rec["properties"], "action_link_properties");
   return {
     user_id: reqString(rec, "user_id", "action_link"),
     email: reqString(rec, "email", "action_link"),

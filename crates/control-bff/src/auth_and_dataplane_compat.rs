@@ -399,8 +399,12 @@ pub async fn post_auth_oauth_migrate(
         }
     }
     if let Some(allow) = requested_dcr {
-        if let Some(project) = crate::runtime_material::load_project_material(&state, &project_ref).await {
-            if let Some(fk) = crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project) {
+        if let Some(project) =
+            crate::runtime_material::load_project_material(&state, &project_ref).await
+        {
+            if let Some(fk) =
+                crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
+            {
                 let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
                 let _ = state
                     .http

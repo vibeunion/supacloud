@@ -189,8 +189,12 @@ impl SmsOtpChallengeStore {
             ));
         }
         guard.attempts = guard.attempts.saturating_add(1);
-        let candidate_digest =
-            compute_otp_hmac(hmac_secret, project_ref, normalized_phone, candidate_otp.trim());
+        let candidate_digest = compute_otp_hmac(
+            hmac_secret,
+            project_ref,
+            normalized_phone,
+            candidate_otp.trim(),
+        );
         if candidate_digest.ct_eq(&guard.digest).unwrap_u8() != 1 {
             return Err(json_error(
                 StatusCode::UNAUTHORIZED,
@@ -261,11 +265,19 @@ pub async fn handle_native_sms_otp_request(
         };
         let normalized_phone = match normalize_destination_phone(&req.phone) {
             Ok(p) => p,
-            Err(msg) => return json_error(StatusCode::BAD_REQUEST, "INVALID_PHONE", msg.to_string()),
+            Err(msg) => {
+                return json_error(StatusCode::BAD_REQUEST, "INVALID_PHONE", msg.to_string())
+            }
         };
         let _route = match resolve_route_for_phone(&ctx.sms_config, &normalized_phone) {
             Ok(r) => r,
-            Err(msg) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "SMS_ROUTE_UNAVAILABLE", msg),
+            Err(msg) => {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "SMS_ROUTE_UNAVAILABLE",
+                    msg,
+                )
+            }
         };
         let otp_code = match test_fixed_otp_override {
             Some(fixed) => fixed.to_owned(),
@@ -357,7 +369,9 @@ pub async fn handle_native_sms_otp_request(
         };
         let normalized_phone = match normalize_destination_phone(raw_phone) {
             Ok(p) => p,
-            Err(msg) => return json_error(StatusCode::BAD_REQUEST, "INVALID_PHONE", msg.to_string()),
+            Err(msg) => {
+                return json_error(StatusCode::BAD_REQUEST, "INVALID_PHONE", msg.to_string())
+            }
         };
         let (create_user, requested_meta) = match store.verify_and_consume(
             &ctx.project_ref,
@@ -528,19 +542,37 @@ mod tests {
 
         // Wrong code fails with 401
         let wrong = store
-            .verify_and_consume("huashan", "+8613800138000", "000000", "secret-hmac-key", 1_030)
+            .verify_and_consume(
+                "huashan",
+                "+8613800138000",
+                "000000",
+                "secret-hmac-key",
+                1_030,
+            )
             .expect_err("wrong OTP");
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
 
         // Correct code succeeds once and consumes the challenge (anti-replay)
         let (create_user, meta) = store
-            .verify_and_consume("huashan", "+8613800138000", "654321", "secret-hmac-key", 1_031)
+            .verify_and_consume(
+                "huashan",
+                "+8613800138000",
+                "654321",
+                "secret-hmac-key",
+                1_031,
+            )
             .expect("valid OTP");
         assert!(create_user);
         assert_eq!(meta["channel"], "miniapp");
 
         let replay = store
-            .verify_and_consume("huashan", "+8613800138000", "654321", "secret-hmac-key", 1_032)
+            .verify_and_consume(
+                "huashan",
+                "+8613800138000",
+                "654321",
+                "secret-hmac-key",
+                1_032,
+            )
             .expect_err("replayed OTP must fail");
         assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
     }

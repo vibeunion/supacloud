@@ -152,7 +152,13 @@ function parseTokenizedDuration(duration: string): number | null {
       validSequence = false;
       break;
     }
-    totalSeconds += Number(match[1]) * DURATION_UNIT_SECONDS[match[2]];
+    const unit = match[2];
+    const unitSeconds = unit === undefined ? undefined : DURATION_UNIT_SECONDS[unit];
+    if (unitSeconds === undefined) {
+      validSequence = false;
+      break;
+    }
+    totalSeconds += Number(match[1]) * unitSeconds;
     cursor = DURATION_TOKEN.lastIndex;
   }
   DURATION_TOKEN.lastIndex = 0;
@@ -261,9 +267,9 @@ export type SessionEngineMeta = {
 
 export function extractSessionEngineMeta(payload: unknown): SessionEngineMeta {
   const authConfig = unwrapAuthApiObject(payload);
-  const rawEngine = authConfig.auth_engine ?? authConfig.engine;
+  const rawEngine = authConfig["auth_engine"] ?? authConfig["engine"];
   const engine = rawEngine === "ferriskey" ? "ferriskey" : "gotrue";
-  const rawRealm = authConfig.ferriskey_realm ?? authConfig.realm;
+  const rawRealm = authConfig["ferriskey_realm"] ?? authConfig["realm"];
   const realm = typeof rawRealm === "string" && rawRealm.trim() ? rawRealm.trim() : null;
   return { engine, realm };
 }
@@ -298,15 +304,15 @@ function parseDurationInput(input: string, label: string): number {
 function accessPolicyPatch(draft: SessionDraft, baseline: SessionDraft): JsonObject {
   const patch: JsonObject = {};
   if (draft.jwtExpiry !== baseline.jwtExpiry) {
-    patch.jwt_expiry = draft.jwtExpiry.trim()
+    patch["jwt_expiry"] = draft.jwtExpiry.trim()
       ? parseIntegerInput(draft.jwtExpiry, "JWT 有效期", 0, 604_800)
       : null;
   }
   if (draft.rotationEnabled !== baseline.rotationEnabled) {
-    patch.refresh_token_rotation_enabled = draft.rotationEnabled === "" ? null : draft.rotationEnabled === "true";
+    patch["refresh_token_rotation_enabled"] = draft.rotationEnabled === "" ? null : draft.rotationEnabled === "true";
   }
   if (draft.reuseInterval !== baseline.reuseInterval) {
-    patch.security_refresh_token_reuse_interval = draft.reuseInterval.trim()
+    patch["security_refresh_token_reuse_interval"] = draft.reuseInterval.trim()
       ? parseIntegerInput(draft.reuseInterval, "Refresh Token 重用窗口", 0, 2_147_483_647)
       : null;
   }
@@ -316,15 +322,15 @@ function accessPolicyPatch(draft: SessionDraft, baseline: SessionDraft): JsonObj
 function sessionLimitPatch(draft: SessionDraft, baseline: SessionDraft): JsonObject {
   const patch: JsonObject = {};
   if (draft.inactivityMode !== baseline.inactivityMode || draft.inactivityTimeout !== baseline.inactivityTimeout) {
-    patch.sessions_inactivity_timeout = draft.inactivityMode === "enabled"
+    patch["sessions_inactivity_timeout"] = draft.inactivityMode === "enabled"
       ? parseDurationInput(draft.inactivityTimeout, "非活动超时")
       : null;
   }
   if (draft.singlePerUser !== baseline.singlePerUser) {
-    patch.sessions_single_per_user = draft.singlePerUser === "" ? null : draft.singlePerUser === "true";
+    patch["sessions_single_per_user"] = draft.singlePerUser === "" ? null : draft.singlePerUser === "true";
   }
   if (draft.timeboxMode !== baseline.timeboxMode || draft.timebox !== baseline.timebox) {
-    patch.sessions_timebox = draft.timeboxMode === "enabled"
+    patch["sessions_timebox"] = draft.timeboxMode === "enabled"
       ? parseDurationInput(draft.timebox, "会话总时长")
       : null;
   }
@@ -349,22 +355,22 @@ export function formatSessionSeconds(rawSeconds: string): string {
 
 export function parsePersistedApplyWarning(payload: unknown): AuthApplyWarning | null {
   const responseBody = unwrapAuthApiObject(payload);
-  if (responseBody.persisted !== true) return null;
-  const dependentsApplied = typeof responseBody.dependents_applied === "boolean"
-    ? responseBody.dependents_applied
+  if (responseBody["persisted"] !== true) return null;
+  const dependentsApplied = typeof responseBody["dependents_applied"] === "boolean"
+    ? responseBody["dependents_applied"]
     : null;
-  const failedDependents = Array.isArray(responseBody.failed_dependents)
-    ? responseBody.failed_dependents.map(String)
+  const failedDependents = Array.isArray(responseBody["failed_dependents"])
+    ? responseBody["failed_dependents"].map(String)
     : [];
   return {
-    code: typeof responseBody.code === "string" ? responseBody.code : "AUTH_RUNTIME_APPLY_FAILED",
+    code: typeof responseBody["code"] === "string" ? responseBody["code"] : "AUTH_RUNTIME_APPLY_FAILED",
     message: authApiResponseMessage(responseBody, "认证配置已保存，但运行时未完成应用"),
-    runtimeApplied: typeof responseBody.runtime_applied === "boolean" ? responseBody.runtime_applied : null,
+    runtimeApplied: typeof responseBody["runtime_applied"] === "boolean" ? responseBody["runtime_applied"] : null,
     dependentsApplied,
-    dependentStatus: parseDependentStatus(responseBody.dependent_status, dependentsApplied, failedDependents),
+    dependentStatus: parseDependentStatus(responseBody["dependent_status"], dependentsApplied, failedDependents),
     failedDependents,
-    authorityProjectRef: typeof responseBody.authority_project_ref === "string"
-      ? responseBody.authority_project_ref
+    authorityProjectRef: typeof responseBody["authority_project_ref"] === "string"
+      ? responseBody["authority_project_ref"]
       : null,
   };
 }
@@ -377,13 +383,13 @@ export function dependentStatusLabel(status: DependentStatus): string {
 
 export function parseAuthManagedBoundary(payload: unknown): AuthManagedBoundary | null {
   const responseBody = unwrapAuthApiObject(payload);
-  if (responseBody.code !== "AUTH_RUNTIME_MANAGED_BY_OWNER") return null;
-  if (typeof responseBody.authority_project_ref !== "string" || !responseBody.authority_project_ref.trim()) return null;
+  if (responseBody["code"] !== "AUTH_RUNTIME_MANAGED_BY_OWNER") return null;
+  if (typeof responseBody["authority_project_ref"] !== "string" || !responseBody["authority_project_ref"].trim()) return null;
   return {
     message: authApiResponseMessage(responseBody, "该项目的认证配置由 SupAuth owner 项目管理"),
-    authorityProjectRef: responseBody.authority_project_ref,
-    ownerManagementPath: typeof responseBody.owner_management_path === "string"
-      ? responseBody.owner_management_path
+    authorityProjectRef: responseBody["authority_project_ref"],
+    ownerManagementPath: typeof responseBody["owner_management_path"] === "string"
+      ? responseBody["owner_management_path"]
       : null,
   };
 }

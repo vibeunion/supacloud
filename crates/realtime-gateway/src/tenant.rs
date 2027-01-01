@@ -606,9 +606,7 @@ impl TenantRegistry {
         }
         let raw = UnifiedJwtVerifier::extract_raw_payload_json(trimmed)?;
         Some(normalize_verified_jwt_payload_for_rls(
-            raw,
-            &claims,
-            tenant_ref,
+            raw, &claims, tenant_ref,
         ))
     }
 }
@@ -1229,6 +1227,8 @@ mod tests {
             &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
         )
         .unwrap();
-        assert!(registry.verify_jwt_for_tenant(&other_realm_tok, &tenant).is_none());
+        assert!(registry
+            .verify_jwt_for_tenant(&other_realm_tok, &tenant)
+            .is_none());
     }
 }

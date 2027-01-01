@@ -246,7 +246,7 @@ async function main(): Promise<void> {
     // 3. Domestic WeChat Mini-Program & Tencent Cloud SMS OTP -> RFC 8693 Token Exchange
     if (p === "/auth/v1/wechat/miniprogram" && req.method === "POST") {
       const body = (await req.json()) as Record<string, unknown>;
-      if (typeof body.code !== "string" || !body.code.trim()) {
+      if (typeof body["code"] !== "string" || !body["code"].trim()) {
         return Response.json({ error: "missing_code" }, { status: 400 });
       }
       const iss = `${serverOrigin}/realms/${realm}`;
@@ -264,15 +264,15 @@ async function main(): Promise<void> {
 
     if (p === "/auth/v1/otp" && req.method === "POST") {
       const body = (await req.json()) as Record<string, unknown>;
-      const phone = typeof body.phone === "string" ? body.phone : "";
+      const phone = typeof body["phone"] === "string" ? body["phone"] : "";
       pendingSmsOtps.set(phone, "842916");
       return Response.json({ message_id: `tms_${crypto.randomUUID()}`, phone });
     }
 
     if (p === "/auth/v1/verify" && req.method === "POST") {
       const body = (await req.json()) as Record<string, unknown>;
-      const phone = typeof body.phone === "string" ? body.phone : "";
-      const token = typeof body.token === "string" ? body.token : "";
+      const phone = typeof body["phone"] === "string" ? body["phone"] : "";
+      const token = typeof body["token"] === "string" ? body["token"] : "";
       if (pendingSmsOtps.get(phone) !== token) {
         return Response.json({ error: "otp_expired" }, { status: 403 });
       }
@@ -399,14 +399,14 @@ async function main(): Promise<void> {
     if (p === `/v1/projects/${realm}/auth/oauth-clients` && req.method === "POST") {
       const body = (await req.json()) as Record<string, unknown>;
       const cid = crypto.randomUUID();
-      const isPublic = body.client_type === "public";
+      const isPublic = body["client_type"] === "public";
       const stored: Record<string, unknown> = {
         client_id: cid,
-        client_name: body.client_name,
+        client_name: body["client_name"],
         client_type: isPublic ? "public" : "confidential",
         registration_type: "manual",
-        token_endpoint_auth_method: isPublic ? "none" : body.token_endpoint_auth_method,
-        redirect_uris: body.redirect_uris,
+        token_endpoint_auth_method: isPublic ? "none" : body["token_endpoint_auth_method"],
+        redirect_uris: body["redirect_uris"],
       };
       oauthClients.set(cid, stored);
       return Response.json(
@@ -426,9 +426,9 @@ async function main(): Promise<void> {
 
   let server: ReturnType<typeof Bun.serve> | null = null;
   let transportMode: "external" | "tcp-loopback" | "in-memory-fetch" = "in-memory-fetch";
-  if (process.env.SUPACLOUD_FERRISKEY_URL?.trim()) {
+  if (process.env["SUPACLOUD_FERRISKEY_URL"]?.trim()) {
     transportMode = "external";
-    serverOrigin = process.env.SUPACLOUD_FERRISKEY_URL.trim().replace(/\/+$/, "");
+    serverOrigin = process.env["SUPACLOUD_FERRISKEY_URL"].trim().replace(/\/+$/, "");
   } else {
     try {
       server = Bun.serve({ hostname: LOOPBACK_HOST, port: 0, fetch: handleMockRequest });
@@ -463,7 +463,7 @@ async function main(): Promise<void> {
     assert(discoveryResp.ok, "OIDC discovery endpoint must return 200 OK");
     const discoveryJson = (await discoveryResp.json()) as Record<string, unknown>;
     assert(
-      typeof discoveryJson.issuer === "string" && discoveryJson.issuer.endsWith(`/realms/${realm}`),
+      typeof discoveryJson["issuer"] === "string" && discoveryJson["issuer"].endsWith(`/realms/${realm}`),
       "OIDC discovery issuer must isolate /realms/{project_ref}",
     );
 
@@ -471,7 +471,7 @@ async function main(): Promise<void> {
     assert(jwksResp.ok, "JWKS endpoint must return 200 OK");
     const jwksJson = (await jwksResp.json()) as { keys: Array<Record<string, unknown>> };
     assert(
-      Array.isArray(jwksJson.keys) && jwksJson.keys.some((k) => k.alg === "ES256"),
+      Array.isArray(jwksJson.keys) && jwksJson.keys.some((k) => k["alg"] === "ES256"),
       "Realm JWKS must advertise ES256 signing key",
     );
 
@@ -515,7 +515,7 @@ async function main(): Promise<void> {
       assert(refreshed.access_token.split(".").length === 3, "Refresh must rotate access_token");
 
       const userInfo = await oidcClient.getUserInfo(refreshed.access_token);
-      assert(userInfo.sub === preservedUserId, "UserInfo sub must match preserved user UUID");
+      assert(userInfo["sub"] === preservedUserId, "UserInfo sub must match preserved user UUID");
 
       // Stage 3: Domestic WeChat Mini-Program & Tencent SMS OTP RFC 8693 Token Exchange
       const wxSession = await oidcClient.signInWithWechatMiniProgram({

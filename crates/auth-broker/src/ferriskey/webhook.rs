@@ -195,7 +195,8 @@ pub fn verify_ferriskey_webhook_signature(
     mac.update(raw_body);
     let expected = mac.finalize().into_bytes();
 
-    if provided_bytes.len() != expected.len() || provided_bytes.ct_eq(&expected[..]).unwrap_u8() != 1
+    if provided_bytes.len() != expected.len()
+        || provided_bytes.ct_eq(&expected[..]).unwrap_u8() != 1
     {
         return Err(FerrisKeyWebhookError::new(
             StatusCode::UNAUTHORIZED,
@@ -281,14 +282,14 @@ pub fn build_projection_sql_plan(
         FerrisKeyWebhookEventKind::UserCreated
         | FerrisKeyWebhookEventKind::UserUpdated
         | FerrisKeyWebhookEventKind::UserEmailVerified => {
-            let user: FerrisKeyWebhookUserPayload =
-                serde_json::from_value(envelope.data.clone()).map_err(|e| {
-                    FerrisKeyWebhookError::new(
-                        StatusCode::BAD_REQUEST,
-                        "WEBHOOK_INVALID_USER_DATA",
-                        format!("Invalid FerrisKey user webhook payload: {e}"),
-                    )
-                })?;
+            let user: FerrisKeyWebhookUserPayload = serde_json::from_value(envelope.data.clone())
+                .map_err(|e| {
+                FerrisKeyWebhookError::new(
+                    StatusCode::BAD_REQUEST,
+                    "WEBHOOK_INVALID_USER_DATA",
+                    format!("Invalid FerrisKey user webhook payload: {e}"),
+                )
+            })?;
             let mut raw_user_meta = user
                 .user_metadata
                 .and_then(|v| v.is_object().then_some(v))
@@ -529,10 +530,7 @@ mod tests {
                 raw_user_meta_data,
                 ..
             } => {
-                assert_eq!(
-                    user_id.to_string(),
-                    "550e8400-e29b-41d4-a716-446655440000"
-                );
+                assert_eq!(user_id.to_string(), "550e8400-e29b-41d4-a716-446655440000");
                 assert_eq!(email.as_deref(), Some("alice@seagoo.cn"));
                 assert!(email_verified);
                 assert_eq!(raw_user_meta_data["full_name"], "Alice Zhang");

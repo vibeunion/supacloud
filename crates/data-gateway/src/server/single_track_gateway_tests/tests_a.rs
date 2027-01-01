@@ -687,15 +687,13 @@ async fn ferriskey_multi_realm_oidc_jwks_and_realm_admin_routing_work_without_go
         Router::new()
             .route(
                 "/realms/{realm}/users",
-                get(
-                    |Path(realm): Path<String>, headers: HeaderMap| async move {
-                        Json(json!({
-                            "engine": "ferriskey",
-                            "realm": realm,
-                            "auth": headers["authorization"].to_str().unwrap(),
-                        }))
-                    },
-                ),
+                get(|Path(realm): Path<String>, headers: HeaderMap| async move {
+                    Json(json!({
+                        "engine": "ferriskey",
+                        "realm": realm,
+                        "auth": headers["authorization"].to_str().unwrap(),
+                    }))
+                }),
             )
             .route(
                 "/realms/{realm}/protocol/openid-connect/token",

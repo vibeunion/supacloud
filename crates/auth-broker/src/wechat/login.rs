@@ -636,15 +636,12 @@ async fn resolve_or_create_ferriskey_wechat_session(
                 candidates[0].clone()
             }
         });
-    let effective_phone = profile
-        .verified_phone
-        .map(str::to_owned)
-        .or_else(|| {
-            matched_user
-                .as_ref()
-                .and_then(|u| u.get("phone").and_then(Value::as_str))
-                .map(str::to_owned)
-        });
+    let effective_phone = profile.verified_phone.map(str::to_owned).or_else(|| {
+        matched_user
+            .as_ref()
+            .and_then(|u| u.get("phone").and_then(Value::as_str))
+            .map(str::to_owned)
+    });
 
     let upserted = fk
         .create_or_update_user(

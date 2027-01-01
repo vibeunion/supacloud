@@ -33,7 +33,10 @@ pub fn classify_bcrypt_hash(raw_hash: Option<&str>) -> BcryptHashDisposition {
     };
     if trimmed.len() != 60 {
         return BcryptHashDisposition::UnsupportedFormat {
-            reason: format!("expected 60-char bcrypt MCF hash, got {} chars", trimmed.len()),
+            reason: format!(
+                "expected 60-char bcrypt MCF hash, got {} chars",
+                trimmed.len()
+            ),
         };
     }
     let bytes = trimmed.as_bytes();
@@ -213,7 +216,10 @@ pub fn plan_gotrue_user_migration(
             .cloned()
             .unwrap_or_default();
         app_meta.insert("roles".to_owned(), json!(roles));
-        app_meta.insert("migrated_to".to_owned(), Value::String("ferriskey".to_owned()));
+        app_meta.insert(
+            "migrated_to".to_owned(),
+            Value::String("ferriskey".to_owned()),
+        );
 
         plans.push(MigratedFerrisKeyUserPlan {
             id: src.id,

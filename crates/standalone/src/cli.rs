@@ -447,9 +447,8 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
         flag_val(args, "--postrust-bin").map(PathBuf::from),
     );
-    let ferriskey_bin = discover_embedded_or_path_ferriskey(
-        flag_val(args, "--ferriskey-bin").map(PathBuf::from),
-    );
+    let ferriskey_bin =
+        discover_embedded_or_path_ferriskey(flag_val(args, "--ferriskey-bin").map(PathBuf::from));
     let gotrue_bin = discover_embedded_or_path_gotrue(
         extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
         flag_val(args, "--gotrue-bin").map(PathBuf::from),
@@ -1113,13 +1112,30 @@ async fn run_server_subcommand(
         || std::env::var("SUPACLOUD_AUTH_MODE")
             .ok()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("gotrue"));
-    let gotrue_child = if want_ferriskey || (want_gotrue && flag_val(args, "--gotrue-bin").is_none()) {
-        let fk_bin = discover_embedded_or_path_ferriskey(explicit_ferriskey);
-        if let Some(fk_child) =
-            spawn_ferriskey_if_requested(fk_bin.as_deref(), &pg.sqlx_uri, &secrets.project_ref)
+    let gotrue_child =
+        if want_ferriskey || (want_gotrue && flag_val(args, "--gotrue-bin").is_none()) {
+            let fk_bin = discover_embedded_or_path_ferriskey(explicit_ferriskey);
+            if let Some(fk_child) =
+                spawn_ferriskey_if_requested(fk_bin.as_deref(), &pg.sqlx_uri, &secrets.project_ref)
+                    .await
+            {
+                Some(fk_child)
+            } else if want_gotrue {
+                let gotrue_bin = discover_embedded_or_path_gotrue(
+                    extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
+                    flag_val(args, "--gotrue-bin").map(PathBuf::from),
+                );
+                spawn_gotrue_if_requested(
+                    gotrue_bin.as_deref(),
+                    &pg.sqlx_uri,
+                    &effective_url,
+                    &secrets.jwt_secret,
+                    &paths.project_dir,
+                )
                 .await
-        {
-            Some(fk_child)
+            } else {
+                None
+            }
         } else if want_gotrue {
             let gotrue_bin = discover_embedded_or_path_gotrue(
                 extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
@@ -1135,23 +1151,7 @@ async fn run_server_subcommand(
             .await
         } else {
             None
-        }
-    } else if want_gotrue {
-        let gotrue_bin = discover_embedded_or_path_gotrue(
-            extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
-            flag_val(args, "--gotrue-bin").map(PathBuf::from),
-        );
-        spawn_gotrue_if_requested(
-            gotrue_bin.as_deref(),
-            &pg.sqlx_uri,
-            &effective_url,
-            &secrets.jwt_secret,
-            &paths.project_dir,
-        )
-        .await
-    } else {
-        None
-    };
+        };
     if strict_parity && want_gotrue && gotrue_child.is_none() && auth_upstream.is_none() {
         eprintln!(
             "strict-parity check failed: --full-auth requested but gotrue sidecar is missing or failed to start"

@@ -385,7 +385,10 @@ async fn exchange_upstream_domestic_code(
                 return Err(bridge_error(
                     StatusCode::PRECONDITION_FAILED,
                     "provider_endpoint_unconfigured",
-                    format!("{} token exchange endpoint is not configured", cfg.provider.alias()),
+                    format!(
+                        "{} token exchange endpoint is not configured",
+                        cfg.provider.alias()
+                    ),
                 ));
             };
             let resp = http
@@ -399,7 +402,9 @@ async fn exchange_upstream_domestic_code(
                 }))
                 .send()
                 .await
-                .map_err(|e| bridge_error(StatusCode::BAD_GATEWAY, "upstream_error", e.to_string()))?;
+                .map_err(|e| {
+                    bridge_error(StatusCode::BAD_GATEWAY, "upstream_error", e.to_string())
+                })?;
             if !resp.status().is_success() {
                 return Err(bridge_error(
                     StatusCode::BAD_GATEWAY,
@@ -631,9 +636,7 @@ pub async fn handle_domestic_oidc_bridge_request(
         }
         (Method::POST, "token") => {
             let params: std::collections::HashMap<String, String> =
-                url::form_urlencoded::parse(&body)
-                    .into_owned()
-                    .collect();
+                url::form_urlencoded::parse(&body).into_owned().collect();
             let Some(code) = params.get("code") else {
                 return bridge_error(StatusCode::BAD_REQUEST, "invalid_request", "missing code");
             };
@@ -748,7 +751,9 @@ mod tests {
             pseudo_email_domain: "auth.supacloud.local".to_owned(),
             wechat_api_base: String::new(),
             wechat_open_base: String::new(),
-            custom_authorize_base: Some(concat!("ht", "tp://127.0.0.1:18080/oauth2/auth").to_owned()),
+            custom_authorize_base: Some(
+                concat!("ht", "tp://127.0.0.1:18080/oauth2/auth").to_owned(),
+            ),
             custom_token_url: None,
             custom_userinfo_url: None,
         };

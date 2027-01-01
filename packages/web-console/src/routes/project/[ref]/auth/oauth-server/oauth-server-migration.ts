@@ -65,43 +65,43 @@ export function oauthPath(ref: string): string {
 export function parseOAuthServerStatus(value: unknown, ref: string): OAuthServerStatus {
   oauthPath(ref);
   const data = record(value);
-  if (data.project_ref !== ref || data.account_isolated !== true
-    || data.state_source !== "configuration" || data.runtime_verified !== false) return invalid();
-  const organization = data.organization_id === null ? null : text(data.organization_id, 128);
-  const issuer = url(data.issuer);
+  if (data["project_ref"] !== ref || data["account_isolated"] !== true
+    || data["state_source"] !== "configuration" || data["runtime_verified"] !== false) return invalid();
+  const organization = data["organization_id"] === null ? null : text(data["organization_id"], 128);
+  const issuer = url(data["issuer"]);
   if (issuer.endsWith("/")) return invalid();
-  const algorithm = data.signing_alg;
+  const algorithm = data["signing_alg"];
   if (algorithm !== "ES256" && algorithm !== "RS256" && algorithm !== "not_migrated") return invalid();
   const migrated = algorithm !== "not_migrated";
   const migration = algorithm === "ES256" ? "oidc_es256_migrated"
     : algorithm === "RS256" ? "oidc_rs256_migrated" : "not_migrated";
-  if (data.migration_status !== migration || data.oidc_id_token_ready !== migrated) return invalid();
-  const key = migrated ? text(data.key_id, 256) : null;
-  if (!migrated && data.key_id !== undefined) return invalid();
-  texts(data.warnings, 32);
+  if (data["migration_status"] !== migration || data["oidc_id_token_ready"] !== migrated) return invalid();
+  const key = migrated ? text(data["key_id"], 256) : null;
+  if (!migrated && data["key_id"] !== undefined) return invalid();
+  texts(data["warnings"], 32);
   function endpoint(key: string, suffix: string): string {
     const endpoint = url(data[key]);
     return endpoint === `${issuer}${suffix}` ? endpoint : invalid();
   }
-  const metadata = url(data.oauth_authorization_server_metadata_url);
+  const metadata = url(data["oauth_authorization_server_metadata_url"]);
   // A custom issuer can differ from the configured Auth URL used for RFC 8414.
   if (!new URL(metadata).pathname.endsWith("/.well-known/oauth-authorization-server/auth/v1")) return invalid();
-  const engine = data.engine === undefined
+  const engine = data["engine"] === undefined
     ? undefined
-    : data.engine === "ferriskey" || data.engine === "gotrue"
-      ? data.engine
+    : data["engine"] === "ferriskey" || data["engine"] === "gotrue"
+      ? data["engine"]
       : invalid();
-  const realm = data.realm === undefined
+  const realm = data["realm"] === undefined
     ? undefined
-    : data.realm === null
+    : data["realm"] === null
       ? null
-      : text(data.realm, 128);
-  const cimdEnabled = data.cimd_enabled === undefined ? undefined : flag(data.cimd_enabled);
+      : text(data["realm"], 128);
+  const cimdEnabled = data["cimd_enabled"] === undefined ? undefined : flag(data["cimd_enabled"]);
   return {
     project_ref: ref, organization_id: organization, account_isolated: true,
     state_source: "configuration", runtime_verified: false,
-    enabled: flag(data.enabled), allow_dynamic_registration: flag(data.allow_dynamic_registration),
-    issuer, authorization_path: path(data.authorization_path),
+    enabled: flag(data["enabled"]), allow_dynamic_registration: flag(data["allow_dynamic_registration"]),
+    issuer, authorization_path: path(data["authorization_path"]),
     discovery_url: endpoint("discovery_url", "/.well-known/openid-configuration"),
     oauth_authorization_server_metadata_url: metadata,
     jwks_url: endpoint("jwks_url", "/.well-known/jwks.json"),
@@ -129,12 +129,12 @@ export async function migrateOAuthServerWithReadback(
     (value, httpStatus): { outcome: "applied"; status: OAuthServerStatus } | { outcome: "dependent_refresh_failed" } => {
       if (httpStatus === 200) return { outcome: "applied", status: parseOAuthServerStatus(value, ref) };
       const data = record(value);
-      if (data.code !== "SUPAUTH_DEPENDENT_REFRESH_FAILED" || data.persisted !== true
-        || data.runtime_applied !== true || data.dependents_applied !== false
-        || data.runtime_mode !== "owner" || data.authority_project_ref !== ref
-        || data.dependent_status !== "failed" && data.dependent_status !== "unknown") return invalid();
-      const failed = texts(data.failed_dependents, 1000);
-      if ((data.dependent_status === "failed") !== (failed.length > 0)
+      if (data["code"] !== "SUPAUTH_DEPENDENT_REFRESH_FAILED" || data["persisted"] !== true
+        || data["runtime_applied"] !== true || data["dependents_applied"] !== false
+        || data["runtime_mode"] !== "owner" || data["authority_project_ref"] !== ref
+        || data["dependent_status"] !== "failed" && data["dependent_status"] !== "unknown") return invalid();
+      const failed = texts(data["failed_dependents"], 1000);
+      if ((data["dependent_status"] === "failed") !== (failed.length > 0)
         || failed.some(ref => !/^[A-Za-z0-9_-]{1,128}$/.test(ref) || ref === before.project_ref)) return invalid();
       return { outcome: "dependent_refresh_failed" };
     }, {

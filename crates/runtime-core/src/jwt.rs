@@ -141,10 +141,7 @@ pub fn normalize_verified_jwt_payload_for_rls(
         .is_some_and(|r| matches!(r, "service_role" | "authenticated" | "anon"))
     {
         if let Some(effective_role) = resolve_effective_postgres_role(claims) {
-            obj.insert(
-                "role".to_owned(),
-                Value::String(effective_role.to_owned()),
-            );
+            obj.insert("role".to_owned(), Value::String(effective_role.to_owned()));
         }
     }
     if !obj
@@ -167,22 +164,18 @@ pub fn normalize_verified_jwt_payload_for_rls(
             .get("acr")
             .and_then(Value::as_str)
             .is_some_and(|acr| acr.eq_ignore_ascii_case("aal2") || acr.contains("mfa"))
-            || obj
-                .get("amr")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|entry| {
-                        let s = entry
-                            .as_str()
-                            .or_else(|| entry.get("method").and_then(Value::as_str))
-                            .unwrap_or("");
-                        matches!(
-                            s.to_ascii_lowercase().as_str(),
-                            "mfa" | "totp" | "otp" | "webauthn" | "passkey" | "sms_mfa"
-                        )
-                    })
+            || obj.get("amr").and_then(Value::as_array).is_some_and(|arr| {
+                arr.iter().any(|entry| {
+                    let s = entry
+                        .as_str()
+                        .or_else(|| entry.get("method").and_then(Value::as_str))
+                        .unwrap_or("");
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "mfa" | "totp" | "otp" | "webauthn" | "passkey" | "sms_mfa"
+                    )
                 })
-        {
+            }) {
             "aal2"
         } else {
             "aal1"

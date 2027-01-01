@@ -8677,6 +8677,9 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "jsonwebtoken 12.0.0",
+ "moka",
+ "p256",
  "parking_lot",
  "regex",
  "reqwest 0.12.28",
@@ -8688,8 +8691,10 @@ dependencies = [
  "supacloud-meta-db",
  "tempfile",
  "tokio",
+ "tokio-postgres",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -9286,6 +9291,7 @@ dependencies = [
  "metrics",
  "mimalloc",
  "moka",
+ "p256",
  "parking_lot",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -10566,6 +10572,7 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "rand 0.10.5",
+ "serde_core",
  "wasm-bindgen",
 ]
 
