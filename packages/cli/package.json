@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@supacloud/compiler": "^0.113.0",
+    "@supacloud/compiler": "^0.113.1",
     "@supacloud/db": "file:../db",
     "@supacloud/delivery": "file:../delivery",
     "acorn": "^8.19.2",
