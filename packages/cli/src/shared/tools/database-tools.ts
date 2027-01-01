@@ -908,8 +908,10 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
             reason: optional(Type.String(), "[repair_migration] Audit reason recorded in repair receipt"),
             delivery_manifest: optional(Type.String(), "[delivery_migration_plan] Local immutable delivery manifest"),
             delivery_target: optional(Type.String(), "[delivery_migration_plan] Target name from the delivery manifest"),
-            import_source: optional(stringEnum(["hasura", "nhost"]), "[migration_import] Source platform"),
+            import_source: optional(stringEnum(["hasura", "nhost", "mysql", "csv", "sql"]), "[migration_import] Source platform or dump format"),
             metadata_file: optional(Type.String(), "[migration_import] Hasura metadata JSON file"),
+            import_file: optional(Type.String(), "[migration_import] MySQL dump, CSV, or SQL file to plan"),
+            mapping_file: optional(Type.String(), "[migration_import] CSV field mapping JSON file"),
             output_dir: optional(Type.String(), "[migration_import] Output migration directory when write=true"),
             write: optional(Type.Boolean(), "[migration_import] Write the reviewed plan to output_dir; never applies SQL"),
             baseline_file: optional(Type.String(), "[rebase_migrations] Reviewed schema-only snapshot to use as the new baseline"),
@@ -1217,15 +1219,21 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                     };
                 }
                 case "migration_import": {
-                    if (args.import_source !== "hasura" && args.import_source !== "nhost") {
-                        throw new Error("migration_import requires import_source=hasura or nhost");
+                    const importSource = args.import_source;
+                    if (importSource !== "hasura" && importSource !== "nhost" && importSource !== "mysql" && importSource !== "csv" && importSource !== "sql") {
+                        throw new Error("migration_import requires import_source=hasura, nhost, mysql, csv, or sql");
+                    }
+                    if ((importSource === "mysql" || importSource === "csv" || importSource === "sql") && typeof args.import_file !== "string") {
+                        throw new Error(`migration_import import_source=${importSource} requires import_file`);
                     }
                     const metadata = args.metadata_file
                         ? JSON.parse(readFileSync(String(args.metadata_file), "utf8")) as unknown
                         : undefined;
                     const plan = createMigrationImportPlan({
-                        source: args.import_source,
+                        source: importSource,
                         ...(typeof args.dir === "string" ? { directory: args.dir } : {}),
+                        ...(typeof args.import_file === "string" ? { importFile: args.import_file } : {}),
+                        ...(typeof args.mapping_file === "string" ? { mappingFile: args.mapping_file } : {}),
                         metadata,
                     });
                     const written = args.write === true
