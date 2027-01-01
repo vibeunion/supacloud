@@ -379,6 +379,11 @@
       "signature": "export type ContractDecoder<T> = (value: unknown) => T;"
     },
     {
+      "name": "ContractWhenConditionSpec",
+      "kind": "type",
+      "signature": "export interface ContractWhenConditionSpec {\n    readonly field: string;\n    readonly equals?: string | number | boolean | null;\n    readonly notEquals?: string | number | boolean | null;\n    readonly in?: readonly (string | number | boolean | null)[];\n}"
+    },
+    {
       "name": "Controller",
       "kind": "value",
       "signature": "export declare function Controller(pathOrOptions?: string | ControllerOptions): ClassDecorator;"
@@ -396,7 +401,7 @@
     {
       "name": "ControllerFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ControllerFabricVerifyRule {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly StaticAspectHttpMethod[];\n    readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, \"targets\">[];\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ControllerFabricVerifyRule {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly StaticAspectHttpMethod[];\n    readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, \"targets\">[];\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ControllerFabricWeaveRule",
@@ -457,6 +462,16 @@
       "name": "createRebacGuardAspect",
       "kind": "value",
       "signature": "export declare function createRebacGuardAspect(port: AuthzExplainPort, config?: RebacGuardAspectConfig): Aspect;"
+    },
+    {
+      "name": "createRequestMemoizeAspect",
+      "kind": "value",
+      "signature": "export declare function createRequestMemoizeAspect(options?: RequestMemoizeAspectOptions): Aspect;"
+    },
+    {
+      "name": "createRequestScopedMemoizer",
+      "kind": "value",
+      "signature": "export declare function createRequestScopedMemoizer<TScope extends object, TKey, TValue>(loader: (scope: TScope, key: TKey) => TValue | Promise<TValue>, serializeKey?: (key: TKey) => string): (scope: TScope, key: TKey) => Promise<TValue>;"
     },
     {
       "name": "createResourcePermissionGuard",
@@ -1089,6 +1104,21 @@
       "signature": "export interface HttpRequestPayload {\n    method: string;\n    url: string;\n    headers: Record<string, string>;\n    body?: unknown;\n    context?: HttpContext;\n    replay?: HttpReplayPolicy;\n    signal?: AbortSignal;\n}"
     },
     {
+      "name": "Immutable",
+      "kind": "value",
+      "signature": "export declare function Immutable(): ClassDecorator;"
+    },
+    {
+      "name": "IMMUTABLE_TYPE_METADATA",
+      "kind": "value",
+      "signature": "export declare const IMMUTABLE_TYPE_METADATA: unique symbol;"
+    },
+    {
+      "name": "ImmutableValue",
+      "kind": "type",
+      "signature": "export interface ImmutableValue {\n    readonly __supacloudImmutableBrand?: true;\n}"
+    },
+    {
       "name": "InferAspectDepsTuple",
       "kind": "type",
       "signature": "export type InferAspectDepsTuple<TDeps extends readonly ProviderDep[]> = {\n    readonly [K in keyof TDeps]: InferAspectDepValue<TDeps[K]>;\n};"
@@ -1201,7 +1231,7 @@
     {
       "name": "InlineContractFieldRule",
       "kind": "type",
-      "signature": "export interface InlineContractFieldRule {\n    readonly path: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly required?: boolean;\n    readonly notEmpty?: boolean;\n    readonly trimmed?: boolean;\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly min?: number;\n    readonly max?: number;\n    readonly exclusiveMin?: number;\n    readonly exclusiveMax?: number;\n    readonly multipleOf?: number;\n    readonly integer?: boolean;\n    readonly positive?: boolean;\n    readonly nonNegative?: boolean;\n    readonly email?: boolean;\n    readonly uuid?: boolean;\n    readonly url?: boolean;\n    readonly phone?: boolean;\n    readonly uniqueItems?: boolean;\n    readonly pattern?: string;\n    readonly oneOf?: readonly (string | number | boolean)[];\n    readonly notOneOf?: readonly (string | number | boolean)[];\n    readonly lessThanField?: string;\n    readonly lessThanOrEqualField?: string;\n    readonly greaterThanField?: string;\n    readonly greaterThanOrEqualField?: string;\n    readonly equalsField?: string;\n    readonly notEqualsField?: string;\n    readonly message?: string;\n}"
+      "signature": "export interface InlineContractFieldRule {\n    readonly path: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly required?: boolean;\n    readonly notEmpty?: boolean;\n    readonly trimmed?: boolean;\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly min?: number;\n    readonly max?: number;\n    readonly exclusiveMin?: number;\n    readonly exclusiveMax?: number;\n    readonly multipleOf?: number;\n    readonly integer?: boolean;\n    readonly positive?: boolean;\n    readonly nonNegative?: boolean;\n    readonly email?: boolean;\n    readonly uuid?: boolean;\n    readonly url?: boolean;\n    readonly phone?: boolean;\n    readonly luhn?: boolean;\n    readonly isoDateTime?: boolean;\n    readonly uniqueItems?: boolean;\n    readonly pattern?: string;\n    readonly oneOf?: readonly (string | number | boolean)[];\n    readonly notOneOf?: readonly (string | number | boolean)[];\n    readonly lessThanField?: string;\n    readonly lessThanOrEqualField?: string;\n    readonly greaterThanField?: string;\n    readonly greaterThanOrEqualField?: string;\n    readonly equalsField?: string;\n    readonly notEqualsField?: string;\n    readonly when?: ContractWhenConditionSpec;\n    readonly message?: string;\n}"
     },
     {
       "name": "isCancellationError",
@@ -1232,6 +1262,11 @@
       "name": "isForwardRef",
       "kind": "value",
       "signature": "export declare function isForwardRef(fn: unknown): fn is ForwardRefFn;"
+    },
+    {
+      "name": "isImmutableType",
+      "kind": "value",
+      "signature": "export declare function isImmutableType(target: unknown): boolean;"
     },
     {
       "name": "isPlatformBrowser",
@@ -1444,6 +1479,11 @@
       "signature": "export interface ModuleFabricSpec {\n    readonly importers?: ModuleFabricImporterRule;\n    readonly verify?: ModuleFabricVerifyRule;\n    readonly weave?: readonly ModuleFabricWeaveRule[];\n}"
     },
     {
+      "name": "ModuleFabricSyntaxPatternRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricSyntaxPatternRule {\n    readonly id?: string;\n    readonly pattern: string;\n    readonly where?: Readonly<Record<string, string>>;\n    readonly replaceWith?: string;\n    readonly allowFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n    readonly suggestion?: string;\n}"
+    },
+    {
       "name": "ModuleFabricVerifyCacheGovernanceRule",
       "kind": "type",
       "signature": "export interface ModuleFabricVerifyCacheGovernanceRule {\n    readonly requireTenantVary?: boolean;\n    readonly requireTagClosure?: boolean;\n}"
@@ -1471,7 +1511,7 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsSpec;\n    readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];\n    readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
@@ -1772,6 +1812,21 @@
       "name": "REQUEST_CONTEXT",
       "kind": "value",
       "signature": "export declare const REQUEST_CONTEXT: any;"
+    },
+    {
+      "name": "requestMemoizeAspect",
+      "kind": "value",
+      "signature": "export declare const requestMemoizeAspect: InjectableAspectFactory<RequestMemoizeStaticAspectConfig | void, readonly []>;"
+    },
+    {
+      "name": "RequestMemoizeAspectOptions",
+      "kind": "type",
+      "signature": "export interface RequestMemoizeAspectOptions {\n    readonly namespace?: string;\n    readonly keyFn?: (context: AspectContext) => string;\n    readonly fallbackKeyBuilder?: (namespace: string, input: unknown) => string;\n    readonly singleflight?: boolean;\n    readonly shouldMemoize?: (result: unknown) => boolean;\n}"
+    },
+    {
+      "name": "RequestMemoizeStaticAspectConfig",
+      "kind": "type",
+      "signature": "export interface RequestMemoizeStaticAspectConfig {\n    readonly namespace?: string;\n    readonly singleflight?: boolean;\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n}"
     },
     {
       "name": "REQUIRE_PERMISSION_METADATA",
@@ -2231,7 +2286,7 @@
     {
       "name": "StaticAspectTargetMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n    readonly transaction?: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags?: readonly string[];\n    readonly invalidateTags?: readonly string[];\n}"
+      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n    readonly transaction?: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags?: readonly string[];\n    readonly invalidateTags?: readonly string[];\n    readonly compiledCacheKey?: (input: unknown) => string;\n}"
     },
     {
       "name": "stripTrailingSlash",

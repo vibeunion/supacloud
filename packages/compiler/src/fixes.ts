@@ -992,6 +992,112 @@ export async function applyDiagnosticFix(
       parseZModelIr(content);
       break;
     }
+    case "forward_abort_signal": {
+      const tsSource = source!;
+      const signalExpr = fix.signalExpr?.trim();
+      if (!signalExpr || !fix.callText) {
+        throw new Error("forward_abort_signal requires non-empty signalExpr and callText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const findCall = (n: ts.Node): void => {
+        if (targetCall) return;
+        if (
+          ts.isCallExpression(n)
+          && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line
+          && n.getText(tsSource) === fix.callText
+        ) {
+          targetCall = n;
+          return;
+        }
+        ts.forEachChild(n, findCall);
+      };
+      findCall(tsSource);
+      if (!targetCall) {
+        throw new Error(`Call expression matching '${fix.callText}' on line ${String(fix.line)} was not found`);
+      }
+      const propCode = fix.guaranteedDefined !== false
+        ? `signal: ${signalExpr}`
+        : `...(${signalExpr} ? { signal: ${signalExpr} } : {})`;
+      if (fix.mode === "inject-options-prop") {
+        const lastArg = targetCall.arguments[targetCall.arguments.length - 1];
+        if (!lastArg || !ts.isObjectLiteralExpression(lastArg)) {
+          throw new Error("Expected trailing object literal options argument for inject-options-prop");
+        }
+        if (lastArg.properties.length === 0) {
+          content = `${original.slice(0, lastArg.getStart(tsSource))}{ ${propCode} }${original.slice(lastArg.end)}`;
+        } else {
+          const lastProp = lastArg.properties[lastArg.properties.length - 1]!;
+          const between = original.slice(lastProp.end, lastArg.end - 1);
+          const hasTrailingComma = between.includes(",");
+          const insertAt = lastProp.end;
+          const prefix = hasTrailingComma ? "" : ",";
+          content = `${original.slice(0, insertAt)}${prefix} ${propCode}${original.slice(insertAt)}`;
+        }
+      } else {
+        const closeParenIdx = targetCall.end - 1;
+        if (original[closeParenIdx] !== ")") {
+          throw new Error("Malformed call expression closing parenthesis");
+        }
+        const appended = fix.mode === "append-direct-arg" ? signalExpr : `{ ${propCode} }`;
+        const sepStr = targetCall.arguments.length > 0 ? ", " : "";
+        content = `${original.slice(0, closeParenIdx)}${sepStr}${appended}${original.slice(closeParenIdx)}`;
+      }
+      break;
+    }
+    case "convert_to_using": {
+      const tsSource = source!;
+      const varName = fix.variableName?.trim();
+      if (!varName) throw new Error("convert_to_using requires non-empty variableName");
+      let targetStmt: ts.VariableStatement | undefined;
+      const findVarStmt = (n: ts.Node): void => {
+        if (targetStmt) return;
+        if (
+          ts.isVariableStatement(n)
+          && (n.declarationList.flags & ts.NodeFlags.Using) === 0
+          && n.declarationList.declarations.length === 1
+        ) {
+          const d = n.declarationList.declarations[0]!;
+          const dLine = tsSource.getLineAndCharacterOfPosition(d.getStart(tsSource)).line + 1;
+          if (dLine === fix.line && ts.isIdentifier(d.name) && d.name.text === varName) {
+            targetStmt = n;
+            return;
+          }
+        }
+        ts.forEachChild(n, findVarStmt);
+      };
+      findVarStmt(tsSource);
+      if (!targetStmt) {
+        throw new Error(`Variable declaration '${varName}' on line ${String(fix.line)} was not found`);
+      }
+      const listStart = targetStmt.declarationList.getStart(tsSource);
+      const declStart = targetStmt.declarationList.declarations[0]!.getStart(tsSource);
+      const replacementKw = fix.isAsync ? "await using " : "using ";
+      content = `${original.slice(0, listStart)}${replacementKw}${original.slice(declStart)}`;
+      break;
+    }
+    case "replace_syntax_pattern": {
+      if (!fix.matchedText || typeof fix.replacement !== "string") {
+        throw new Error("replace_syntax_pattern requires matchedText and replacement");
+      }
+      const lines = original.split("\n");
+      if (fix.line < 1 || fix.line > lines.length) {
+        throw new Error(`Line ${String(fix.line)} is out of bounds`);
+      }
+      let lineStartOffset = 0;
+      for (let i = 0; i < fix.line - 1; i += 1) {
+        lineStartOffset += lines[i]!.length + 1;
+      }
+      const searchFrom = fix.column && fix.column > 1 ? lineStartOffset + (fix.column - 1) : lineStartOffset;
+      let matchIdx = original.indexOf(fix.matchedText, searchFrom);
+      if (matchIdx === -1 && searchFrom > lineStartOffset) {
+        matchIdx = original.indexOf(fix.matchedText, lineStartOffset);
+      }
+      if (matchIdx === -1) {
+        throw new Error(`Syntax pattern match '${fix.matchedText}' was not found on line ${String(fix.line)}`);
+      }
+      content = `${original.slice(0, matchIdx)}${fix.replacement}${original.slice(matchIdx + fix.matchedText.length)}`;
+      break;
+    }
     default:
       throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
   }

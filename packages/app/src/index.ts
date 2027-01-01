@@ -502,6 +502,8 @@ export type {
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
 export {
+  IMMUTABLE_TYPE_METADATA,
+  Immutable,
   METRICS_COLLECTOR,
   METRICS_COLLECTOR_PORT,
   RATE_LIMIT_STORE,
@@ -509,14 +511,23 @@ export {
   READ_CACHE_STORE,
   READ_CACHE_STORE_PORT,
   cacheInvalidationAspect,
+  createRequestMemoizeAspect,
+  createRequestScopedMemoizer,
   extractCacheScopeIdentity,
   isCancellationError,
+  isImmutableType,
   rateLimitAspect,
   readCacheAspect,
+  requestMemoizeAspect,
 } from "./aspects";
 export type {
   CacheInvalidationStaticAspectConfig,
+  ContractWhenConditionSpec,
+  ImmutableValue,
+  ModuleFabricSyntaxPatternRule,
   RateLimitStaticAspectConfig,
   ReadCacheStaticAspectConfig,
   ReadCacheVaryBy,
+  RequestMemoizeAspectOptions,
+  RequestMemoizeStaticAspectConfig,
 } from "./aspects";

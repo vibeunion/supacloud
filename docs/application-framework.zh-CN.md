@@ -150,4 +150,4 @@ SupaCloud 将编译管线划分为**多核 Rust 语法数据面**与 **TypeScrip
    - **`.logdef`**：对齐 `.NET [LoggerMessage]`，编译生成带 `logger.isEnabled(level)` 短路守卫的零分配结构化日志函数、编译期 `pii` / `secret` 字段自动脱敏，以及支持 `using scope = beginScope(...)`（`Symbol.dispose`）的词法追踪作用域；
    - **`.read.sql` 与 `.graphql`**：直接导入经 Schema 校验的参数化只读 SQL 查询器与零运行时依赖 GraphQL 操作客户端。
 
-关于 `.linq` / `.read.sql` 的 `SC4255` B-tree 复合索引校验与 PGlite / PostgreSQL `EXPLAIN` 退化检测，详见[数据库治理手册](database-governance.zh-CN.md#4-编译期查询复合索引校验sc4255与-pglite--postgresql-explain-退化门禁)；与 NestJS、AdonisJS、Elysia、Fastify 的横向机制对比详见[框架架构对比与选型指南](framework-comparison.zh-CN.md)。
+关于 `.linq` / `.read.sql` 的 `SC4255` B-tree 复合索引校验与 PGlite / PostgreSQL `EXPLAIN` 退化检测，详见[数据库治理手册](database-governance.zh-CN.md#4-编译期查询复合索引校验sc4255与-pglite--postgresql-explain-退化门禁)；与 NestJS、AdonisJS、Elysia、Fastify 及 .NET / Metalama 的横向机制对比详见[框架架构对比与选型指南](framework-comparison.zh-CN.md)。

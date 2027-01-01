@@ -24,6 +24,7 @@ import { buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agen
 import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { renderTrustAxiomsManifest } from "./trust-axioms";
+import { MONOMORPHIC_CACHE_KEY_HELPER_CODE } from "./cache-and-invariant-aot";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { collectEffectiveContractSpecs, renderContractsModule } from "./contract-codegen";
 import { renderImagePresetsModule, renderStorageBucketsModule } from "./infra-governance";
@@ -307,6 +308,7 @@ export interface CompiledAspectTargetMeta {
   readonly audit?: string;
   readonly cacheTags: readonly string[];
   readonly invalidateTags: readonly string[];
+  readonly compiledCacheKey?: (input: unknown) => string;
 }
 
 export interface CompiledAspectContext {
@@ -1088,6 +1090,7 @@ export function renderApplication(
       INTERFACES,
       "",
       TYPE_GUARDS,
+      ...(factorySections.some((sec) => sec.includes("__serCacheScalar")) ? [MONOMORPHIC_CACHE_KEY_HELPER_CODE, ""] : []),
       "",
       ...(routeValidators.inlineValidatorsBlock.length > 0 ? [routeValidators.inlineValidatorsBlock, ""] : []),
       ...(modules.length > 0 ? [

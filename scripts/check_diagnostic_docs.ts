@@ -283,6 +283,26 @@ export class OrdersController {
   async (_ctx, next) => next(),
 );
 // Exported project static aspect is never woven onto any module, route, command, or job boundary.`,
+  SC4055: `const OrderQuery = Type.Object({
+  tenantId: Type.String(),
+  apiSecret: Type.String(),
+});
+@Controller("/orders")
+export class OrdersController {
+  @Get("/", { query: OrderQuery, aspects: [readCacheAspect({ keyFields: ["query.unknownField", "query.apiSecret"] })] })
+  list() { return []; }
+}`,
+  SC4256: `defineSupacloudConfig({
+  architectureRules: [
+    {
+      id: "no-json-parse-without-reviver",
+      kind: "syntax-pattern",
+      pattern: "JSON.parse($(payload))",
+      message: "Use TypeBox AOT decoder instead of raw JSON.parse",
+    },
+  ],
+});
+// Feature source calls JSON.parse(rawBody) directly.`,
   SC4250: `defineSupacloudConfig({
   architectureRules: [
     {
@@ -403,6 +423,30 @@ export class BillingModule {}`,
   name: "createOrder",
   fields: [{ path: "invalid..path", min: 10, max: 1 }],
 });`,
+  SC6016: `@Immutable()
+export class MoneyDto {
+  constructor(public amount: number) {}
+}
+@Controller("/orders")
+export class OrdersController {
+  @Post("/", { body: OrderBody })
+  create(@Body() body: { items: string[]; total: MoneyDto }) {
+    body.items.push("mutated");
+    body.total.amount += 10;
+    return body;
+  }
+}`,
+  SC6017: `@Controller("/orders")
+export class OrdersController {
+  @Get("/remote")
+  async fetchRemote(ctx: { signal: AbortSignal }) {
+    return await fetch("/internal/upstream");
+  }
+}`,
+  SC6018: `function runScopedTrace(startOrderScope: () => { [Symbol.dispose](): void }) {
+  const scope = startOrderScope();
+  return Boolean(scope);
+}`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
   @Get("/")
@@ -1225,6 +1269,8 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4052") return "Provide a non-empty audit reason on suppressDiagnostics, suppress only allowlisted hygiene/metrics/naming/warning codes, and remove stale unused suppressions via the remove_diagnostic_suppression quickfix.";
   if (entry.code === "SC4053") return "Remove or skip one of the mutually exclusive aspects declared in conflictsWith (or apply the remove_explicit_aspect / remove_fabric_weave_rule / remove_aspect_policy quickfix), or narrow the conflicting policy/fabric selector.";
   if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
+  if (entry.code === "SC4055") return "Reference only declared route params/query/headers schema paths in readCacheAspect keyFields, exclude credential/token fields and [NotCacheKey] ({ \"x-cache-key\": false }) properties from cache keys, and never include ZModel @pii fields in varyBy: \"public\" shared cache keys.";
+  if (entry.code === "SC4256") return "Refactor the matched AST expression to satisfy the configured Oxc syntax-pattern architecture/fabric rule (or apply the replace_syntax_pattern quickfix when replaceWith is declared).";
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4251") return "Remove the forbidden module/token/import dependency from the excluded consumer module or tag (or apply the remove_module_import quickfix).";
   if (entry.code === "SC4252") return "Implement the required TypeScript interface(s) and/or extend the required base class on the matching @Controller, @Command, @Job, or @Injectable class.";
@@ -1279,6 +1325,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC6013") return "Use valid dot-separated identifier paths (with optional [] array suffixes, e.g. \"customer.email\" or \"items[].phone\") in compilePiiRedactor rules.";
   if (entry.code === "SC6014") return "Use only field paths declared in knownPaths / the contract schema when configuring compile-time contract rules.";
   if (entry.code === "SC6015") return "Use valid dot-separated field paths (with optional [] array segments) and consistent min/max/minLength/maxLength bounds.";
+  if (entry.code === "SC6016") return "Do not mutate Route, @Command, or @Job boundary parameters, RequestContext/JobContext, or @Immutable() / ImmutableValue DTOs in place; clone or project a new object/array instead.";
+  if (entry.code === "SC6017") return "Forward the available AbortSignal (e.g. { signal } or { signal: ctx.signal }) into fetch(...) and signal-accepting async I/O calls, or apply the forward_abort_signal quickfix.";
+  if (entry.code === "SC6018") return "Bind Disposable / AsyncDisposable resources ([Symbol.dispose] / [Symbol.asyncDispose]) with `using` or `await using` instead of `const`/`let` (or apply the convert_to_using quickfix) for deterministic block-exit disposal.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

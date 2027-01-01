@@ -194,7 +194,7 @@ SupaCloud 将传统研发中割裂的两层能力——**自托管多项目 BaaS
 | **跨语言边界与零落盘直引** | TS 7.1 `contentMapper` + Rust Oxc 零落盘原生 `import` `.zmodel`、`.linq`（含 `groupBy`/`having`/Keyset 游标）、`.logdef`（`Symbol.dispose`）、`.read.sql` 与 `.graphql` | 仅标准 `.ts`；Prisma / GraphQL 依赖外部 CLI 先落盘生成胶水文件 | 仅标准 `.ts` + Edge 服务端模板 | 仅标准 `.ts`（大规模链式路由泛型易拖慢 `tsc` 推导与 IDE 响应） | 仅标准 `.ts` / `.js` |
 | **数据库 RLS、索引与持久化命令** | ZModel 投射 PG 19 `FORCE RLS`（`SC4235` InitPlan）、`SC4255` B-tree 复合索引一键写回 + 嵌入式 PGlite `EXPLAIN` 全表扫描/外排拦截、单次 RTT `@Command` CTE 账本与 `Effect` 错误穷尽校验 | 无内置数据库治理；第三方 ORM 无编译期 RLS 或复合索引覆盖证明，幂等与 Outbox 靠手工拼装 | Lucid ActiveRecord 运行期拼装查询，无编译期 RLS 或索引门禁；异步队列依赖外部 Redis | 无内置数据层、持久化命令账本与编译期 SQL 物理计划门禁 | 纯 HTTP 传输微内核；领域治理与数据库策略需自行搭建 |
 
-完整的十维机制拆解与客观适用边界详见 [SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 架构对比指南](docs/framework-comparison.zh-CN.md)。
+完整的十维机制拆解与客观适用边界详见 [SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 及 .NET / Metalama 架构对比指南](docs/framework-comparison.zh-CN.md)。
 
 <!-- section:compatibility -->
 ## 保证与证据边界

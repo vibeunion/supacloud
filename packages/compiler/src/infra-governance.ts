@@ -4,13 +4,14 @@ import {
   type DeclarativeStorageBucketSpec,
   type OutboxModelSpec,
 } from "@supacloud/db";
+import { validateReadCacheKeyContracts } from "./cache-and-invariant-aot";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
 import { routeSchemaGraphKey } from "./route-schema-aot";
 import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode } from "./types";
 import { joinRoutePaths } from "./util";
 
-const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect", "injectableReadCacheAspect"]);
+const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect", "injectableReadCacheAspect", "requestMemoizeAspect", "createRequestMemoizeAspect"]);
 const CACHE_INVALIDATION_ASPECT_NAMES = new Set(["cacheInvalidationAspect", "createCacheInvalidationAspect", "injectableCacheInvalidationAspect"]);
 const IMAGE_PRESET_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const BUCKET_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
@@ -501,6 +502,7 @@ export function validateInfraOperationContracts(
     }
   }
 
+  diagnostics.push(...validateReadCacheKeyContracts(graph));
   return diagnostics;
 }
 
@@ -594,6 +596,14 @@ export function validateInfraDeepGovernance(input: {
   const { graph, options, catalog, zmodelText } = input;
   const zmodelFile = input.zmodelFile ?? "schema.zmodel";
   const diagnostics: Diagnostic[] = [];
+  if (catalog || zmodelText) {
+    diagnostics.push(
+      ...validateReadCacheKeyContracts(graph, catalog, {
+        catalogPiiOnly: true,
+        ...(zmodelText !== undefined ? { zmodelSource: zmodelText } : {}),
+      }),
+    );
+  }
 
   // 1. SC4045 closure check
   const moduleEnablesTagClosure = graph.modules.some((mod) => {

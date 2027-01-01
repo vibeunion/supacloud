@@ -65,6 +65,7 @@ import {
   isStaticAspectFactoryBuilderCall,
 } from "./aspect-metadata-ast";
 import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
+import { parseSyntaxPatternsAst } from "./syntax-pattern-governance";
 
 export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
 export const ROUTE_DECORATORS: Record<string, RouteNode["method"]> = {
@@ -1906,36 +1907,11 @@ export function parseSuppressDiagnostics(
 }
 
 const ALLOWED_INLINE_CONTRACT_KEYS = new Set([
-  "path",
-  "phase",
-  "required",
-  "notEmpty",
-  "trimmed",
-  "minLength",
-  "maxLength",
-  "min",
-  "max",
-  "exclusiveMin",
-  "exclusiveMax",
-  "multipleOf",
-  "integer",
-  "positive",
-  "nonNegative",
-  "email",
-  "uuid",
-  "url",
-  "phone",
-  "uniqueItems",
-  "pattern",
-  "oneOf",
-  "notOneOf",
-  "lessThanField",
-  "lessThanOrEqualField",
-  "greaterThanField",
-  "greaterThanOrEqualField",
-  "equalsField",
-  "notEqualsField",
-  "message",
+  "path", "phase", "required", "notEmpty", "trimmed", "minLength", "maxLength",
+  "min", "max", "exclusiveMin", "exclusiveMax", "multipleOf", "integer", "positive", "nonNegative",
+  "email", "uuid", "url", "phone", "luhn", "isoDateTime", "uniqueItems", "pattern", "oneOf", "notOneOf",
+  "lessThanField", "lessThanOrEqualField", "greaterThanField", "greaterThanOrEqualField",
+  "equalsField", "notEqualsField", "when", "message",
 ]);
 
 export async function parseInlineContracts(
@@ -2237,19 +2213,10 @@ export async function parseControllerFabric(
           !ts.isPropertyAssignment(prop)
           || ts.isComputedPropertyName(prop.name)
           || ![
-            "forbidControllerWriteSql",
-            "forbidUnguardedMutationRoute",
-            "forbidSyncHeavyMedia",
-            "forbidLegacyAotPackages",
-            "requireMonomorphicAotShapes",
-            "requireRouteAuthzAspect",
-            "routeMethods",
-            "requireOperationAspects",
-            "codeMetrics",
-            "requireImplements",
-            "requireExtends",
-            "severity",
-            "message",
+            "forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages", "requireMonomorphicAotShapes", "requireRouteAuthzAspect",
+            "routeMethods", "requireOperationAspects", "codeMetrics", "syntaxPatterns",
+            "requireImplements", "requireExtends", "severity", "message",
           ].includes(propertyName(prop.name)),
       )
     ) {
@@ -2325,17 +2292,14 @@ export async function parseControllerFabric(
       ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `controller ${controllerClassName} fabric.verify.codeMetrics`)
       : undefined;
     if (cmExpr && codeMetrics === null) return undefined;
-    const requireImplements = readNonEmptyStringArray(
-      verifyExpr,
-      "requireImplements",
-      `controller ${controllerClassName} fabric.verify`,
-    );
+    const spExpr = getProp(verifyExpr, "syntaxPatterns");
+    const syntaxPatterns = spExpr
+      ? parseSyntaxPatternsAst(spExpr, (n, msg) => { reportInvalid(n, msg); }, `controller ${controllerClassName} fabric.verify`)
+      : undefined;
+    if (spExpr && syntaxPatterns === null) return undefined;
+    const requireImplements = readNonEmptyStringArray(verifyExpr, "requireImplements", `controller ${controllerClassName} fabric.verify`);
     if (requireImplements === null) return undefined;
-    const requireExtends = readNonEmptyStringArray(
-      verifyExpr,
-      "requireExtends",
-      `controller ${controllerClassName} fabric.verify`,
-    );
+    const requireExtends = readNonEmptyStringArray(verifyExpr, "requireExtends", `controller ${controllerClassName} fabric.verify`);
     if (requireExtends === null) return undefined;
     const message = stringLiteralProp(verifyExpr, "message")?.trim();
     const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
@@ -2354,6 +2318,7 @@ export async function parseControllerFabric(
       ...(rawRouteMethods ? { routeMethods: rawRouteMethods as RouteNode["method"][] } : {}),
       ...(requireOperationAspects ? { requireOperationAspects } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
+      ...(syntaxPatterns ? { syntaxPatterns } : {}),
       ...(requireImplements ? { requireImplements } : {}),
       ...(requireExtends ? { requireExtends } : {}),
       ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),

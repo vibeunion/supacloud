@@ -1,25 +1,28 @@
+import {
+  checkWhenConditionCompatibility,
+  expandSchemaBoundInvariantSpecs,
+  findGraphSchemaBySymbol,
+} from "./cache-and-invariant-aot";
 import { expandNonRecursiveJsonRefs, routeSchemaGraphKey } from "./route-schema-aot";
 import type { ApplicationGraph, AspectRefNode, Diagnostic } from "./types";
 import { joinRoutePaths } from "./util";
 
-export type ContractFieldPrimitiveKind =
-  | "string"
-  | "number"
-  | "integer"
-  | "boolean"
-  | "array"
-  | "object"
-  | "unknown";
+export type ContractFieldPrimitiveKind = "string" | "number" | "integer" | "boolean" | "array" | "object" | "unknown";
+
+export interface ContractWhenConditionSpec {
+  readonly field: string;
+  readonly equals?: string | number | boolean | null;
+  readonly notEquals?: string | number | boolean | null;
+  readonly in?: readonly (string | number | boolean | null)[];
+}
 
 export interface ContractTargetBinding {
-  /** Optional module name narrowing `route`, `command`, or `job` lookup. */
   readonly module?: string;
-  /** Target HTTP route operation (`"POST /orders"` or `"/orders"`) whose TypeBox input/output schemas verify contract paths and types at compile time. */
   readonly route?: string;
-  /** Target `@Command` name or class name whose TypeBox input/output schemas (or bound HTTP route schemas) verify contract paths and types at compile time. */
   readonly command?: string;
-  /** Target `@Job` name or class name whose TypeBox input/output schemas verify contract paths and types at compile time. */
   readonly job?: string;
+  /** Target TypeBox schema symbol (`[Invariant]` parity): auto-expands across matching routes, commands, and jobs. */
+  readonly schema?: string;
 }
 
 export interface ContractFieldRuleSpec {
@@ -42,18 +45,19 @@ export interface ContractFieldRuleSpec {
   readonly uuid?: boolean;
   readonly url?: boolean;
   readonly phone?: boolean;
+  readonly luhn?: boolean;
+  readonly isoDateTime?: boolean;
   readonly uniqueItems?: boolean;
-  /** Compile-time validated regular expression source hoisted to module scope. */
   readonly pattern?: string;
   readonly oneOf?: readonly (string | number | boolean)[];
   readonly notOneOf?: readonly (string | number | boolean)[];
-  /** Cross-field relational assertions evaluated on the root input/output object. */
   readonly lessThanField?: string;
   readonly lessThanOrEqualField?: string;
   readonly greaterThanField?: string;
   readonly greaterThanOrEqualField?: string;
   readonly equalsField?: string;
   readonly notEqualsField?: string;
+  readonly when?: ContractWhenConditionSpec;
   readonly message?: string;
 }
 
@@ -142,42 +146,18 @@ function buildContractTrie(rules: readonly ContractFieldRuleSpec[]): ContractTri
 }
 
 function hasInvalidRuleBounds(rule: ContractFieldRuleSpec): string | undefined {
-  if (rule.minLength !== undefined && (!Number.isInteger(rule.minLength) || rule.minLength < 0)) {
-    return "minLength must be a non-negative integer";
-  }
-  if (rule.maxLength !== undefined && (!Number.isInteger(rule.maxLength) || rule.maxLength < 0)) {
-    return "maxLength must be a non-negative integer";
-  }
-  if (rule.minLength !== undefined && rule.maxLength !== undefined && rule.minLength > rule.maxLength) {
-    return "minLength cannot exceed maxLength";
-  }
-  if (rule.min !== undefined && !Number.isFinite(rule.min)) {
-    return "min must be a finite number";
-  }
-  if (rule.max !== undefined && !Number.isFinite(rule.max)) {
-    return "max must be a finite number";
-  }
-  if (rule.exclusiveMin !== undefined && !Number.isFinite(rule.exclusiveMin)) {
-    return "exclusiveMin must be a finite number";
-  }
-  if (rule.exclusiveMax !== undefined && !Number.isFinite(rule.exclusiveMax)) {
-    return "exclusiveMax must be a finite number";
-  }
-  if (rule.multipleOf !== undefined && (!Number.isFinite(rule.multipleOf) || rule.multipleOf <= 0)) {
-    return "multipleOf must be a finite number > 0";
-  }
-  if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) {
-    return "min cannot exceed max";
-  }
-  if (rule.exclusiveMin !== undefined && rule.exclusiveMax !== undefined && rule.exclusiveMin >= rule.exclusiveMax) {
-    return "exclusiveMin must be < exclusiveMax";
-  }
-  if (rule.min !== undefined && rule.exclusiveMax !== undefined && rule.min >= rule.exclusiveMax) {
-    return "min must be < exclusiveMax";
-  }
-  if (rule.exclusiveMin !== undefined && rule.max !== undefined && rule.exclusiveMin >= rule.max) {
-    return "exclusiveMin must be < max";
-  }
+  if (rule.minLength !== undefined && (!Number.isInteger(rule.minLength) || rule.minLength < 0)) return "minLength must be a non-negative integer";
+  if (rule.maxLength !== undefined && (!Number.isInteger(rule.maxLength) || rule.maxLength < 0)) return "maxLength must be a non-negative integer";
+  if (rule.minLength !== undefined && rule.maxLength !== undefined && rule.minLength > rule.maxLength) return "minLength cannot exceed maxLength";
+  if (rule.min !== undefined && !Number.isFinite(rule.min)) return "min must be a finite number";
+  if (rule.max !== undefined && !Number.isFinite(rule.max)) return "max must be a finite number";
+  if (rule.exclusiveMin !== undefined && !Number.isFinite(rule.exclusiveMin)) return "exclusiveMin must be a finite number";
+  if (rule.exclusiveMax !== undefined && !Number.isFinite(rule.exclusiveMax)) return "exclusiveMax must be a finite number";
+  if (rule.multipleOf !== undefined && (!Number.isFinite(rule.multipleOf) || rule.multipleOf <= 0)) return "multipleOf must be a finite number > 0";
+  if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) return "min cannot exceed max";
+  if (rule.exclusiveMin !== undefined && rule.exclusiveMax !== undefined && rule.exclusiveMin >= rule.exclusiveMax) return "exclusiveMin must be < exclusiveMax";
+  if (rule.min !== undefined && rule.exclusiveMax !== undefined && rule.min >= rule.exclusiveMax) return "min must be < exclusiveMax";
+  if (rule.exclusiveMin !== undefined && rule.max !== undefined && rule.exclusiveMin >= rule.max) return "exclusiveMin must be < max";
   if (rule.pattern !== undefined) {
     try {
       new RegExp(rule.pattern);
@@ -185,11 +165,15 @@ function hasInvalidRuleBounds(rule: ContractFieldRuleSpec): string | undefined {
       return `invalid regular expression pattern (${err instanceof Error ? err.message : String(err)})`;
     }
   }
-  if (rule.oneOf !== undefined && rule.oneOf.length === 0) {
-    return "oneOf must contain at least one literal value";
-  }
-  if (rule.notOneOf !== undefined && rule.notOneOf.length === 0) {
-    return "notOneOf must contain at least one literal value";
+  if (rule.oneOf !== undefined && rule.oneOf.length === 0) return "oneOf must contain at least one literal value";
+  if (rule.notOneOf !== undefined && rule.notOneOf.length === 0) return "notOneOf must contain at least one literal value";
+  if (rule.when !== undefined) {
+    if (!rule.when.field || !PATH_RE.test(rule.when.field) || rule.when.field.includes("[]")) {
+      return `when.field ${JSON.stringify(rule.when.field)} must be a valid non-array dot-separated path`;
+    }
+    if (rule.when.equals === undefined && rule.when.notEquals === undefined && (!rule.when.in || rule.when.in.length === 0)) {
+      return "when must specify at least one of equals, notEquals, or non-empty in";
+    }
   }
   return undefined;
 }
@@ -215,12 +199,7 @@ function checkRuleTypeCompatibility(
       return `numeric constraint cannot be applied to field of type "${fieldKind}"`;
     }
     if (
-      (rule.trimmed === true
-        || rule.email === true
-        || rule.uuid === true
-        || rule.url === true
-        || rule.phone === true
-        || rule.pattern !== undefined)
+      (rule.trimmed === true || rule.email === true || rule.uuid === true || rule.url === true || rule.phone === true || rule.luhn === true || rule.isoDateTime === true || rule.pattern !== undefined)
       && fieldKind !== "string"
     ) {
       return `string constraint cannot be applied to field of type "${fieldKind}"`;
@@ -299,6 +278,8 @@ function checkRuleTypeCompatibility(
         }
       }
     }
+    const whenErr = checkWhenConditionCompatibility(rule, lookupPeerKind);
+    if (whenErr) return whenErr;
   }
   return undefined;
 }
@@ -317,7 +298,17 @@ function renderValueChecks(
   patternMap: Map<string, string>,
   rootSrcVar: string,
 ): string[] {
+  const baseIndent = indent;
   const lines: string[] = [];
+  if (rule.when) {
+    const wExpr = renderPathLookup(rootSrcVar, rule.when.field);
+    const conds: string[] = [];
+    if (rule.when.equals !== undefined) conds.push(`__whenVal === ${JSON.stringify(rule.when.equals)}`);
+    if (rule.when.notEquals !== undefined) conds.push(`__whenVal !== ${JSON.stringify(rule.when.notEquals)}`);
+    if (rule.when.in && rule.when.in.length > 0) conds.push(`(${rule.when.in.map((v) => `__whenVal === ${JSON.stringify(v)}`).join(" || ")})`);
+    lines.push(`${baseIndent}{ const __whenVal = ${wExpr}; if (${conds.join(" && ")}) {`);
+    indent = `${baseIndent}  `;
+  }
   const pushViolation = (reason: string): string => {
     const msgExpr = rule.message !== undefined
       ? JSON.stringify(rule.message)
@@ -407,9 +398,13 @@ function renderValueChecks(
     lines.push(`${indent}  }`);
   }
   if (rule.phone) {
-    lines.push(`${indent}  if (typeof ${valExpr} !== "string" || !__PHONE_RE.test(${valExpr})) {`);
-    lines.push(`${indent}    ${pushViolation("must be a valid E.164 phone number")}`);
-    lines.push(`${indent}  }`);
+    lines.push(`${indent}  if (typeof ${valExpr} !== "string" || !__PHONE_RE.test(${valExpr})) { ${pushViolation("must be a valid E.164 phone number")} }`);
+  }
+  if (rule.luhn) {
+    lines.push(`${indent}  if (typeof ${valExpr} !== "string" || !__checkLuhn(${valExpr})) { ${pushViolation("must satisfy Luhn checksum")} }`);
+  }
+  if (rule.isoDateTime) {
+    lines.push(`${indent}  if (typeof ${valExpr} !== "string" || !__ISO_DT_RE.test(${valExpr}) || Number.isNaN(Date.parse(${valExpr}))) { ${pushViolation("must be a valid ISO-8601 date-time")} }`);
   }
   if (rule.uniqueItems) {
     lines.push(`${indent}  if (Array.isArray(${valExpr})) {`);
@@ -461,6 +456,7 @@ function renderValueChecks(
     }
   }
   lines.push(`${indent}}`);
+  if (rule.when) lines.push(`${baseIndent}} }`);
   return lines;
 }
 
@@ -546,6 +542,18 @@ const __EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
 const __UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const __URL_RE = /^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i;
 const __PHONE_RE = /^\\+?[1-9]\\d{6,14}$/;
+const __ISO_DT_RE = /^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,9})?(?:Z|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)$/;
+function __checkLuhn(raw: string): boolean {
+  const cleaned = raw.replace(/[\\s-]+/g, "");
+  if (cleaned.length < 12 || cleaned.length > 19 || !/^\\d+$/.test(cleaned)) return false;
+  let sum = 0, alt = false;
+  for (let i = cleaned.length - 1; i >= 0; i -= 1) {
+    let d = cleaned.charCodeAt(i) - 48;
+    if (alt) { d *= 2; if (d > 9) d -= 9; }
+    sum += d; alt = !alt;
+  }
+  return sum > 0 && sum % 10 === 0;
+}
 const __CONTRACT_STATIC_META = Object.freeze({ effectKind: "guard" as const, role: "contract" as const });
 const __CONTRACT_META_SYMBOL = Symbol.for("supacloud.staticAspectMeta");
 
@@ -691,6 +699,16 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
       }
     }
     if (peerInvalid) continue;
+    if (rule.when && knownSet && !knownSet.has(rule.when.field)) {
+      diagnostics.push({
+        severity: "error",
+        code: "contract-unknown-field",
+        ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+        ...locFields,
+        message: `Conditional contract rule when.field "${rule.when.field}" does not exist in known contract schema paths.`,
+      });
+      continue;
+    }
     if (spec.knownFieldTypes) {
       const typeErr = checkRuleTypeCompatibility(
         rule,
@@ -1016,8 +1034,8 @@ export function validateContractsAgainstGraph(
 
   for (const spec of specs) {
     const target = spec.target;
-    if (!target || (!target.route && !target.command && !target.job)) continue;
-    const boundCount = [target.route, target.command, target.job].filter(Boolean).length;
+    if (!target || (!target.route && !target.command && !target.job && !target.schema)) continue;
+    const boundCount = [target.route, target.command, target.job, target.schema].filter(Boolean).length;
     const diagLineField = spec.sourceLine !== undefined ? { line: spec.sourceLine } : {};
     if (boundCount > 1) {
       diagnostics.push({
@@ -1026,7 +1044,7 @@ export function validateContractsAgainstGraph(
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
         file: spec.sourceFile ?? "supacloud.config.ts",
         ...diagLineField,
-        message: `Contract validator "${spec.name}" must bind exactly one of target.route, target.command, or target.job.`,
+        message: `Contract validator "${spec.name}" must bind exactly one of target.route, target.command, target.job, or target.schema.`,
       });
       continue;
     }
@@ -1212,13 +1230,33 @@ export function validateContractsAgainstGraph(
         hasPostSchema = true;
         collectSchemaPathTypes(outSchema, "", postTable);
       }
+    } else if (target.schema) {
+      const needle = target.schema.trim();
+      const foundSchema = findGraphSchemaBySymbol(graph, needle);
+      if (!foundSchema) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          file: diagFile,
+          ...diagLineField,
+          message: `Contract validator "${spec.name}" target.schema "${needle}" does not match any TypeBox schema referenced in the application graph.`,
+        });
+        continue;
+      }
+      hasPreSchema = true;
+      hasPostSchema = true;
+      collectSchemaPathTypes(foundSchema, "", preTable);
+      collectSchemaPathTypes(foundSchema, "", postTable);
     }
 
     const targetDesc = target.route
       ? `route "${target.route}"`
       : target.command
         ? `command "${target.command}"`
-        : `job "${target.job}"`;
+        : target.job
+          ? `job "${target.job}"`
+          : `schema "${target.schema}"`;
     for (const rule of spec.fields) {
       if (!PATH_RE.test(rule.path)) continue;
       const phase = rule.phase ?? "precondition";
@@ -1259,6 +1297,20 @@ export function validateContractsAgainstGraph(
         }
       }
       if (peerMissing) continue;
+      if (rule.when && PATH_RE.test(rule.when.field) && !rule.when.field.includes("[]")) {
+        const whenExists = table.fieldTypes.has(rule.when.field) || isCoveredByOpenPrefix(rule.when.field, table.openPrefixes);
+        if (!whenExists) {
+          diagnostics.push({
+            severity: "error",
+            code: "contract-unknown-field",
+            ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+            file: diagFile,
+            ...diagLineField,
+            message: `Contract "${spec.name}" (${phase}) conditional when.field "${rule.when.field}" does not exist on ${targetDesc} schema.`,
+          });
+          continue;
+        }
+      }
 
       const typeErr = checkRuleTypeCompatibility(
         rule,
@@ -1390,7 +1442,7 @@ export function collectEffectiveContractSpecs(
     }
   }
 
-  return out;
+  return expandSchemaBoundInvariantSpecs(graph, out, allocUniqueName);
 }
 
 export interface ResolvedAutoWovenContracts {
@@ -1612,6 +1664,8 @@ export function applyContractRuleToJsonSchema(
     out["format"] = "uuid";
   } else if (rule.url === true) {
     out["format"] = "uri";
+  } else if (rule.isoDateTime === true) {
+    out["format"] = "date-time";
   }
   if (rule.uniqueItems === true) {
     out["uniqueItems"] = true;
@@ -1795,6 +1849,7 @@ export function resolveRouteContractProjection(input: {
   };
 
   for (const rule of preconditionRules) {
+    if (rule.when !== undefined) continue;
     const p = rule.path;
     if (p.startsWith("params.") && !p.slice(7).includes(".") && !p.slice(7).endsWith("[]")) {
       mergeFlatConstraint(paramConstraints, paramRequired, p.slice(7), rule);

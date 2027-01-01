@@ -10,6 +10,7 @@ import type { AotDependencyPolicyConfig } from "./aot-compat-lint";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type { ContractValidatorSpec } from "./contract-codegen";
+import { lowerFabricSyntaxPatterns, validateSyntaxPatternRuleObject, validateSyntaxPatternsArrayConfig } from "./syntax-pattern-governance";
 import { collectModuleConsumers } from "./di-resolution";
 import type {
   CacheGovernanceOptions,
@@ -600,6 +601,7 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      architectureRules.push(...lowerFabricSyntaxPatterns(`fabric:${fabricId}`, fabric.verify.syntaxPatterns, { ...(modules ? { modules } : {}), ...(tags ? { matchTags: tags } : {}) }, severity));
     }
 
     for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
@@ -914,6 +916,7 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             severity,
           });
         }
+        architectureRules.push(...lowerFabricSyntaxPatterns(`module-fabric:${mod.name}`, fabric.verify.syntaxPatterns, { modules: targetModules }, severity));
       }
     }
 
@@ -1121,6 +1124,7 @@ export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
             ...msgField,
           });
         }
+        architectureRules.push(...lowerFabricSyntaxPatterns(fabricId, fabric.verify.syntaxPatterns, { modules: [mod.name], controllers: [ctrl.className], ...(fabric.verify.message ? { fallbackMessage: fabric.verify.message } : {}) }, severity));
       }
 
       for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
@@ -1505,32 +1509,16 @@ function validateGovernanceConfig(config: {
         throw new Error("Each architectureRules entry requires string id and kind.");
       }
       if (![
-        "forbid-import",
-        "require-command-governance",
-        "forbid-controller-write-sql",
-        "forbid-shared-business-io",
-        "forbid-unowned-src-files",
-        "forbid-client-write-bypass",
-        "forbid-cross-feature-table-write",
-        "forbid-cross-feature-deep-import",
-        "forbid-unguarded-mutation-route",
-        "module-dependency",
-        "require-naming-convention",
-        "can-only-be-used-from",
-        "cannot-be-used-from",
-        "require-operation-aspects",
-        "experimental-api",
-        "naming-convention",
-        "forbid-sync-heavy-media",
-        "forbid-legacy-aot-packages",
-        "require-monomorphic-aot-shapes",
-        "require-queue-governance",
-        "code-metrics",
-        "layer-architecture",
-        "implement-contract",
+        "forbid-import", "require-command-governance", "forbid-controller-write-sql", "forbid-shared-business-io",
+        "forbid-unowned-src-files", "forbid-client-write-bypass", "forbid-cross-feature-table-write", "forbid-cross-feature-deep-import",
+        "forbid-unguarded-mutation-route", "module-dependency", "require-naming-convention", "can-only-be-used-from",
+        "cannot-be-used-from", "require-operation-aspects", "experimental-api", "naming-convention", "forbid-sync-heavy-media",
+        "forbid-legacy-aot-packages", "require-monomorphic-aot-shapes", "require-queue-governance", "code-metrics",
+        "layer-architecture", "implement-contract", "syntax-pattern",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
+      if (rule["kind"] === "syntax-pattern") validateSyntaxPatternRuleObject(rule, `architectureRules "${rule["id"]}"`, true);
       if (rule["kind"] === "forbid-legacy-aot-packages") {
         for (const listKey of ["allowModules", "allowPackages", "controllers"] as const) {
           if (rule[listKey] !== undefined && !isStrings(rule[listKey])) {
@@ -2056,29 +2044,15 @@ function validateGovernanceConfig(config: {
         if (
           !isPlainRecord(verify)
           || Object.keys(verify).some((k) => ![
-            "forbidImports",
-            "onlyDependOnModules",
-            "forbidDependOnModules",
-            "onlyDependOnModulesWithTags",
-            "forbidDependOnModulesWithTags",
-            "requireCommandGovernance",
-            "requireOperationAspects",
-            "requireRebacGovernance",
-            "requireCacheGovernance",
-            "requireQueueGovernance",
-            "forbidSyncHeavyMedia",
-            "forbidLegacyAotPackages",
-            "requireMonomorphicAotShapes",
-            "codeMetrics",
-            "requireImplementContracts",
-            "namingConventions",
-            "forbidControllerWriteSql",
-            "forbidUnguardedMutationRoute",
-            "severity",
+            "forbidImports", "onlyDependOnModules", "forbidDependOnModules", "onlyDependOnModulesWithTags", "forbidDependOnModulesWithTags",
+            "requireCommandGovernance", "requireOperationAspects", "requireRebacGovernance", "requireCacheGovernance", "requireQueueGovernance",
+            "forbidSyncHeavyMedia", "forbidLegacyAotPackages", "requireMonomorphicAotShapes", "codeMetrics", "requireImplementContracts",
+            "syntaxPatterns", "namingConventions", "forbidControllerWriteSql", "forbidUnguardedMutationRoute", "severity",
           ].includes(k))
         ) {
           throw new Error(`fabrics "${fabricId}" verify contains unsupported properties.`);
         }
+        if (verify["syntaxPatterns"] !== undefined) validateSyntaxPatternsArrayConfig(verify["syntaxPatterns"], `fabrics "${fabricId}" verify`);
         if (verify["forbidImports"] !== undefined) {
           if (!isStrings(verify["forbidImports"]) || verify["forbidImports"].length === 0) {
             throw new Error(`fabrics "${fabricId}" verify.forbidImports must be a non-empty array of regex pattern strings.`);

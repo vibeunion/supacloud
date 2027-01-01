@@ -9,7 +9,7 @@
 - [项目全景介绍](./project-introduction.zh-CN.md) — 基于 30 个纯 Rust Crates 与 22 个 TypeScript Packages 的总体架构、核心子系统、关键工作流、部署形态与能力边界 ([English](./project-introduction.md))
 - [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) — 首要支持组合（Ubuntu 24.04 LTS `amd64`、Pigsty `v4.7.0` / PostgreSQL 19）、四道验收门、证据状态与租户隔离核查表 ([English](./self-hosted-stable-baseline.md))
 - [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版与 Supabase（Cloud / Docker 自托管）、Appwrite、PocketBase、Convex / Firebase 在多租户隔离、零外部中间件、原子发布与离线政企能力上的对比 ([English](./supacloud-vs-supabase.md))
-- [SupaCloud 与 NestJS / AdonisJS / Elysia / Fastify 架构对比与选型指南](./framework-comparison.zh-CN.md) — 静态零容器 DI、8 层 Metalama Fabric、零 `eval` Native AOT、`.linq`/`.logdef` 语言拓展、`SC4255` 复合索引与 `EXPLAIN` 门禁的十维机制对比与客观选型边界 ([English](./framework-comparison.md))
+- [SupaCloud 与 NestJS / AdonisJS / Elysia / Fastify / .NET Metalama 架构对比与选型指南](./framework-comparison.zh-CN.md) — 静态零容器 DI、8 层 Metalama Fabric、零 `eval` Native AOT、`.linq`/`.logdef` 语言拓展、`SC4255` 复合索引与 `EXPLAIN` 门禁的十维机制对比与客观选型边界 ([English](./framework-comparison.md))
 - [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md) — 两阶段标准迁移操作单：第一阶段原样导入 `JWT_SECRET` 与跨 `ref` 旧密钥（`legacy_jwt_ref`）、完整保留 `auth.users` UUID、`/rest/v1/rpc/*` 及 `1883` 现场硬件 MQTT；第二阶段双轨平滑升级至纯 Rust `/auth/v1/wechat/*` 与 `sb_publishable_*` ([English](./supabase-migration.md))
 
 ## 2. 平台架构与编译期规范

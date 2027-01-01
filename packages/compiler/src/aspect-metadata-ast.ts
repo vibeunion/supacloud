@@ -203,6 +203,34 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
     deps: ["METRICS_COLLECTOR"],
     dependencyOptions: [{}],
   },
+  createRequestMemoizeAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidInsideTransaction: true,
+      forbidStreaming: true,
+    },
+  },
+  requestMemoizeAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "request",
+    deps: [],
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidInsideTransaction: true,
+      forbidStreaming: true,
+    },
+  },
 };
 
 /** Built-in `@supacloud/app` symbols that are parameterized aspect factories (`(options) => Aspect`). */
@@ -214,6 +242,8 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createCircuitBreakerAspect",
   "createReadCacheAspect",
   "readCacheAspect",
+  "createRequestMemoizeAspect",
+  "requestMemoizeAspect",
   "createRedactionAspect",
   "createCompiledRedactorAspect",
   "createTimeoutAspect",
@@ -232,6 +262,8 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
 
 /** Built-in parameterized aspect factories whose options argument is optional (`factory()` valid without args). */
 export const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string> = new Set<string>([
+  "createRequestMemoizeAspect",
+  "requestMemoizeAspect",
   "injectableReadCacheAspect",
   "injectableCacheInvalidationAspect",
   "injectableRateLimitAspect",

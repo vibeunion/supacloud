@@ -6,6 +6,7 @@ import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-p
 import type { DataCatalogDocument } from "./data-catalog";
 import { expandNonRecursiveJsonRefs, inspectAotCoverage, routeSchemaGraphKey, type AotCoverageReport } from "./route-schema-aot";
 import { countTestAssertionsWithRustSync, parseSupacloudConfigTreeWithRustSync, primeRustRatchetBatchSync } from "./rust-ast-engine";
+import { hasSyntaxPatternsWeakened } from "./syntax-pattern-governance";
 import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
 
@@ -585,6 +586,18 @@ function compareVerifyObjectAst(
             if (!cSet?.has(item)) pushErr(`requireImplementContracts[${idx}].${reqKey} dropped ${JSON.stringify(item)}`);
           }
         }
+      }
+    }
+  }
+  const baseSp = astArrayOf(baseVerify.get("syntaxPatterns"));
+  if (baseSp && baseSp.length > 0) {
+    const currSp = astArrayOf(currVerify.get("syntaxPatterns"));
+    if (!currSp || currSp.length < baseSp.length) pushErr("syntaxPatterns removed or shrunk");
+    else {
+      const cPats = new Set(currSp.map((n) => astStringOf(astObjectOf(n)?.get("pattern"))).filter(Boolean));
+      for (const bNode of baseSp) {
+        const bPat = astStringOf(astObjectOf(bNode)?.get("pattern"));
+        if (bPat && !cPats.has(bPat)) pushErr(`syntaxPatterns dropped pattern ${JSON.stringify(bPat)}`);
       }
     }
   }
@@ -2121,7 +2134,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                 });
                 continue;
               }
-              for (const boolKey of ["required", "notEmpty", "trimmed", "integer", "positive", "nonNegative", "email", "uuid", "url", "phone", "uniqueItems"] as const) {
+              for (const boolKey of ["required", "notEmpty", "trimmed", "integer", "positive", "nonNegative", "email", "uuid", "url", "phone", "luhn", "isoDateTime", "uniqueItems"] as const) {
                 if (astBooleanOf(baseFo.get(boolKey)) === true && astBooleanOf(currFo.get(boolKey)) !== true) {
                   diagnostics.push({
                     severity: "error",
@@ -2639,6 +2652,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             }
           }
         }
+        if (hasSyntaxPatternsWeakened(bv.syntaxPatterns, cv.syntaxPatterns)) droppedSections.push("verify.syntaxPatterns");
       }
       if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0) {
         const currWeave = currMod.fabric?.weave ?? [];
@@ -2728,6 +2742,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               droppedCtrl.push(`verify.${reqKey}`);
             }
           }
+          if (hasSyntaxPatternsWeakened(bv.syntaxPatterns, cv.syntaxPatterns)) droppedCtrl.push("verify.syntaxPatterns");
         }
         if (baseCtrl.fabric.weave && baseCtrl.fabric.weave.length > 0) {
           const currCtrlWeave = currCtrl.fabric?.weave ?? [];

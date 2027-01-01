@@ -273,6 +273,7 @@ export interface FabricVerifyConfig {
     readonly requireExtends?: readonly string[];
     readonly message?: string;
   }[];
+  readonly syntaxPatterns?: readonly import("./syntax-pattern-governance").SyntaxPatternRuleConfig[];
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -639,7 +640,10 @@ export type DiagnosticFix =
       localIdentifier?: string;
     }
   | { type: "canonicalize_object_shape"; targetFile: string; line: number; canonicalKeys: string[] }
-  | { type: "add_zmodel_composite_index"; targetFile: string; modelName: string; fields: string[] };
+  | { type: "add_zmodel_composite_index"; targetFile: string; modelName: string; fields: string[] }
+  | { type: "forward_abort_signal"; targetFile: string; line: number; callText: string; signalExpr: string; guaranteedDefined?: boolean; mode: "append-options-arg" | "inject-options-prop" | "append-direct-arg" }
+  | { type: "convert_to_using"; targetFile: string; line: number; variableName: string; isAsync?: boolean }
+  | { type: "replace_syntax_pattern"; targetFile: string; line: number; column?: number; matchedText: string; replacement: string };
 
 export interface DependencyOptions {
   optional?: boolean;
@@ -915,6 +919,7 @@ export interface ControllerFabricVerifyNode {
     readonly exemptCommandBoundRoutes?: boolean;
   }[];
   readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  readonly syntaxPatterns?: readonly import("./syntax-pattern-governance").SyntaxPatternRuleConfig[];
   readonly requireImplements?: readonly string[];
   readonly requireExtends?: readonly string[];
   readonly severity?: "error" | "warn";

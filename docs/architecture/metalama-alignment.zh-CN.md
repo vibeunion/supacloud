@@ -31,6 +31,13 @@ SupaCloud 以 **Metalama** 作为编译期策略织入、架构治理与代码�
 | 跨栈领域治理（ReBAC / 缓存 / 存储 / 队列 / 媒体 / AOT） | ZModel ReBAC v1.2、`pgredis` 租户缓存、`storageBuckets`、`queueGovernance`、`imagePresets`、遗留包与单态对象形状 | **`SC4040`–`SC4050`**、**`SC4244`–`SC4245`**、**`SC4253`**（遗留 AOT 包门禁）、**`SC4254`**（JSC 单态对象形状） |
 | IDE 实时透视与 `metalama divorce` 物化 | `SupaCloudLanguageServer` 悬停溯源、Inlay Hints、`"Diff Woven AOP"` CodeLens、`materializeProjectAspects` + `verifyAspectDivorceEquivalence` | 默认只读预览织入前后 TypeScript Diff；`--materialize --strip-config --write` 无损还原为显式本地 `aspects: [...]` |
 
+| 自定义 AST 语法模式与自动修复（`Metalama.Extensions.Validation` + `CodeFixes`） | `ArchitectureRule` (`kind: "syntax-pattern"`) 与 `fabric.verify.syntaxPatterns`（`$(var)` 元变量、`where` 捕获正则、`replaceWith` 模板） | **`SC4256`**（Rust Oxc 多线程匹配 + `replace_syntax_pattern` QuickFix，受 `SC4230` 棘轮保护） |
+| 深度不可变领域值与边界参数保护（`Metalama.Patterns.Immutability`） | `@Immutable()` 类装饰器、`ImmutableValue` 品牌接口与 `Route`/`@Command`/`@Job` 边界入参深层写保护 | **`SC6016`**（编译期拦截原地赋值、`delete`、`Object.assign` 及集合变异方法调用） |
+| 编译期单态缓存键与字段防泄漏（`Metalama.Patterns.Caching.Formatters`） | `compileRouteMonomorphicCacheKeyExtractor` 生成 `CompiledAspectTargetMeta.compiledCacheKey`；支持 TypeBox `{ "x-cache-key": false }`（`[NotCacheKey]`） | **`SC4055`**（校验 `includeKeyFields`/`excludeKeyFields` 存在性，拦截凭据字段与公共缓存 `@pii` 泄漏） |
+| Schema 级可复用不变量与条件契约（`Metalama.Patterns.Contracts 2026.1`） | `contracts[].target.schema` 自动横跨 Route / `@Command` / `@Job` 织入前置与后置校验；支持 `when`、`luhn`（`[CreditCard]`）、`isoDateTime` | **`SC6014` / `SC6015`**（无条件前置契约自动投射至 OpenAPI 3.1 与 W3C WebMCP） |
+| 请求级只读单飞记忆化（`Metalama.Patterns.Memoization` 边界归约） | `requestMemoizeAspect`（`scope: "request"`，`GET`/`HEAD` 边界）与 `createRequestScopedMemoizer`（`WeakMap` 隔离，零跨租户串味） | **`SC4035`**（严格禁止织入写路由、事务 `@Command` 或流式响应） |
+| Roslyn `IOperation` 取消令牌与资源释放分析（`CA2016` / `CA2000`） | 编译期检测未向 `fetch` / 异步 I/O 透传 `AbortSignal`，以及未用 `using` / `await using` 绑定的 `[Symbol.dispose]` / `[Symbol.asyncDispose]` 资源 | **`SC6017`**（`forward_abort_signal` QuickFix）与 **`SC6018`**（`convert_to_using` QuickFix） |
+
 ## 2. CLI 与 MCP 工作流
 
 ```sh

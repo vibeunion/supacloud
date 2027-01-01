@@ -943,6 +943,24 @@ export async function runRustSyntaxPatternBatchAsync(
   return matches;
 }
 
+export function runRustSyntaxPatternBatchSync(
+  files: readonly RustBatchSourceFile[],
+  pattern: string,
+): readonly SyntaxPatternMatch[] | null {
+  if (!isRustAstEngineAvailable()) return null;
+  const trimmed = pattern.trim();
+  if (trimmed === "" || files.length === 0) return [];
+  const res = runRustAstBatchSync(files, { syntaxPattern: trimmed });
+  if (!res) return null;
+  const matches: SyntaxPatternMatch[] = [];
+  for (const item of res) {
+    for (const m of item.syntaxMatches ?? []) {
+      matches.push(m);
+    }
+  }
+  return matches;
+}
+
 export function verifyZeroEvalWithRustSync(
   code: string,
   options: RustZeroEvalVerifyOptions & { readonly label?: string },

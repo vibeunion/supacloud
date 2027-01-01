@@ -9,6 +9,7 @@ import { collectModuleConsumers, type ModuleFabricAccessEdge } from "./di-resolu
 import { featureTransitionForRoute } from "./feature";
 import { routeSchemaGraphKey } from "./route-schema-aot";
 import { getRustArchSourceSummarySync, primeRustAstBatchSync, type RustArchClassHandlerRoute, type RustBatchRequestedOps } from "./rust-ast-engine";
+import { lintSyntaxPatternArchitectureRule, type SyntaxPatternArchitectureRule } from "./syntax-pattern-governance";
 import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, CodeMetricsThresholdsConfig, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
@@ -851,7 +852,8 @@ export type ArchitectureRule =
       readonly checkReturnFieldOrder?: boolean;
       readonly severity?: "error" | "warn";
       readonly message?: string;
-    };
+    }
+  | SyntaxPatternArchitectureRule;
 
 export interface EnvVarRule {
   readonly required?: boolean;
@@ -2842,6 +2844,16 @@ export function lintArchitectureRules(input: {
           }
         }
       }
+      continue;
+    }
+
+    if (rule.kind === "syntax-pattern") {
+      diagnostics.push(...lintSyntaxPatternArchitectureRule({
+        graph: input.graph,
+        rule,
+        lookupSourceContent,
+        allSourceFiles: input.sourceFiles ?? [],
+      }));
       continue;
     }
   }

@@ -1702,27 +1702,12 @@ async function parseModuleFabric(
           !ts.isPropertyAssignment(prop)
           || ts.isComputedPropertyName(prop.name)
           || ![
-            "scope",
-            "includeTransitive",
-            "forbidImports",
-            "onlyDependOnModules",
-            "forbidDependOnModules",
-            "onlyDependOnModulesWithTags",
-            "forbidDependOnModulesWithTags",
-            "requireCommandGovernance",
-            "requireOperationAspects",
-            "requireRebacGovernance",
-            "requireCacheGovernance",
-            "requireQueueGovernance",
-            "forbidSyncHeavyMedia",
-            "forbidLegacyAotPackages",
-            "requireMonomorphicAotShapes",
-            "codeMetrics",
-            "requireImplementContracts",
-            "namingConventions",
-            "forbidControllerWriteSql",
-            "forbidUnguardedMutationRoute",
-            "severity",
+            "scope", "includeTransitive", "forbidImports", "onlyDependOnModules", "forbidDependOnModules",
+            "onlyDependOnModulesWithTags", "forbidDependOnModulesWithTags", "requireCommandGovernance",
+            "requireOperationAspects", "requireRebacGovernance", "requireCacheGovernance", "requireQueueGovernance",
+            "forbidSyncHeavyMedia", "forbidLegacyAotPackages", "requireMonomorphicAotShapes", "codeMetrics",
+            "requireImplementContracts", "syntaxPatterns", "namingConventions", "forbidControllerWriteSql",
+            "forbidUnguardedMutationRoute", "severity",
           ].includes(propertyName(prop.name)),
       )
     ) {
@@ -2025,6 +2010,11 @@ async function parseModuleFabric(
       ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `module ${moduleName} fabric.verify.codeMetrics`)
       : undefined;
     if (cmExpr && codeMetrics === null) return undefined;
+    const spExpr = getProp(verifyExpr, "syntaxPatterns");
+    const syntaxPatterns = spExpr
+      ? (await import("./syntax-pattern-governance")).parseSyntaxPatternsAst(spExpr, (n, msg) => { reportInvalid(n, msg); }, `module ${moduleName} fabric.verify`)
+      : undefined;
+    if (spExpr && syntaxPatterns === null) return undefined;
     let requireImplementContracts: ModuleFabricVerifyNode["requireImplementContracts"];
     const ricExpr = getProp(verifyExpr, "requireImplementContracts");
     if (ricExpr) {
@@ -2088,6 +2078,7 @@ async function parseModuleFabric(
       ...(forbidLegacyAotPackages !== undefined ? { forbidLegacyAotPackages } : {}),
       ...(requireMonomorphicAotShapes !== undefined ? { requireMonomorphicAotShapes } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
+      ...(syntaxPatterns ? { syntaxPatterns } : {}),
       ...(requireImplementContracts ? { requireImplementContracts } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),

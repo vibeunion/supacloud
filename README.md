@@ -261,7 +261,7 @@ See [SupaCloud vs. Supabase & BaaS Competitors](docs/supacloud-vs-supabase.md) f
 | **Domain Language Extensions** | Zero-disk TS 7.1 `contentMapper` + Rust Oxc direct imports for `.zmodel`, `.linq` (`groupBy`/`having`/keyset cursors), `.logdef` (`Symbol.dispose`), `.read.sql`, & `.graphql` | Standard `.ts` only; Prisma/GraphQL require disk-writing pre-build codegen steps | Standard `.ts` + Edge HTML templates | Standard `.ts` only (deep chained route generics slow `tsc` on large monoliths) | Standard `.ts` / `.js` only |
 | **DB Security, Index & Command Gates** | ZModel -> PG 19 `FORCE RLS` (`SC4235` InitPlan), `SC4255` B-tree index QuickFix + embedded PGlite `EXPLAIN` `Seq Scan`/`Sort` gate, single-RTT `@Command` CTE ledger, & `Effect` error exhaustiveness | Delegated to external ORMs without compile-time RLS or B-tree index verification; ad-hoc idempotency | Lucid ActiveRecord runtime query builder without compile-time RLS or index proofs; Redis-backed queues | Userland ORM glue; no built-in durable command ledger or compile-time SQL plan gate | Userland DB/ORM plugins; HTTP transport layer only |
 
-See [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify](docs/framework-comparison.md) for the full 10-dimension mechanism analysis and objective trade-offs.
+See [SupaCloud vs. NestJS, AdonisJS, Elysia, Fastify & .NET / Metalama](docs/framework-comparison.md) for the full 10-dimension mechanism analysis and objective trade-offs.
 
 <!-- section:compatibility -->
 ## Guarantees and evidence

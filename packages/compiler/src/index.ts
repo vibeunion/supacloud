@@ -1056,3 +1056,16 @@ export type {
   TelemetryDisposableScope,
   TelemetryLogLevel,
 } from "./structured-telemetry-aot";
+export {
+  compileRouteMonomorphicCacheKeyExtractor,
+  expandSchemaBoundInvariantSpecs,
+  validateReadCacheKeyContracts,
+} from "./cache-and-invariant-aot";
+export { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
+export {
+  hasSyntaxPatternsWeakened,
+  lintSyntaxPatternArchitectureRule,
+  lowerFabricSyntaxPatterns,
+  type SyntaxPatternArchitectureRule,
+  type SyntaxPatternRuleConfig,
+} from "./syntax-pattern-governance";

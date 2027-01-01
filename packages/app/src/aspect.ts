@@ -41,6 +41,24 @@ export type StaticAspectSemanticRole =
  * Lowered by `@supacloud/compiler` into `generated/contracts.ts` (`SC6014`/`SC6015` schema-checked,
  * `SC4230` ratcheted) and auto-woven around the operation boundary with zero `src -> generated` imports.
  */
+export interface ContractWhenConditionSpec {
+  readonly field: string;
+  readonly equals?: string | number | boolean | null;
+  readonly notEquals?: string | number | boolean | null;
+  readonly in?: readonly (string | number | boolean | null)[];
+}
+
+export interface ModuleFabricSyntaxPatternRule {
+  readonly id?: string;
+  readonly pattern: string;
+  readonly where?: Readonly<Record<string, string>>;
+  readonly replaceWith?: string;
+  readonly allowFiles?: readonly string[];
+  readonly severity?: "error" | "warn";
+  readonly message?: string;
+  readonly suggestion?: string;
+}
+
 export interface InlineContractFieldRule {
   readonly path: string;
   /** Contract phase: `"precondition"` checks `context.input` before `next()` (default); `"postcondition"` checks `result` after `next()` while preserving `Object.is` identity. */
@@ -62,6 +80,8 @@ export interface InlineContractFieldRule {
   readonly uuid?: boolean;
   readonly url?: boolean;
   readonly phone?: boolean;
+  readonly luhn?: boolean;
+  readonly isoDateTime?: boolean;
   readonly uniqueItems?: boolean;
   readonly pattern?: string;
   readonly oneOf?: readonly (string | number | boolean)[];
@@ -72,6 +92,7 @@ export interface InlineContractFieldRule {
   readonly greaterThanOrEqualField?: string;
   readonly equalsField?: string;
   readonly notEqualsField?: string;
+  readonly when?: ContractWhenConditionSpec;
   readonly message?: string;
 }
 
@@ -96,6 +117,8 @@ export interface StaticAspectTargetMeta {
   readonly audit?: string;
   readonly cacheTags?: readonly string[];
   readonly invalidateTags?: readonly string[];
+  /** Zero-reflection monomorphic route cache-key projector emitted at compile time (`Metalama.Patterns.Caching.Formatters` equivalent). */
+  readonly compiledCacheKey?: (input: unknown) => string;
 }
 
 export interface StaticAspectEligibilityMeta {
@@ -413,6 +436,8 @@ export interface ModuleFabricVerifyRule {
   readonly codeMetrics?: CodeMetricsThresholdsSpec;
   /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
   readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];
+  /** Custom declarative Oxc AST syntax-pattern rules and QuickFix templates (`SC4256`). */
+  readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];
   readonly severity?: "error" | "warn";
 }
 
@@ -472,6 +497,8 @@ export interface ControllerFabricVerifyRule {
   readonly requireImplements?: readonly string[];
   /** Require this controller class to extend one of the listed base classes (`SC4252`). */
   readonly requireExtends?: readonly string[];
+  /** Custom declarative Oxc AST syntax-pattern rules and QuickFix templates (`SC4256`). */
+  readonly syntaxPatterns?: readonly ModuleFabricSyntaxPatternRule[];
   readonly severity?: "error" | "warn";
 }
 

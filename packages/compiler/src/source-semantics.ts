@@ -1,11 +1,18 @@
 import * as ts from "@supacloud/db/typescript";
+import { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
 import type { Diagnostic } from "./types";
+import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
+
+const SEMANTIC_DOCS_PREFIX = COMPILER_DIAGNOSTIC_CODES["circular-dependency"]!.docsUrl.slice(0, -6);
 
 export const SOURCE_SEMANTIC_DIAGNOSTIC_CODES = {
-  "source-unsafe-any": { errorCode: "SC6009", docsUrl: "https://supacloud.dev/errors/SC6009" },
-  "source-floating-promise": { errorCode: "SC6010", docsUrl: "https://supacloud.dev/errors/SC6010" },
-  "source-non-exhaustive-switch": { errorCode: "SC6011", docsUrl: "https://supacloud.dev/errors/SC6011" },
-  "source-alternative-library": { errorCode: "SC6012", docsUrl: "https://supacloud.dev/errors/SC6012" },
+  "source-unsafe-any": { errorCode: "SC6009", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6009` },
+  "source-floating-promise": { errorCode: "SC6010", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6010` },
+  "source-non-exhaustive-switch": { errorCode: "SC6011", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6011` },
+  "source-alternative-library": { errorCode: "SC6012", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6012` },
+  "source-immutable-boundary-mutation": { errorCode: "SC6016", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6016` },
+  "source-missing-abort-signal": { errorCode: "SC6017", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6017` },
+  "source-unmanaged-disposable": { errorCode: "SC6018", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6018` },
 } as const;
 
 const DEFAULT_ALTERNATIVE_LIBRARIES = [
@@ -137,6 +144,7 @@ export async function scanSourceSemantics(
     (await ts.forEachChildAsync(node, visit));
   };
   (await visit(source));
+  diagnostics.push(...(await scanRoslynFlowAndImmutabilitySemantics(source, checker, file, SEMANTIC_DOCS_PREFIX)));
   return diagnostics;
 }
 

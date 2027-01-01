@@ -6,122 +6,60 @@
  * zero `@angular/core` / `rxjs` / `node:async_hooks` imports.
  */
 import {
-  AspectExecutionError,
-  defineBoundaryAdvice,
-  defineControllerFabric,
-  defineInjectableAspect,
-  defineInjectableAspectFactory,
-  defineModuleFabric,
-  defineStaticAspect,
-  defineStaticAspectFactory,
-  defineTransitiveModuleFabric,
-  getInjectableAspectMeta,
-  getStaticAspectMeta,
-  INJECTABLE_ASPECT_META,
-  isStaticAspectFactory,
-  STATIC_ASPECT_FACTORY_META,
-  STATIC_ASPECT_META,
-  type AnyAspect,
-  type Aspect,
-  type AspectContext,
-  type AspectKind,
-  type BoundaryAdviceOptions,
-  type CodeMetricsThresholdsSpec,
-  type ControllerFabricSpec,
-  type ControllerFabricVerifyRule,
-  type ControllerFabricWeaveRule,
-  type InferAspectDepValue,
-  type InferAspectDepsTuple,
-  type InjectableAspect,
-  type InjectableAspectFactory,
-  type InjectableAspectOptions,
-  type InjectableAspectRuntimeMeta,
-  type ModuleFabricAspectRefSpec,
-  type ModuleFabricImplementContractRule,
-  type ModuleFabricImporterRule,
-  type ModuleFabricNamingConventions,
-  type ModuleFabricScope,
-  type ModuleFabricSpec,
-  type ModuleFabricNamingConventionRule,
-  type ModuleFabricVerifyCommandGovernanceRule,
-  type ModuleFabricVerifyCacheGovernanceRule,
-  type ModuleFabricVerifyOperationAspectsRule,
-  type ModuleFabricVerifyQueueGovernanceRule,
-  type ModuleFabricVerifyRebacGovernanceRule,
-  type ModuleFabricVerifyRule,
-  type ModuleFabricWeaveRule,
-  type StaticAspectEffectKind,
-  type StaticAspectEligibilityMeta,
-  type StaticAspectFactory,
-  type StaticAspectHttpMethod,
-  type StaticAspectJsonPrimitive,
-  type StaticAspectJsonValue,
-  type StaticAspectMeta,
-  type StaticAspectOptionsStrategy,
-  type StaticAspectOrderMeta,
-  type StaticAspectPrerequisiteSpec,
-  type StaticAspectSemanticRole,
-  type StaticAspectStatefulMeta,
-  type StaticAspectTargetContractMeta,
+  AspectExecutionError, defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
+  defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect, defineStaticAspectFactory,
+  defineTransitiveModuleFabric, getInjectableAspectMeta, getStaticAspectMeta, INJECTABLE_ASPECT_META,
+  isStaticAspectFactory, STATIC_ASPECT_FACTORY_META, STATIC_ASPECT_META,
+  type AnyAspect, type Aspect, type AspectContext, type AspectKind, type BoundaryAdviceOptions,
+  type CodeMetricsThresholdsSpec, type ContractWhenConditionSpec, type ControllerFabricSpec,
+  type ControllerFabricVerifyRule, type ControllerFabricWeaveRule, type InferAspectDepValue,
+  type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
+  type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type ModuleFabricAspectRefSpec,
+  type ModuleFabricImplementContractRule, type ModuleFabricImporterRule, type ModuleFabricNamingConventions,
+  type ModuleFabricScope, type ModuleFabricSpec, type ModuleFabricNamingConventionRule,
+  type ModuleFabricSyntaxPatternRule, type ModuleFabricVerifyCommandGovernanceRule,
+  type ModuleFabricVerifyCacheGovernanceRule, type ModuleFabricVerifyOperationAspectsRule,
+  type ModuleFabricVerifyQueueGovernanceRule, type ModuleFabricVerifyRebacGovernanceRule,
+  type ModuleFabricVerifyRule, type ModuleFabricWeaveRule, type StaticAspectEffectKind,
+  type StaticAspectEligibilityMeta, type StaticAspectFactory, type StaticAspectHttpMethod,
+  type StaticAspectJsonPrimitive, type StaticAspectJsonValue, type StaticAspectMeta,
+  type StaticAspectOptionsStrategy, type StaticAspectOrderMeta, type StaticAspectPrerequisiteSpec,
+  type StaticAspectSemanticRole, type StaticAspectStatefulMeta, type StaticAspectTargetContractMeta,
   type StaticAspectTargetMeta,
 } from "./aspect";
+import {
+  checkLuhnChecksum, createRequestMemoizeAspect, createRequestScopedMemoizer,
+  IMMUTABLE_TYPE_METADATA, Immutable, isImmutableType, isStrictIsoDateTime,
+  matchesContractWhenCondition, requestMemoizeAspect,
+  type ImmutableValue, type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
+} from "./memoization";
 import { InjectionToken } from "./token";
 
 export {
-  defineBoundaryAdvice,
-  defineControllerFabric,
-  defineInjectableAspect,
-  defineInjectableAspectFactory,
-  defineModuleFabric,
-  defineStaticAspect,
-  defineStaticAspectFactory,
-  defineTransitiveModuleFabric,
-  getInjectableAspectMeta,
-  getStaticAspectMeta,
-  INJECTABLE_ASPECT_META,
-  isStaticAspectFactory,
-  STATIC_ASPECT_FACTORY_META,
-  STATIC_ASPECT_META,
-  type AnyAspect,
-  type BoundaryAdviceOptions,
-  type CodeMetricsThresholdsSpec,
-  type ControllerFabricSpec,
-  type ControllerFabricVerifyRule,
-  type ControllerFabricWeaveRule,
-  type InferAspectDepValue,
-  type InferAspectDepsTuple,
-  type InjectableAspect,
-  type InjectableAspectFactory,
-  type InjectableAspectOptions,
-  type InjectableAspectRuntimeMeta,
-  type ModuleFabricAspectRefSpec,
-  type ModuleFabricImplementContractRule,
-  type ModuleFabricImporterRule,
-  type ModuleFabricNamingConventions,
-  type ModuleFabricScope,
-  type ModuleFabricSpec,
-  type ModuleFabricNamingConventionRule,
-  type ModuleFabricVerifyCommandGovernanceRule,
-  type ModuleFabricVerifyCacheGovernanceRule,
-  type ModuleFabricVerifyOperationAspectsRule,
-  type ModuleFabricVerifyQueueGovernanceRule,
-  type ModuleFabricVerifyRebacGovernanceRule,
-  type ModuleFabricVerifyRule,
-  type ModuleFabricWeaveRule,
-  type StaticAspectEffectKind,
-  type StaticAspectEligibilityMeta,
-  type StaticAspectFactory,
-  type StaticAspectHttpMethod,
-  type StaticAspectJsonPrimitive,
-  type StaticAspectJsonValue,
-  type StaticAspectMeta,
-  type StaticAspectOptionsStrategy,
-  type StaticAspectOrderMeta,
-  type StaticAspectPrerequisiteSpec,
-  type StaticAspectSemanticRole,
-  type StaticAspectStatefulMeta,
-  type StaticAspectTargetContractMeta,
-  type StaticAspectTargetMeta,
+  checkLuhnChecksum, createRequestMemoizeAspect, createRequestScopedMemoizer,
+  defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
+  defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect,
+  defineStaticAspectFactory, defineTransitiveModuleFabric, getInjectableAspectMeta,
+  getStaticAspectMeta, IMMUTABLE_TYPE_METADATA, Immutable, INJECTABLE_ASPECT_META,
+  isImmutableType, isStaticAspectFactory, isStrictIsoDateTime, requestMemoizeAspect,
+  STATIC_ASPECT_FACTORY_META, STATIC_ASPECT_META,
+  type AnyAspect, type BoundaryAdviceOptions, type CodeMetricsThresholdsSpec,
+  type ContractWhenConditionSpec, type ControllerFabricSpec, type ControllerFabricVerifyRule,
+  type ControllerFabricWeaveRule, type ImmutableValue, type InferAspectDepValue,
+  type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
+  type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type ModuleFabricAspectRefSpec,
+  type ModuleFabricImplementContractRule, type ModuleFabricImporterRule,
+  type ModuleFabricNamingConventions, type ModuleFabricScope, type ModuleFabricSpec,
+  type ModuleFabricNamingConventionRule, type ModuleFabricSyntaxPatternRule,
+  type ModuleFabricVerifyCommandGovernanceRule, type ModuleFabricVerifyCacheGovernanceRule,
+  type ModuleFabricVerifyOperationAspectsRule, type ModuleFabricVerifyQueueGovernanceRule,
+  type ModuleFabricVerifyRebacGovernanceRule, type ModuleFabricVerifyRule,
+  type ModuleFabricWeaveRule, type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
+  type StaticAspectEffectKind, type StaticAspectEligibilityMeta, type StaticAspectFactory,
+  type StaticAspectHttpMethod, type StaticAspectJsonPrimitive, type StaticAspectJsonValue,
+  type StaticAspectMeta, type StaticAspectOptionsStrategy, type StaticAspectOrderMeta,
+  type StaticAspectPrerequisiteSpec, type StaticAspectSemanticRole, type StaticAspectStatefulMeta,
+  type StaticAspectTargetContractMeta, type StaticAspectTargetMeta,
 };
 
 export interface OtelAspectSpanRecord {
@@ -950,7 +888,9 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
 
       const baseKey = options.keyFn
         ? options.keyFn(context)
-        : createDeterministicCacheKey(options.namespace ?? `${context.kind}:${context.name}`, context.input);
+        : context.target?.compiledCacheKey !== undefined && options.namespace === undefined
+          ? context.target.compiledCacheKey(context.input)
+          : createDeterministicCacheKey(options.namespace ?? `${context.kind}:${context.name}`, context.input);
       const cacheKey = options.varyBy !== undefined
         ? `${extractCacheScopeIdentity(context, options.varyBy)}:${baseKey}`
         : baseKey;
@@ -1082,6 +1022,8 @@ export interface ContractFieldRule {
   readonly uuid?: boolean;
   readonly url?: boolean;
   readonly phone?: boolean;
+  readonly luhn?: boolean;
+  readonly isoDateTime?: boolean;
   readonly uniqueItems?: boolean;
   readonly pattern?: RegExp | string;
   readonly oneOf?: readonly (string | number | boolean)[];
@@ -1092,6 +1034,7 @@ export interface ContractFieldRule {
   readonly greaterThanOrEqualField?: string;
   readonly equalsField?: string;
   readonly notEqualsField?: string;
+  readonly when?: ContractWhenConditionSpec;
   readonly message?: string;
 }
 
@@ -1190,6 +1133,9 @@ function checkSingleContractValue(
     message: rule.message ?? `Contract ${phase} failed at "${path}": ${reason}`,
   });
 
+  if (!matchesContractWhenCondition(rootValue, rule.when, readScalarContractPath)) {
+    return undefined;
+  }
   if (rule.required && (value === undefined || value === null)) {
     return fail("value is required");
   }
@@ -1248,6 +1194,12 @@ function checkSingleContractValue(
   }
   if (rule.phone && (typeof value !== "string" || !CONTRACT_PHONE_RE.test(value))) {
     return fail("must be a valid E.164 phone number");
+  }
+  if (rule.luhn && (typeof value !== "string" || !checkLuhnChecksum(value))) {
+    return fail("must pass Luhn checksum validation");
+  }
+  if (rule.isoDateTime && (typeof value !== "string" || !isStrictIsoDateTime(value))) {
+    return fail("must be a valid ISO-8601 date-time with timezone offset");
   }
   if (rule.uniqueItems && Array.isArray(value)) {
     const seen = new Set<string>();
@@ -2144,7 +2096,9 @@ export const readCacheAspect: InjectableAspectFactory<
       ...(keyOptions !== undefined
         ? {
             keyFn: (ctx: AspectContext) =>
-              createDeterministicCacheKey(config.namespace ?? `${ctx.kind}:${ctx.name}`, ctx.input, keyOptions),
+              ctx.target?.compiledCacheKey !== undefined && config.namespace === undefined
+                ? ctx.target.compiledCacheKey(ctx.input)
+                : createDeterministicCacheKey(config.namespace ?? `${ctx.kind}:${ctx.name}`, ctx.input, keyOptions),
           }
         : {}),
     });
@@ -2300,7 +2254,12 @@ export const injectableReadCacheAspect = defineInjectableAspectFactory<
       ...cfg,
       store,
       ttlSeconds: cfg.ttlSeconds ?? 60,
-      keyFn: cfg.keyFn ?? ((ctx) => createDeterministicCacheKey(cfg.keyNamespace ?? ctx.name, ctx.input, keyOptions)),
+      keyFn:
+        cfg.keyFn
+        ?? ((ctx) =>
+          ctx.target?.compiledCacheKey !== undefined && cfg.keyNamespace === undefined
+            ? ctx.target.compiledCacheKey(ctx.input)
+            : createDeterministicCacheKey(cfg.keyNamespace ?? ctx.name, ctx.input, keyOptions)),
     });
   },
 );

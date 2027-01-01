@@ -1,4 +1,4 @@
-# SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 架构对比与选型指南
+# SupaCloud 与 NestJS、AdonisJS、Elysia、Fastify 及 .NET / Metalama 架构对比与选型指南
 
 [English](framework-comparison.md) | [简体中文](framework-comparison.zh-CN.md)
 
@@ -28,10 +28,10 @@ SupaCloud 走的是第三条路线（对齐 **.NET Source Generators + Metalama 
 
 ## 2. 十维核心工程机制对比矩阵
 
-| 工程维度 | SupaCloud (`app` + `compiler` + `host` + `db`) | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 |
-| --- | --- | --- | --- | --- | --- |
+| 工程维度 | SupaCloud (`app` + `compiler` + `host` + `db`) | NestJS 12 | AdonisJS v6 | Elysia 2 | Fastify 5 | **.NET 9/10 + Metalama (2026.1)** |
+| --- | --- | --- | --- | --- | --- | :--- |
 | **依赖注入（DI）与作用域检查** | 编译期 `ts.TypeChecker` 静态拓扑展开为零容器单态工厂；编译期阻断循环依赖（`SC1001`）、跨作用域泄漏（`SC1002`）与跨切片越界引用（`SC1003`） | 运行期 `reflect-metadata` + 动态容器解析；作用域错配与隐式循环常推迟至启动或请求期暴露 | 运行期 IoC 容器（字符串别名/类绑定）；无编译期作用域 DAG 静态证明 | 无内置模块 DI 容器；通过 `.decorate()` / `.derive()` 按实例链注入请求上下文 | 无内置 DI 容器；通过 `avvio` 插件树与 `fastify.decorate` 挂载共享实例 |
-| **横切面（AOP）与防回退棘轮** | Metalama 对齐的 8 层静态边界 Fabric，编译期展开为固定顺序洋葱调用链；内置闭包不可变性检查（`SC4051`）、`divorce` 源码物化与 `SC4230`–`SC4254` 架构棘轮 | 运行期 Guard / Interceptor / Pipe / Filter 动态链 + RxJS Observable 包装开销 | 运行期 HTTP Middleware + Bouncer 授权钩子 | 运行期生命周期钩子（`onBeforeHandle` / `onAfterHandle`） | 运行期生命周期钩子（`onRequest` / `preHandler` / `onSend`） |
+| **横切面（AOP）与防回退棘轮** | Metalama 对齐的 8 层静态边界 Fabric，编译期展开为固定顺序洋葱调用链；内置闭包不可变性检查（`SC4051`）、`divorce` 源码物化与 `SC4230`–`SC4254` 架构棘轮 | 运行期 Guard / Interceptor / Pipe / Filter 动态链 + RxJS Observable 包装开销 | 运行期 HTTP Middleware + Bouncer 授权钩子 | 运行期生命周期钩子（`onBeforeHandle` / `onAfterHandle`） | 运行期生命周期钩子（`onRequest` / `preHandler` / `onSend`） | 编译期 MSIL / Roslyn AST 重写、Fabric 与架构验证；允许方法体内部与属性 Getter 黑盒插桩及 `[Introduce]` 合成成员，需替换专有 `Metalama.Compiler` |
 | **契约校验、序列化与零 `eval` AOT** | 编译期生成单态 TypeBox `Code()` 源码 + `O(K)` 单遍可信 JSON 序列化器；100% 满足 `--disallow-code-generation-from-strings=strict` 与 Stage-2 Native AOT | 默认 `class-validator` / `class-transformer` 运行期反射遍历，装饰器与反射元数据阻碍纯静态裁剪 | VineJS 预编译 Schema 校验器，面向 Node.js 运行时，无单二进制 Native AOT 管线 | TypeBox `TypeCompiler.Compile` 在运行期调用 `new Function` 动态生成代码，触发严格零 `eval` 阻断 | `ajv` 与 `fast-json-stringify` 默认依赖运行期 `new Function` 动态编译（需额外离线预编译方可规避） |
 | **宿主传输层与运行时底座** | `@supacloud/host` 直接驱动原生 `Bun.serve`（物理禁用 Elysia，`APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN`），零适配器中间层 | 抽象 HTTP Adapter（包裹 Express 5 或 Fastify 5），多一层框架桥接与上下文分配 | 自研 Node.js `http` 路由与 `HttpContext` 封装 | 原生 `Bun.serve` 路由封装 | 原生 Node.js `http` / `http2` + `find-my-way` 基数树路由 |
 | **语言拓展与零落盘虚拟模块** | TypeScript 7.1 `contentMapper` + Rust Oxc 原生直引 `.zmodel`、`.graphql`、`.read.sql`、`.linq`（含 `groupBy`/`having`/Keyset 游标）与 `.logdef`（零分配日志 + `Symbol.dispose`），带精确 UTF-16 `SpanMap` | 仅标准 `.ts`；GraphQL / Prisma 依赖独立 CLI 落盘生成文件后再编译 | 仅标准 `.ts` + Edge 服务端模板引擎 | 仅标准 `.ts` | 仅标准 `.ts` / `.js` |
@@ -41,7 +41,7 @@ SupaCloud 走的是第三条路线（对齐 **.NET Source Generators + Metalama 
 | **端到端客户端与多语言 SDK** | 同一 `ApplicationGraph` 零反射生成 `client.ts`（含强制幂等键约束）、OpenAPI 3.1（含破坏性变更 `openapi-diff`）及 Python / Go / Dart SDK | `@nestjs/swagger` 运行期扫描生成 OpenAPI，再借外部工具二次生成客户端 | Tuyau 提供基于路由的端到端 TypeScript 客户端类型同步 | Eden Treaty 基于服务端导出类型直接推导 TypeScript 客户端，无需代码生成 | 依赖 `@fastify/swagger` 导出 OpenAPI 后接入外部生成器 |
 | **多租户平台与自治运维协同** | 原生接入 Rust `Pingap` 网关、`data-gateway`（内置 `pgredis` L1 + `LISTEN/NOTIFY` 缓存与限流）、`Postrust`、`opsd` Release Saga v2 与单文件 `Standalone` | 纯应用进程；网关、多租户隔离、Redis 缓存、队列与回滚发布需外部基础设施拼装 | 纯应用进程；缓存、会话、限流与队列依赖 Redis 等外部中间件 | 纯应用进程 | 纯应用进程 |
 
-## 3. SupaCloud 相对四款框架的五项核心结构优势
+## 3. SupaCloud 相对五款主流技术栈的六项核心结构优势
 
 ### 3.1 兼得 NestJS 的企业级模块秩序与超越微框架的零开销执行
 
@@ -122,6 +122,15 @@ SupaCloud 应用层与底层 30 个纯 Rust Crates 构成原生闭环：
 - **持久化 `@Command` 与 `worker-supervisor`**：单次 PostgreSQL CTE 事务同时写入业务状态、幂等回执、审计记录与 PGMQ / Webhook Outbox，由纯 Rust `supacloud-worker-supervisor` 驱动公平背压重试与死信隔离；
 - **本地开发至多租户生产同构**：本地或单机直接以单个 `supacloud-standalone`（`SCR1`）二进制拉起完整 PostgreSQL + Auth + Realtime + Bun Worker 闭环；生产环境由 `supacloud-opsd` 执行带三级 Schema 重载门禁、逆拓扑自动 CAS 回滚与宿主机本地 Stage-2 `--aot-order=pgo.order` 派生的 Release Saga v2。
 
+### 3.6 对比 .NET 9/10 + Metalama：完整吸收编译期精髓，规避专有编译器替换与黑盒织入
+
+Metalama 是工业界成熟的 .NET 编译期 AOP 与架构验证标杆，SupaCloud 的 8 层 Fabric 级联、`divorce` 无损源码物化以及多项编译期契约均直接对标 Metalama 生态，并在不破除五项冻结架构上限的前提下完整吸收了其非侵入式能力：
+
+- **已完整对齐并落地的 Metalama / Roslyn 生态特性**：8 层确定性 Fabric 与类型级 `defineControllerFabric`、基于 Rust Oxc 的 `syntax-pattern` AST 模式架构门禁与 `replaceWith` 自动修复（`SC4256`，对标 `Metalama.Extensions.Validation` + `CodeFixes`）、边界参数与 `@Immutable()` 深度不可变性静态分析（`SC6016`，对标 `Metalama.Patterns.Immutability` `LAMA0870`–`LAMA0888`）、编译期单态 `compiledCacheKey` 展开与 `[NotCacheKey]` / `@pii` 防泄漏校验（`SC4055`，对标 `Metalama.Patterns.Caching.Formatters`）、Schema 绑定可复用 `[Invariant]` 契约及 `when` / `luhn` / `isoDateTime` 规则（对标 `Metalama.Patterns.Contracts 2026.1`）、请求级无锁单飞 `requestMemoizeAspect` / `createRequestScopedMemoizer`（对标 `Metalama.Patterns.Memoization` 边界归约），以及 Roslyn `IOperation` 流敏感级 `AbortSignal` 透传检测（`SC6017` / `CA2016`）与 `Disposable` / `AsyncDisposable` 强制 `using` 作用域释放检测（`SC6018` / `CA2000`）。
+- **零专有编译器分叉（Zero Compiler Fork）**：Metalama 需要通过 NuGet 将微软官方 `csc` 编译器替换为专有分叉 `Metalama.Compiler`；SupaCloud 直接运行在官方标准 TypeScript `7.1.2`（`contentMapper` 协议）与纯安全 Rust 多线程 `oxc_parser`（`#![forbid(unsafe_code)]`）之上，前后端 100% 共享原生 TypeScript 类型且零编译器锁定。
+- **显式边界确定性展开 vs 方法体内部黑盒改写**：Metalama 允许在任意私有方法内部、属性 Getter/Setter 上重写控制流或通过 `[Introduce]` 注入源码中不可见的合成成员，容易破坏“所见即所得”的故障排查体验；SupaCloud 严格限制在 `Module` / `Route` / `Command` / `Job` 四类显式边界展开，禁止多轮重试 `next()` 循环与篡改 `@Command` 返回对象引用（`Object.is` + 深度冻结）。
+- **从代码切面直通 PostgreSQL 19 数据面与 Agent-Ready Web**：Metalama 的静态分析止步于 C# 进程内存边界，无法感知数据库引擎的真实策略与执行计划；SupaCloud 将编译期证明直接贯穿至 PostgreSQL 19 `FORCE RLS` 多租户强隔离、`.linq` / `.read.sql` 的 `SC4255` 复合索引与 `EXPLAIN (FORMAT JSON)` 退化拦截、单事务 `@Command` 幂等审计账本，并将前置契约与鉴权语义同步投射至 OpenAPI 3.1 与 W3C WebMCP 工具目录。
+
 ## 4. 客观选型边界：什么时候应该选择其他框架？
 
 没有任何技术栈适合所有场景。SupaCloud 通过**收敛技术栈自由度**（锁定 Bun 原生宿主与 PostgreSQL 18/19）换取编译期端到端确定性；在以下场景中，外部框架仍是更合适的选择：
@@ -131,3 +140,4 @@ SupaCloud 应用层与底层 30 个纯 Rust Crates 构成原生闭环：
 - **选择 Elysia**：构建无数据库或自带轻量存储、仅包含十几个端点的独立 Bun 边缘小服务，希望利用链式路由与 Eden 在几分钟内完成原型验证，且部署环境不要求 `--disallow-code-generation-from-strings=strict` 零 `eval` 门禁。
 - **选择 Fastify**：工作在标准 Node.js LTS 生态中，需要极致轻量、成熟稳定的 HTTP 传输层与庞大的 `@fastify/*` 插件生态来构建 API 网关转发层或协议转换服务，且不需要框架接管领域层 DI、持久化命令状态机或数据库治理。
 - **选择 SupaCloud**：以 **PostgreSQL + Bun/TypeScript** 为核心底座构建中大型业务系统、SaaS 多租户平台、高合规政企内网/离线交付系统（Ed25519 签名包 / 单二进制 AOT），或推进高密度 **AI Vibecoding 工程化**——需要编译器在代码合入前替人和 AI 兜住模块边界、类型零逃逸、行级数据隔离、B-tree 复合索引覆盖与持久化事务一致性。
+- **选择 .NET 9/10 + Metalama**：团队主力技术栈为 C# / ASP.NET Core，依赖成熟的 .NET CLR 生态与重度面向对象的领域模型方法级插桩（如 WPF/MAUI `INotifyPropertyChanged` 属性重写或跨类 `[Introduce]` Mixin 注入），且无需与前端 TypeScript 全栈同构共享编译期契约。
