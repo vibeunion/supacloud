@@ -40,7 +40,7 @@
 
 ## 4. CLI、持续交付、边缘运行时与持久化编排
 
-- [统一 CLI 与 MCP 参考手册](./cli-guide.zh-CN.md) — 默认纯 Rust 原生运行的 `supacloud`、`supacloud-admin` 与 `supacloudctl`、`supacloud-standalone`、`supacloud-compiler`（33 项子命令，含 `--sarif` 与 `aspects --html/--workspace`）、原子函数清单发布及含 6 项只读编译器分析工具的本地/远端 MCP 服务 ([English](./cli-guide.md))
+- [统一 CLI 与 MCP 参考手册](./cli-guide.zh-CN.md) — 默认纯 Rust 原生运行的 `supacloud`、`supacloud-admin` 与 `supacloudctl`、`supacloud-standalone`、`supacloud-compiler`（34 项子命令，含 `--sarif`、`aspects --html/--workspace` 与 `mcp-tool`）、原子函数清单发布及含 6 项只读编译器分析工具的本地/远端 MCP 服务 ([English](./cli-guide.md))
 - [前端静态托管与受管 SSR（SupaCloud Pages）](./frontend-hosting.zh-CN.md) — 不可变归档哈希、CAS 原子激活、自定义域名与证书、Pingap `file_server` 预压缩与图像旁路、`/_supacloud/runtime-config.json`、`supacloudVitePlugin` 及 GitHub Webhook 自动发布 ([English](./frontend-hosting.md))
 - [Edge Runtime、后台异步函数、定时任务与 Realtime](./edge-runtime-guide.zh-CN.md) — Bun Worker 线程池（锁定 `compat_epoch >= 2`）、`/proc/self/fd` 文件描述符绑定激活、`600 MiB` 多文件函数包准入、`worker-supervisor` 异步任务与 DLQ、Cron 定时调度、PGMQ 队列、Webhook Outbox 与 Rust Realtime 网关 ([English](./edge-runtime-guide.md))
 - [持久化命令、业务状态机与审批工作流](./approval-durable.zh-CN.md) — `@supacloud/commands`、`@supacloud/approval`、ZModel `supacloud:transitions` / `supacloud:approval` 声明式状态机、Maker-Checker 双人复核与单一执行所有者准则（[English](./approval-durable.md) · [Outbox 示例](./examples/outbox/README.md)）
@@ -48,7 +48,7 @@
 ## 5. 应用工程、Vibecoding 与数据库治理
 
 - [应用开发框架与原生宿主手册](./application-framework.zh-CN.md) — `crates/app-compiler`（Rust Oxc 数据面）、`@supacloud/app`、`@supacloud/compiler`（TS 7.1 `contentMapper` `.linq`/`.logdef`）、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、`production: true` 启动门禁、Effect 错误契约、三档渐进式 AOT 及 `@supacloud/testing` ([English](./application-framework.md))
-- [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、`app context / verify --changed / doctor / fix / explain`、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
+- [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、6 项只读编译器 MCP 工具、`aspects --html` / `--sarif` 离线审查、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
 - [数据库治理、ZModel RLS 与环境晋级](./database-governance.zh-CN.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`FORCE ROW LEVEL SECURITY`、`SC4255` B-tree 复合索引 QuickFix 与 PGlite/PG `EXPLAIN` 退化检测及迁移晋级流 ([English](./database-governance.md))
 - [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.zh-CN.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime `compat_epoch >= 2` 窗口、`enc:v2:` 密钥重封装及网关零流量切换门禁 ([English](./compatibility-and-deprecation-policy.md))
 - [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 260 项现行编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引

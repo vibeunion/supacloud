@@ -44,3 +44,16 @@ Verifies idempotency replay (`verifyCommandIdempotency`), same-key payload confl
 - `runSqlTests`, `withRollbackTransaction`, `assertPolicyAllows`, `assertPolicyDenies`: Rollback-isolated SQL policy assertions.
 - `defineModelFactory` & `seedModels`: Deterministic model fixture builders grounded in `DataCatalog` metadata.
 - `createPgliteTestEngine` & `PGMQ_SQL`: Fast local in-memory PostgreSQL + PGMQ test harness when a native PostgreSQL daemon is unavailable.
+
+### 5. Declarative `.aspect-test.ts` Snapshot, Golden QuickFix & Offline HTML Weaving Suites
+
+Aligned with `Metalama.Testing.AspectTesting`, `runAspectTestScenario` and `runDeclarativeAspectTest` verify 8-tier Fabric weaving, inline `// @expect-diagnostic SCxxxx` assertions, `.snap` pipeline outputs, `.fixed.ts` AST QuickFix golden baselines, and zero-JS dual-pane HTML weaving reports (`htmlReportPath`):
+
+```ts
+import { runDeclarativeAspectTest } from "@supacloud/compiler/aspect-snapshot-harness";
+
+const result = await runDeclarativeAspectTest({
+  sourceText: await Bun.file("./fixtures/orders.aspect-test.ts").text(),
+  htmlReportPath: "./reports/orders-aspect-test.html",
+});
+```

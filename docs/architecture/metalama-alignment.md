@@ -211,3 +211,28 @@ Wave-6 closes the final five non-invasive capabilities across `Metalama 2026.1` 
 3. **`InternalOnlyImplement` / `@Closed()`, `includeDerivedTypes` Transitive Reference Propagation, `derived-naming-convention`, & Viral `@Experimental` (`SC4258` + `SC4240`/`SC4251` + `SC4243` + `SC4039`)**: `@supacloud/app` adds `@Closed(options)` (`CLOSED_METADATA` / `getClosedMeta`), and `@supacloud/compiler` enforces **`SC4258`** (`internal-only-implement-violation`) across `@Closed()`, JSDoc `@internalImplement` / `@closed`, and `ArchitectureRule` `kind: "internal-only-implement"`, permitting cross-module imports and constructor DI while rejecting unauthorized cross-module `implements` / `extends`. `can-only-be-used-from` (`SC4240`) and `cannot-be-used-from` (`SC4251`) support `includeDerivedTypes: true` (`ReferenceValidator.IncludeDerivedTypes` parity, ratcheted via `SC4230`) to propagate `targetTokens` restrictions transitively across derived subclasses, sub-interfaces, and aliased DI tokens. `ArchitectureRule` `kind: "derived-naming-convention"` enforces `DerivedTypesMustRespectRegexNamingConvention` (`SC4243`), while `SC4039` implements viral `@Experimental` (including JSDoc `@experimental`) so experimental modules, providers, commands, jobs, and aspects can consume peer experimental symbols without redundant `allowExperimental` boilerplate.
 4. **Fabric Author Immutability & `[Durable]` AST Handle Leak Gate (`SC4051`) + Static Regex Catastrophic-Backtracking ReDoS Gate (`SC6028`)**: `SC4051` (`scanAspectImmutability`) now audits `defineModuleFabric`, `defineControllerFabric`, and `defineTransitiveModuleFabric` against outer closure mutations (`LAMA0870`–`LAMA0879`) and rejects pinning live `ts.Program` / `ts.SourceFile` / `ts.TypeChecker` AST handles inside aspects or fabrics (`[Durable]` `#1829`). **`SC6028`** (`source-static-regex-redos`) complements `SC6027` by statically detecting star-height >= 2 nested quantifiers and overlapping alternations across `/.../` regex literals, static `new RegExp("...")`, and declarative `ContractFieldRule.pattern` rules.
 5. **Multi-App Workspace Aspect Introspection (`aspects --workspace`), Platform Compatibility Matrix Gate (`SC4058`), & Hermetic VCS Clean-Source Gate (`--vcs-clean`)**: `aggregateWorkspaceAspectIntrospection` and `supacloud-compiler aspects --workspace` aggregate `.mlsym` aspect provenance and cross-app `aspectUsageIndex` across `supacloud.workspace.json` / `apps/*` (`Metalama.Framework.Workspaces`); `platformRequirements` (`minBunVersion`, `minCompilerVersion`, `minTypeScriptVersion`, `postgresMajor`) enforces **`SC4058`** (`unsupported-platform-matrix`, `LAMA0600` parity, ratcheted via `SC4230`); and `verifyVcsCleanSourceTree` / `supacloud-compiler check | compile --vcs-clean` enforces `MetalamaVcsCheck=FailOnChange` hermetic CI builds.
+
+## Offline Dual-Pane HTML Weaving Workbench (`aspects --html`), OASIS SARIF 2.1.0 (`--sarif`) & CI Recipe
+
+For local code reviews, air-gapped enterprise handoffs, and GitHub Actions CI, two side-effect-free commands emit both the human-auditable zero-JS dual-pane HTML weaving report and the machine-consumable OASIS SARIF 2.1.0 log enriched with precomputed dry-run QuickFix replacements (see [Section 4.1 of cli-guide.md](../cli-guide.md#41-offline-dual-pane-aspect-weaving-html-report-aspects---html-oasis-sarif-210---sarif--6-read-only-compiler-mcp-tools) for full flag and payload details):
+
+```yaml
+- name: Verify SupaCloud Governance & Emit Offline HTML + SARIF 2.1.0
+  run: |
+    bunx supacloud-compiler aspects --html ./reports/aspects-review.html
+    bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+
+- name: Upload SARIF 2.1.0 (with Precomputed Dry-Run QuickFixes) to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ./reports/supacloud.sarif
+    category: supacloud-compiler
+
+- name: Archive Zero-JS Dual-Pane Aspect Weaving HTML Report
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: supacloud-aspects-html-report
+    path: ./reports/aspects-review.html
+```

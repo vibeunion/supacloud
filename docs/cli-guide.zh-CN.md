@@ -39,12 +39,12 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 
 ## 4. 静态编译器全量子命令速查（`supacloud-compiler`）
 
-在任意 `@supacloud/app` 工程内通过 `bunx supacloud-compiler <subcommand>` 调用（共 33 个子命令）：
+在任意 `@supacloud/app` 工程内通过 `bunx supacloud-compiler <subcommand>` 调用（共 34 个子命令）：
 
 | 子命令 | 功能与关键参数 |
 | --- | --- |
-| `compile [rootDir]` | 解析 AST，校验 DI/Fabrics/契约，写出 `generated/*` 与 `.supacloud/ai-digest.md` |
-| `check [rootDir]` | 只读零漂移检查（`--strict`、`--strict-deprecations`、`--offline`、`--json`）；生成物或契约漂移时返回非零退出码 |
+| `compile [rootDir]` | 解析 AST，校验 DI/Fabrics/契约，写出 `generated/*` 与 `.supacloud/ai-digest.md`（支持 `--vcs-clean` 封闭构建干净源码门禁与 `--sarif <file\|->`） |
+| `check [rootDir]` | 只读零漂移检查（`--strict`、`--strict-deprecations`、`--vcs-clean`、`--offline`、`--sarif <file\|->`、`--json`）；生成物或契约漂移时返回非零退出码 |
 | `dev [rootDir]` | 增量监听编译（`--debounce <ms>`）；报错时保留最后一次健康产物 |
 | `diagnostics [rootDir]` | 输出结构化 `SC1xxx`–`SC8xxx` 编译器与治理诊断 JSON（`--json`）或 GitHub Code Scanning / IDE 原生 SARIF 2.1.0 报告（`--sarif`） |
 | `doctor [rootDir]` | 按 `source` / `artifact` / `runtime` 分层诊断项目健康度（`--production` 拒绝警告、`starter` 档位、不完整契约与非零 `eval` 产物；`--json`） |
@@ -54,7 +54,7 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 | `dev-context` / `environment-bindings` | 只读导出本地开发期上下文（`dev-context`）与运行期所需的密钥/能力绑定清单（`environment-bindings`） |
 | `aot [rootDir]` | 审计逐路由 TypeBox 静态 AOT 覆盖率、ZModel 绑定（`--zmodel`）与回退原因（`--target`、`--json`） |
 | `explain-aot <entrypoint>` | 在临时隔离目录执行 `bun build --compile --aot --explain=json`，按频次输出慢路径成因（`--app-only`、`--limit <n>`、`--timeout-ms <ms>`、`--json`） |
-| `aspects [rootDir]` | 预览 Metalama Fabric 织入统一 Diff（`--diff`）、单页三栏离线 HTML 审查台（`--html`）、跨 `supacloud.workspace.json` 全仓聚合自省（`--workspace`）或执行受 `--vcs-clean` 保护的 `divorce` 物理物化退网（`--materialize --strip-config --vcs-clean --write`） |
+| `aspects [rootDir]` | 预览 Metalama Fabric 织入统一 Diff（`--diff [--ade]`）、单页零脚本离线双栏 HTML 审查报告（`--html <file\|->`）、`.mlsym` 自省（`--introspect`）与跨 `supacloud.workspace.json` 全仓聚合自省（`--workspace`），或执行 `divorce` 物理物化退网（`--materialize [--strip-config] [--write]`） |
 | `lens` / `semantic-diff` | 计算 `sourceHash` + `semanticHash` 语义身份（`lens [--detail]`），并对比两份快照拦截治理退化（`semantic-diff <base.json> <current.json>`） |
 | `preview-fix` / `fix <fix.json>` | 校验语义化 AST 自动修复（`fix` 默认只读预览，传 `--write` 原子落盘）或预览事务/幂等策略变更（`preview-fix`） |
 | `migrate` / `migration-assess` | 执行确定性 AST 升级迁移（`migrate [--write]`，覆盖已退役 `SC9001`–`SC9009`、`hostTarget` 与 `balanced` `aotProfile`）或生成只读升级评估（`migration-assess --json`） |
@@ -66,7 +66,128 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 | `graphql-schema` / `graphql` | 导出/核验按角色隔离的 Postrust GraphQL SDL（`graphql-schema --url ... --key-env ... [--check]`），并执行 `graphql compatibility`、`graphql diff` 或 `graphql roles` |
 | `database-contracts <config.json>` | 生成或零写盘核验（`--check`）Postrust + ZModel + RPC + GraphQL 统一 `database.manifest.json` 与 `data-catalog.json` |
 | `client-sdk` | 基于 `data-catalog.json` / `openapi.json` 生成多语言强类型客户端 SDK（`--lang <python\|go\|dart> --out <dir> --package <name>`） |
-| `lsp` / `content-mapper` | 启动基于 stdio 的 `SupaCloudLanguageServer`（`lsp [--root <dir>]`）或运行 TypeScript 7 `.svelte` 内容映射器（`content-mapper`） |
+| `mcp-tool <toolName>` | 直接离线执行 6 项 `Metalama.Mcp` 对齐的只读编译器分析工具（`--project <dir>`、`--args <json>`） |
+| `lsp` / `content-mapper` | 启动基于 stdio 的 `SupaCloudLanguageServer`（`lsp [--root <dir>]`）或运行 TypeScript 7 `.svelte` / 领域文件虚拟内容映射器（`content-mapper`） |
+
+### 4.1 离线切面织入双栏审查报告（`aspects --html`）、SARIF 2.1.0 代码扫描（`--sarif`）与 6 项只读编译器 MCP 工具
+
+`--html`（专用于 `aspects`）与 `--sarif`（支持 `diagnostics`、`check`、`compile`）均支持传入文件路径或 `-`（流式输出至 `stdout`），无需联网或启动数据库即可在本地、内网审计环境与 GitHub Actions CI 中产出确定性治理证据：
+
+```bash
+# 1. 生成全项目（或通过 --target 按模块/端点过滤）零脚本离线切面织入双栏 HTML 审查报告
+bunx supacloud-compiler aspects --root ./src --out ./generated --html ./reports/aspects-review.html
+bunx supacloud-compiler aspects --target orders --html ./reports/orders-aspects.html
+
+# 2. 导出带 dry-run QuickFix 预计算替换补丁的 OASIS SARIF 2.1.0 静态扫描报告
+bunx supacloud-compiler diagnostics --root ./src --out ./generated --strict --sarif ./reports/compiler.sarif
+
+# 3. 在 CI 零漂移与封闭源码树（--vcs-clean）门禁中同步写出 SARIF 产物
+bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+```
+
+#### 离线双栏 HTML 报告（`aspects --html`）的四层审计结构
+
+对齐 `Metalama.Extensions.HtmlWriter`（`2026.1` LTS），输出文件不含任何 `<script>` 标签与外部 CDN 引用，并对所有源码与审计备注执行全量 HTML 实体转义：
+
+1. **顶部 `.mlsym` 语义哈希与 6 项 KPI 卡片**：展示 `supacloud.aspects.introspection.v1` 的 64 位 SHA-256 `Semantic Hash`，汇总模块数、操作总数、织入绑定数、`Direct Fast-Path`（零切面单态直调）与 `Pipeline Routes`（静态展开洋葱链）分布及活跃豁免数。
+2. **反向切面使用矩阵（Reverse Aspect Usage Index）**：按 `Aspect Symbol -> Bound Operations` 倒排展示每个切面（含编译器自动生成的内联契约切面 `createInline_*ContractAspect`）绑定的全部路由、Command 与 Job。
+3. **逐操作 8 层溯源表与双栏展开代码对比（Before vs After Weaving）**：上方列出切面拓扑序号、来源层级（`defaultAspects` / `moduleFabric` / `controllerFabric` / `contracts` / `route` 等）、角色与常量折叠参数；下方并排展示 `Authored Boundary (Before Weaving)` 与 `Static AOT Woven Pipeline (After Weaving)`（零切面操作标记绿色 `direct` 徽章）。
+4. **受审治理豁免台账（Audited Governance Exemptions Ledger）**：集中公示全项目所有 `skipAspects` 与 `suppressDiagnostics`（含参数级 `target`）的边界位置与必填 `reason` 审计理由。
+
+#### 带预计算 QuickFix 补丁的 OASIS SARIF 2.1.0 载荷结构
+
+当命中具备确定性 AST 修复器的诊断（例如 `SC6024` 禁用 `Math.random()`、`SC4253` 遗留包替换、`SC4254` 单态对象键重排或 `SC4255` ZModel 复合索引补齐）时，`createSarifReportWithFixes` 会在内存中以 `dryRun: true` 预执行 `applyDiagnosticFix`，将 1-based 源码区间与精确替换文本写入 `results[].fixes`：
+
+```json
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "@supacloud/compiler",
+          "semanticVersion": "0.163.0",
+          "informationUri": "https://supacloud.dev/",
+          "rules": [
+            {
+              "id": "SC6024",
+              "name": "source-insecure-randomness",
+              "helpUri": "https://supacloud.dev/errors/SC6024",
+              "defaultConfiguration": { "level": "error" }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "SC6024",
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "orders.module.ts", "uriBaseId": "%SRCROOT%" },
+                "region": { "startLine": 50, "startColumn": 1 }
+              }
+            }
+          ],
+          "fixes": [
+            {
+              "description": { "text": "Apply SupaCloud QuickFix (replace_insecure_random) on orders.module.ts" },
+              "artifactChanges": [
+                {
+                  "artifactLocation": { "uri": "orders.module.ts", "uriBaseId": "%SRCROOT%" },
+                  "replacements": [
+                    {
+                      "deletedRegion": { "startLine": 50, "startColumn": 1, "endLine": 50, "endColumn": 89 },
+                      "insertedContent": {
+                        "text": "    return { orderId: \"ord_01\", status: \"approved\", token: crypto.randomUUID() };"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### 6 项只读编译器 MCP 工具速查（`supacloud mcp serve` / `supacloud-compiler mcp-tool`）
+
+| MCP 工具名 | 核心参数（`--args '<json>'`） | 用途 |
+| --- | --- | --- |
+| `app_aspect_introspect` | `{ "target"?: string, "aspect"?: string, "workspace"?: boolean }` | `O(1)` 查询单应用或跨 `supacloud.workspace.json` 的 `.mlsym` 8 层切面溯源链、合并参数与豁免项 |
+| `app_aspect_preview_diff` | `{ "target"?: string, "format"?: "ade" \| "unified" }` | 预览织入前后的词法 Token Diff、ADE 审查摘要与内联 Mermaid 切面管线图 |
+| `app_syntax_pattern_search` | `{ "pattern": string, "maxMatches"?: number }` | 使用 `$(var)` 元变量在 Rust Oxc / TS AST 上执行跨文件语法结构检索 |
+| `app_compiler_diagnostics_sarif` | `{ "strict"?: boolean }` | 返回内存态 OASIS SARIF 2.1.0 诊断日志与 dry-run QuickFix 补丁 |
+| `app_diagnostic_explain` | `{ "code": string }` | 离线检索 `docs/errors/SC*.md` 全部 260 项错误码说明、违规反例与修复步骤（支持 `SC4258` 或语义别名） |
+| `app_code_metrics` | `{ "module"?: string, "kind"?: string, "minCyclomaticComplexity"?: number }` | 统计模块与操作的方法圈复杂度、语句数、源码行数与构造器 DI 扇入数 |
+
+#### GitHub Actions CI 代码扫描与 HTML 构件归档片段
+
+```yaml
+- name: Run SupaCloud Governance Gate & Emit SARIF + HTML Weaving Report
+  run: |
+    bunx supacloud-compiler aspects --html ./reports/aspects-review.html
+    bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+
+- name: Upload SARIF 2.1.0 to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ./reports/supacloud.sarif
+    category: supacloud-compiler
+
+- name: Archive Offline Aspect Weaving HTML Workbench
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: supacloud-aspects-html-report
+    path: ./reports/aspects-review.html
+```
 
 ## 5. 多函数原子发布与 Stage-2 AOT 二进制交付
 

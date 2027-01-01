@@ -119,16 +119,17 @@ function printUsage(): void {
 @supacloud/compiler CLI
 
 Usage:
-  supacloud-compiler compile [rootDir] [options]
-  supacloud-compiler check   [rootDir] [--offline] [options]
-  supacloud-compiler diagnostics [rootDir] [--json]
+  supacloud-compiler compile [rootDir] [--vcs-clean] [--sarif <file|->] [options]
+  supacloud-compiler check   [rootDir] [--vcs-clean] [--offline] [--sarif <file|->] [options]
+  supacloud-compiler diagnostics [rootDir] [--sarif <file|->] [--json]
   supacloud-compiler dev     [rootDir] [options]
   supacloud-compiler graph   [rootDir] [options]
   supacloud-compiler health-graph [rootDir] [--json]
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler aot [rootDir] [--target <name>] [--zmodel <path>] [--json] [options]
-  supacloud-compiler aspects [rootDir] [--target <name>] [--introspect] [--diff] [--materialize] [--strip-config] [--write] [--json] [options]
+  supacloud-compiler aspects [rootDir] [--target <name>] [--introspect] [--workspace] [--diff] [--ade] [--html <file|->] [--materialize] [--strip-config] [--write] [--json] [options]
+  supacloud-compiler mcp-tool <toolName> [--project <dir>] [--args <json>]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
   supacloud-compiler semantic-diff <base.json> <current.json> [--json]
   supacloud-compiler preview-fix --production <dir> --preview <dir> --preview-id <uuid> --project-ref <ref> --application-id <id> --environment-id <id> --property transaction|idempotency --value required|none [--json]

@@ -81,7 +81,7 @@ promise that synchronous `require()` works on every runtime. See the
 - **100% Zero-Eval Native AOT**: Static TypeBox `Code()` validators and `O(K)` single-pass trusted-JSON response serializers run under `--disallow-code-generation-from-strings=strict` and Stage-2 Native AOT—whereas Elysia's `TypeCompiler` and Fastify's `ajv` / `fast-json-stringify` synthesize functions via runtime `new Function(...)`.
 - **Beyond-`.ts` Zero-Disk Imports & Compile-Time SQL Plan Gate**: TypeScript 7.1 `contentMapper` + Rust Oxc directly import `.zmodel`, `.linq` (`groupBy`/`having`/keyset cursors), `.logdef` (`Symbol.dispose`), `.read.sql`, and `.graphql`, enforcing PostgreSQL 19 `FORCE RLS` (`SC4235`) and `SC4255` B-tree composite-index + PGlite `EXPLAIN` verification before code merges.
 
-See [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify](../../docs/framework-comparison.md) for the complete 10-dimension breakdown and benchmarks.
+See [SupaCloud vs. NestJS, AdonisJS, Elysia, Fastify & .NET / Metalama](../../docs/framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison) for the 10-dimension architecture breakdown, 16-dimension AOP capability matrix, and 5-framework side-by-side syntax comparison.
 
 ## Zero-configuration start
 
@@ -193,9 +193,16 @@ reject fabricated success, result replacement, swallowed downstream failures and
 reused continuations; results must be plain data. See [execution contracts](EXECUTION.md#explicit-aspects-no-service-method-interception)
 for transport behavior and limits.
 
-See the [feature development guide](../../docs/application-framework.md) and
-[static AOP decision](../../docs/architecture/static-aop.md) for ownership,
-framework references, and the distinction between enforced and planned rules.
+See the [feature development guide](../../docs/application-framework.md),
+[static AOP decision](../../docs/architecture/static-aop.md), and
+[Metalama ceiling governance](../../docs/architecture/metalama-alignment.md) for ownership,
+framework references, and the five frozen architectural ceilings.
+
+### 8-Tier Fabric Cascade, Architecture-as-Code & Two-Tier `{hashTag}` Caching
+
+- **8-Tier Fabrics & Static DI Aspects**: Compose cross-cutting policies deterministically across `defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < controllerFabric < inherited < @Controller < operation` using `defineModuleFabric`, `defineTransitiveModuleFabric`, `defineControllerFabric`, and `defineInjectableAspectFactory` (ordered via `order: { before, after }` `SC4034` and guarded via `eligibility` `SC4035` and `conflictsWith` `SC4053`).
+- **Architecture-as-Code Decorators**: Govern inbound visibility with `@Internal({ allowModules?, allowTags?, allowBoundaries?, allowReferenceKinds? })` (`SC4257`), restrict cross-module `extends` / `implements` while allowing constructor DI with `@Closed()` (`SC4258`), enforce deep immutability with `@Immutable()` (`SC4256`), and scope experimental APIs virally with `@Experimental()` (`SC4039`).
+- **Named `CachingProfile`, Two-Tier `L1+L2` & `pgredis` `{hashTag}` Co-Location**: Bind `profileReadCacheAspect({ profile })` (`SC4056`) to `createCachingProfileRegistry`, front distributed L2 with `createLayeredReadCacheStore` (default `readPreference: "prefer-primary"`), and co-locate data keys + `tag:<tag>` sets in one CRC16 slot via `createPgRedisCacheStore(client, { clusterHashTag })` (see [pgredis-runtime.md](../../docs/pgredis-runtime.md#21-named-cachingprofile-two-tier-l1l2-fail-open-caching--clusterhashtag-slot-co-location)).
 
 ### Command Runtime Contract
 

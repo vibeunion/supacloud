@@ -1002,13 +1002,28 @@ See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architec
 
 See [Application Framework Guide](../../docs/application-framework.md), [Database Governance](../../docs/database-governance.md), and [Framework Architecture Comparison](../../docs/framework-comparison.md).
 
+## Metalama 2027.0 / Roslyn Waves 2–6 Governance, Offline HTML Workbench, SARIF 2.1.0 & 6 Compiler MCP Tools
+
+`@supacloud/compiler` enforces **260** cataloged `SC1xxx`–`SC8xxx` diagnostics across its 8-tier Metalama Fabric cascade while strictly preserving the 5 frozen zero-reflection / zero-eval architectural ceilings:
+
+- **Architecture-as-Code & Caching Governance**: `@Internal` (`SC4257`), `@Closed()` / `internal-only-implement` (`SC4258`), `includeDerivedTypes: true` transitive reference propagation (`SC4240`/`SC4251`), `@Immutable()` (`SC4256`/`SC6016`), `CachingProfile` compile-time folding (`SC4056`), cycle-checked `tagDependencies` cascading invalidation DAGs (`SC4057`), platform compatibility matrix (`SC4058`), and Roslyn security/correctness gates (`SC6017`–`SC6028`).
+- **Zero-JS Offline Dual-Pane HTML Weaving Report (`aspects --html`) & OASIS SARIF 2.1.0 (`--sarif`)**:
+  ```sh
+  supacloud-compiler aspects --html ./reports/aspects-review.html
+  supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+  ```
+  `aspects --html` emits a self-contained, zero-script HTML5 workbench combining `.mlsym` semantic hashes, Reverse Aspect Usage Index, 8-tier provenance, Authored vs. Woven side-by-side code panes, and audited `skipAspects` / `suppressDiagnostics` exemptions. `--sarif` emits OASIS SARIF 2.1.0 JSON enriched with precomputed dry-run `fixes[].artifactChanges[]` patches ready for `github/codeql-action/upload-sarif@v3` and IDE SARIF viewers.
+- **Six `Metalama.Mcp`-Aligned Read-Only Compiler MCP Tools (`mcp-tool`)**: `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif`, `app_diagnostic_explain` (offline lookup across all 260 `docs/errors/SC*.md` guides), and `app_code_metrics` (cyclomatic complexity & DI fan-in).
+
+See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md), [Unified CLI & MCP Reference](../../docs/cli-guide.md), and [5-Framework AOP Matrix & Side-by-Side Syntax Comparison](../../docs/framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison).
+
 ## Complete CLI Subcommand Reference (`supacloud-compiler`)
 
 | Group | Subcommands |
 | --- | --- |
-| Compilation & Watch | `compile [rootDir]`, `check [rootDir] [--strict-deprecations] [--offline]`, `dev [rootDir] [--debounce <ms>]` |
-| Graph, Diagnostics & AI Context | `diagnostics [--json]`, `doctor [--production]`, `graph`, `health-graph [--json]`, `explain <name>`, `context <name>`, `dev-context`, `environment-bindings` |
-| Metalama Fabrics, Lens & Repair | `aspects [--target <name>] [--diff] [--materialize] [--strip-config] [--write]`, `lens [--detail]`, `semantic-diff <base.json> <current.json>`, `preview-fix`, `fix <fix.json> [--write]`, `migrate [--write]`, `migration-assess` |
+| Compilation & Watch | `compile [rootDir] [--vcs-clean] [--sarif <file\|->]`, `check [rootDir] [--strict-deprecations] [--vcs-clean] [--offline] [--sarif <file\|->]`, `dev [rootDir] [--debounce <ms>]` |
+| Graph, Diagnostics & AI Context | `diagnostics [--sarif <file\|->] [--json]`, `doctor [--production]`, `graph`, `health-graph [--json]`, `explain <name>`, `context <name>`, `dev-context`, `environment-bindings`, `mcp-tool <toolName> [--project <dir>] [--args <json>]` |
+| Metalama Fabrics, Lens & Repair | `aspects [--target <name>] [--introspect] [--workspace] [--diff] [--ade] [--html <file\|->] [--materialize] [--strip-config] [--write]`, `lens [--detail]`, `semantic-diff <base.json> <current.json>`, `preview-fix`, `fix <fix.json> [--write]`, `migrate [--write]`, `migration-assess` |
 | AOT, Delivery & Edge Bundling | `aot [--target <name>] [--zmodel <path>]`, `explain-aot <entry> [--app-only]`, `plan`, `build-delivery`, `derive-binary <bundlePath> --expected-sha256 <hex> --out <file> [--tier ...] [--pgo-auto]`, `release-evidence`, `bundle-edge <entry> [--verify-zero-eval]` |
 | Contracts, SDKs & Language Services | `openapi-export <module> <out.json>`, `openapi-diff <base.json> <current.json>`, `graphql-schema`, `graphql <compatibility\|diff\|roles>`, `database-contracts <config.json> [--check]`, `client-sdk --lang <python\|go\|dart>`, `lsp [--root <dir>]`, `content-mapper` |
 

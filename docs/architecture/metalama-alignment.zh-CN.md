@@ -160,3 +160,28 @@ supacloud app generate --kind aspect --module <module> --name <aspect-name>
 3. **`InternalOnlyImplement` / `@Closed()` 受限实现边界、`includeDerivedTypes` 派生类引用传递、派生类命名规约与传染式 `@Experimental`（`SC4258` + `SC4240`/`SC4251` + `SC4243` + `SC4039`）**：`@supacloud/app` 新增 `@Closed(options)`（`CLOSED_METADATA` / `getClosedMeta`），`@supacloud/compiler` 对 `@Closed()`、JSDoc `@internalImplement` / `@closed` 及 `ArchitectureRule` `kind: "internal-only-implement"` 执行 **`SC4258`**（`internal-only-implement-violation`），允许外部模块正常导入类型与构造器 DI 注入，但精确阻断未经授权的跨模块 `implements` / `extends`；`can-only-be-used-from`（`SC4240`）与 `cannot-be-used-from`（`SC4251`）新增 `includeDerivedTypes: true`（对标 `ReferenceValidator.IncludeDerivedTypes`，纳入 `SC4230` 棘轮），将 `targetTokens` 访问限制沿静态继承链与 DI Token 别名传递至全部派生子类；新增 `ArchitectureRule` `kind: "derived-naming-convention"`（对标 `DerivedTypesMustRespectRegexNamingConvention`，触发 `SC4243`）；同时升级 `SC4039` 支持传染式 `@Experimental`（含 JSDoc `@experimental`），实验性模块、Provider、Command、Job 与切面互调时自动豁免冗余 `allowExperimental` 声明。
 4. **Fabric 编写者不可变性与 `[Durable]` 编译器 AST 句柄泄漏门禁（`SC4051`）+ 静态正则灾难性回溯 ReDoS 门禁（`SC6028`）**：`SC4051`（`scanAspectImmutability`）扩展覆盖 `defineModuleFabric`、`defineControllerFabric`、`defineTransitiveModuleFabric` 的外部闭包写操作（对标 `LAMA0870`–`LAMA0879`），并拦截在切面或 Fabric 中驻留 `ts.Program` / `ts.SourceFile` / `ts.TypeChecker` 等编译器 AST 句柄的行为（对标 `[Durable]` `#1829`）；新增 **`SC6028`**（`source-static-regex-redos`），与动态正则门禁 `SC6027` 互补，在编译期对正则字面量 `/.../`、静态 `new RegExp("...")` 及 `ContractFieldRule.pattern` 执行 star-height >= 2 嵌套量词与重叠分支灾难性回溯分析。
 5. **跨应用 Workspace 切面聚合内省（`aspects --workspace`）、平台工具链兼容矩阵门禁（`SC4058`）与封闭构建干净源码门禁（`--vcs-clean`）**：`aggregateWorkspaceAspectIntrospection` 与 `supacloud-compiler aspects --workspace` 跨 `supacloud.workspace.json` / `apps/*` 聚合多应用 `.mlsym` 切面清单与全局 `aspectUsageIndex`（对标 `Metalama.Framework.Workspaces`）；`platformRequirements`（`minBunVersion`、`minCompilerVersion`、`minTypeScriptVersion`、`postgresMajor`）在编译期执行 **`SC4058`**（`unsupported-platform-matrix`，对标 `LAMA0600`，纳入 `SC4230` 棘轮）；`verifyVcsCleanSourceTree` 与 `supacloud-compiler check | compile --vcs-clean` 对齐 `MetalamaVcsCheck=FailOnChange`，在已跟踪源码存在未提交改动时阻断非纯净 CI 构建。
+
+## 7. 离线双栏 HTML 织入审查台（`aspects --html`）、SARIF 2.1.0 自动修复导出（`--sarif`）与 CI 集成操作单
+
+在本地审查、离线政企交付与 GitHub Actions CI 中，可通过两条零副作用命令同时产出人类可读的静态织入双栏 HTML 报告与机器可消费的 OASIS SARIF 2.1.0 代码扫描产物（完整参数与 JSON 示例详见 [cli-guide.zh-CN.md 第 4.1 节](../cli-guide.zh-CN.md#41-离线切面织入双栏审查报告aspects---htmlsarif-210-代码扫描--sarif与-6-项只读编译器-mcp-工具)）：
+
+```yaml
+- name: Verify SupaCloud Governance & Emit Offline HTML + SARIF 2.1.0
+  run: |
+    bunx supacloud-compiler aspects --html ./reports/aspects-review.html
+    bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+
+- name: Upload SARIF 2.1.0 (with Precomputed Dry-Run QuickFixes) to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ./reports/supacloud.sarif
+    category: supacloud-compiler
+
+- name: Archive Zero-JS Dual-Pane Aspect Weaving HTML Report
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: supacloud-aspects-html-report
+    path: ./reports/aspects-review.html
+```

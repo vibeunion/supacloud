@@ -9,8 +9,8 @@ SupaCloud turns architectural conventions into deterministic compiler contracts 
 Every Vibecoding project maintains exactly three human/agent-authored sources:
 
 1. **`zenstack/schema.zmodel`** — Domain models, `@@allow` / `@@deny` RLS rules, and declarative full-stack annotations (`@@meta("supacloud:transitions")`, `supacloud:approval`, `supacloud:outbox`, `supacloud:hybridSearch`, `supacloud:softDelete`, `supacloud:realtime`, `@pii.*`, `@ui.*`).
-2. **`src/features/<slice>/**`** — `@Module`, `@Controller`, `@Command`, `@Query`, `@Job`, `@Schedule` declarations and pure TypeScript domain logic.
-3. **`supacloud.config.ts`** — Governance tier (`starter` | `standard` | `enterprise`), `moduleBoundaryPreset`, Metalama `fabrics`, `contracts`, `storageBuckets`, and `imagePresets`.
+2. **`src/features/<slice>/**`** — `@Module`, `@Controller`, `@Command`, `@Query`, `@Job`, `@Schedule`, Architecture-as-Code decorators (`@Internal`, `@Closed`, `@Immutable`, `@Experimental`), zero-disk `contentMapper` domain modules (`.linq` declarative queries, `.logdef` typed logs & metrics, `.read.sql`, `.graphql`), and pure TypeScript domain logic.
+3. **`supacloud.config.ts`** — Governance tier (`starter` | `standard` | `enterprise`), `moduleBoundaryPreset`, 8-tier Metalama `fabrics` (including `includeDerivedTypes` reference rules), `cacheGovernance` (`profiles` and `tagDependencies` cascading DAG), `contracts`, `platformRequirements`, `storageBuckets`, and `imagePresets`.
 
 `generated/**` and `.supacloud/ai-digest.md` are 100% compiler-owned outputs. Always regenerate and commit them together with source edits.
 
@@ -40,10 +40,21 @@ Every Vibecoding project maintains exactly three human/agent-authored sources:
 
    `fix` previews SHA-256-guarded AST QuickFixes (`reorder_explicit_aspects`, `remove_explicit_aspect`, `remove_module_import`, `remove_aspect_policy`, `allow_experimental_dependency`) by default; pass `--write` only after reviewing the preview, and never expect `fix` to guess business permissions.
 
-5. **Inspect Woven AOP Diffs When Touching Fabrics**:
+5. **Audit Woven Pipelines & Governance via Read-Only Compiler MCP, Offline Dual-Pane HTML & SARIF 2.1.0**:
+
+   Inside a local MCP session (`supacloud mcp serve --project-dir .` or `bunx supacloud-compiler mcp-tool <name>`), agents query 6 `Metalama.Mcp`-aligned read-only compiler tools without triggering full builds:
+   - `app_aspect_introspect` / `supacloud://project/aspects-introspection`: `O(1)` single-app or monorepo-wide (`workspace: true`) 8-tier aspect provenance and constant-folded options;
+   - `app_aspect_preview_diff`: Authored vs. Woven lexical token diffs and inline Mermaid pipeline diagrams;
+   - `app_diagnostic_explain`: Offline lookup across all 260 `docs/errors/SCxxxx.md` counterexamples and remediation guides;
+   - `app_compiler_diagnostics_sarif`: In-memory OASIS SARIF 2.1.0 diagnostics enriched with dry-run QuickFix replacements;
+   - `app_syntax_pattern_search` & `app_code_metrics`: AST structural search with `$(var)` metavariables and per-operation cyclomatic complexity / DI fan-in metrics.
+
+   Before opening a PR or archiving CI evidence, emit the zero-JS dual-pane HTML weaving workbench and SARIF 2.1.0 report:
 
    ```bash
-   supacloud-compiler aspects . --diff
+   supacloud-compiler aspects . --diff --ade
+   supacloud-compiler aspects . --html ./reports/aspects-review.html
+   supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
    ```
 
 ## 3. Per-Worktree Standalone Isolation Contract

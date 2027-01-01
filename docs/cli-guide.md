@@ -39,12 +39,12 @@ SupaCloud partitions developer (`supacloud`), static-compiler (`supacloud-compil
 
 ## 4. Complete Static Compiler CLI Reference (`supacloud-compiler`)
 
-Invoke via `bunx supacloud-compiler <subcommand>` inside any `@supacloud/app` project:
+Invoke via `bunx supacloud-compiler <subcommand>` inside any `@supacloud/app` project (34 subcommands):
 
 | Subcommand | Purpose & Key Flags |
 | --- | --- |
-| `compile [rootDir]` | Analyzes AST, validates DI/Fabrics/contracts, and emits `generated/*` plus `.supacloud/ai-digest.md` |
-| `check [rootDir]` | Read-only zero-drift check (`--strict`, `--strict-deprecations`, `--offline`, `--json`); exits non-zero if `generated/*` or contracts drifted |
+| `compile [rootDir]` | Analyzes AST, validates DI/Fabrics/contracts, and emits `generated/*` plus `.supacloud/ai-digest.md` (supports `--vcs-clean` hermetic source gate and `--sarif <file\|->`) |
+| `check [rootDir]` | Read-only zero-drift check (`--strict`, `--strict-deprecations`, `--vcs-clean`, `--offline`, `--sarif <file\|->`, `--json`); exits non-zero if `generated/*` or contracts drifted |
 | `dev [rootDir]` | Incremental watch mode (`--debounce <ms>`); retains last healthy output across compile errors |
 | `diagnostics [rootDir]` | Emits structured `SC1xxx`–`SC8xxx` compiler and governance diagnostics (`--json`) or GitHub Code Scanning / IDE SARIF 2.1.0 reports (`--sarif`) |
 | `doctor [rootDir]` | Layered `source` / `artifact` / `runtime` project health audit (`--production` rejects warnings, `starter` governance, incomplete route/command contracts, and non-zero-eval delivery bundles; `--json`) |
@@ -54,7 +54,7 @@ Invoke via `bunx supacloud-compiler <subcommand>` inside any `@supacloud/app` pr
 | `dev-context` / `environment-bindings` | Read-only local development context (`dev-context`) and declared runtime secret/capability bindings (`environment-bindings`) |
 | `aot [rootDir]` | Inspects per-route TypeBox static AOT coverage, ZModel bindings (`--zmodel`), and fallback reasons (`--target`, `--json`) |
 | `explain-aot <entrypoint>` | Runs `bun build --compile --aot --explain=json` in a temp sandbox and ranks slow-path causes (`--app-only`, `--limit <n>`, `--timeout-ms <ms>`, `--json`) |
-| `aspects [rootDir]` | Previews woven Metalama Fabrics as unified diffs (`--diff`), single-file 3-pane offline HTML workbenches (`--html`), monorepo-wide workspace introspection (`--workspace`), or `--vcs-clean`-guarded `divorce` physical materialization (`--materialize --strip-config --vcs-clean --write`) |
+| `aspects [rootDir]` | Previews woven Metalama Fabrics as unified/ADE diffs (`--diff [--ade]`), single-file zero-JS dual-pane offline HTML reports (`--html <file\|->`), `.mlsym` manifests (`--introspect`), monorepo-wide workspace introspection (`--workspace`), or `divorce` physical materialization (`--materialize [--strip-config] [--write]`) |
 | `lens` / `semantic-diff` | Computes `sourceHash` + `semanticHash` identity (`lens [--detail]`) and diffs two snapshots for governance regressions (`semantic-diff <base.json> <current.json>`) |
 | `preview-fix` / `fix <fix.json>` | Validates semantic AST quickfixes (`fix --dry-run` default; `--write` mutates atomically) or previews transaction/idempotency policy changes (`preview-fix`) |
 | `migrate` / `migration-assess` | Runs deterministic AST codemods (`migrate [--write]`, covering retired `SC9001`–`SC9009`, `hostTarget`, and `balanced` `aotProfile`) or produces read-only tuple/OpenAPI upgrade assessments (`migration-assess --json`) |
@@ -66,7 +66,128 @@ Invoke via `bunx supacloud-compiler <subcommand>` inside any `@supacloud/app` pr
 | `graphql-schema` / `graphql` | Exports/checks role-scoped Postrust GraphQL SDL (`graphql-schema --url ... --key-env ... [--check]`) and checks `graphql compatibility`, `graphql diff`, or `graphql roles` |
 | `database-contracts <config.json>` | Generates or drift-checks (`--check`) unified Postrust + ZModel + RPC + GraphQL `database.manifest.json` and `data-catalog.json` |
 | `client-sdk` | Generates typed polyglot client SDKs from `data-catalog.json` / `openapi.json` (`--lang <python\|go\|dart> --out <dir> --package <name>`) |
-| `lsp` / `content-mapper` | Starts `SupaCloudLanguageServer` over stdio (`lsp [--root <dir>]`) or runs the TypeScript 7 `.svelte` content mapper (`content-mapper`) |
+| `mcp-tool <toolName>` | Executes one of the 6 `Metalama.Mcp`-aligned read-only compiler analysis tools offline (`--project <dir>`, `--args <json>`) |
+| `lsp` / `content-mapper` | Starts `SupaCloudLanguageServer` over stdio (`lsp [--root <dir>]`) or runs the TypeScript 7 `.svelte` / domain virtual content mapper (`content-mapper`) |
+
+### 4.1 Offline Dual-Pane Aspect Weaving HTML Report (`aspects --html`), OASIS SARIF 2.1.0 (`--sarif`) & 6 Read-Only Compiler MCP Tools
+
+Both `--html` (on `aspects`) and `--sarif` (on `diagnostics`, `check`, and `compile`) accept either an output file path or `-` (streaming directly to `stdout`), producing deterministic governance evidence locally, in air-gapped reviews, and in GitHub Actions CI without network or database access:
+
+```bash
+# 1. Generate a zero-JS offline dual-pane HTML weaving report (project-wide or filtered via --target)
+bunx supacloud-compiler aspects --root ./src --out ./generated --html ./reports/aspects-review.html
+bunx supacloud-compiler aspects --target orders --html ./reports/orders-aspects.html
+
+# 2. Export an OASIS SARIF 2.1.0 report enriched with precomputed dry-run QuickFix replacements
+bunx supacloud-compiler diagnostics --root ./src --out ./generated --strict --sarif ./reports/compiler.sarif
+
+# 3. Emit SARIF alongside zero-drift & hermetic clean-tree (--vcs-clean) checks in CI
+bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+```
+
+#### Four-Layer Anatomy of the Offline Dual-Pane HTML Workbench (`aspects --html`)
+
+Aligned with `Metalama.Extensions.HtmlWriter` (`2026.1` LTS), the emitted HTML5 report contains zero `<script>` tags, zero external CDN assets, and full HTML-entity escaping across all code and audit strings:
+
+1. **Header `.mlsym` Semantic Hash & 6 KPI Cards**: Displays the 64-char SHA-256 `Semantic Hash` of `supacloud.aspects.introspection.v1` alongside module count, operation count, woven bindings, `Direct Fast-Path` (zero-aspect monomorphic calls) vs. `Pipeline Routes` (unrolled onion chains), and active exemptions.
+2. **Reverse Aspect Usage Index**: Maps every `Aspect Symbol -> Bound Operations` (including compiler-synthesized inline contract aspects `createInline_*ContractAspect`) so reviewers can audit under- or over-weaving at a glance.
+3. **Per-Operation 8-Tier Provenance Table & Dual-Pane Code Diff (Before vs. After Weaving)**: Lists topological execution order, provenance tier (`defaultAspects`, `moduleFabric`, `controllerFabric`, `contracts`, `route`, etc.), role/effect kind, and constant-folded options above side-by-side `Authored Boundary (Before Weaving)` and `Static AOT Woven Pipeline (After Weaving)` panes (marking zero-aspect operations with a green `direct` badge).
+4. **Audited Governance Exemptions Ledger**: Lists every active `skipAspects` and `suppressDiagnostics` entry (including parameter-scoped `target` qualifiers) alongside its mandatory human-readable `reason`.
+
+#### OASIS SARIF 2.1.0 Payload with Precomputed Dry-Run QuickFixes
+
+Whenever a diagnostic carries a deterministic AST QuickFix (such as `SC6024` replacing `Math.random()`, `SC4253` legacy package replacement, `SC4254` canonical object-shape ordering, or `SC4255` ZModel composite-index insertion), `createSarifReportWithFixes` executes `applyDiagnosticFix(..., { dryRun: true })` in memory and embeds exact 1-based line/column replacements inside `results[].fixes`:
+
+```json
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "@supacloud/compiler",
+          "semanticVersion": "0.163.0",
+          "informationUri": "https://supacloud.dev/",
+          "rules": [
+            {
+              "id": "SC6024",
+              "name": "source-insecure-randomness",
+              "helpUri": "https://supacloud.dev/errors/SC6024",
+              "defaultConfiguration": { "level": "error" }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "SC6024",
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "orders.module.ts", "uriBaseId": "%SRCROOT%" },
+                "region": { "startLine": 50, "startColumn": 1 }
+              }
+            }
+          ],
+          "fixes": [
+            {
+              "description": { "text": "Apply SupaCloud QuickFix (replace_insecure_random) on orders.module.ts" },
+              "artifactChanges": [
+                {
+                  "artifactLocation": { "uri": "orders.module.ts", "uriBaseId": "%SRCROOT%" },
+                  "replacements": [
+                    {
+                      "deletedRegion": { "startLine": 50, "startColumn": 1, "endLine": 50, "endColumn": 89 },
+                      "insertedContent": {
+                        "text": "    return { orderId: \"ord_01\", status: \"approved\", token: crypto.randomUUID() };"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### Six Read-Only Compiler MCP Tools (`supacloud mcp serve` / `supacloud-compiler mcp-tool`)
+
+| MCP Tool Name | Arguments (`--args '<json>'`) | Purpose |
+| --- | --- | --- |
+| `app_aspect_introspect` | `{ "target"?: string, "aspect"?: string, "workspace"?: boolean }` | `O(1)` single-app or `supacloud.workspace.json`-wide `.mlsym` 8-tier aspect provenance, merged options, and exemption lookup |
+| `app_aspect_preview_diff` | `{ "target"?: string, "format"?: "ade" \| "unified" }` | Previews Authored vs. Woven lexical token diffs, ADE review markdown, and inline Mermaid pipeline diagrams |
+| `app_syntax_pattern_search` | `{ "pattern": string, "maxMatches"?: number }` | Searches Rust Oxc / TS ASTs across files using `$(var)` metavariables |
+| `app_compiler_diagnostics_sarif` | `{ "strict"?: boolean }` | Returns in-memory OASIS SARIF 2.1.0 diagnostics with precomputed dry-run QuickFixes |
+| `app_diagnostic_explain` | `{ "code": string }` | Air-gapped offline lookup across all 260 `docs/errors/SC*.md` guides by `SCxxxx` code or semantic slug |
+| `app_code_metrics` | `{ "module"?: string, "kind"?: string, "minCyclomaticComplexity"?: number }` | Computes per-module and per-operation cyclomatic complexity, statement count, LOC, and constructor DI fan-in |
+
+#### GitHub Actions CI Code Scanning & HTML Artifact Recipe
+
+```yaml
+- name: Run SupaCloud Governance Gate & Emit SARIF + HTML Weaving Report
+  run: |
+    bunx supacloud-compiler aspects --html ./reports/aspects-review.html
+    bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
+
+- name: Upload SARIF 2.1.0 to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ./reports/supacloud.sarif
+    category: supacloud-compiler
+
+- name: Archive Offline Aspect Weaving HTML Workbench
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: supacloud-aspects-html-report
+    path: ./reports/aspects-review.html
+```
 
 ## 5. Atomic Multi-Function & Stage-2 AOT Binary Delivery
 
