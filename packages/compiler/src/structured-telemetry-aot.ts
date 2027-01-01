@@ -565,18 +565,37 @@ export async function compileLinqMappedModule(input: {
     return { kind: "linq", virtualTypeScript: "export {};\n", runtimeJavaScript: "export {};\n", mappings: [], spanSegments: [], diagnostics: diags };
   }
 
+  type ModelField = DataCatalogDocument["models"][number]["fields"][number];
   const lineOfPos = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1;
   interface JsAccessAcc {
     declLine: number;
     predicateLine?: number;
+    groupLine?: number;
     sortLine?: number;
+    cursorLine?: number;
     joinLine?: number;
     readonly isJoined: boolean;
     readonly joinEqColumns: string[];
     readonly whereEqColumns: string[];
     readonly whereRangeColumns: string[];
+    readonly groupByColumns: string[];
     readonly orderByColumns: RustLinqOrderByColumnDto[];
+    readonly keysetCursorColumns: RustLinqOrderByColumnDto[];
   }
+  interface JsGroupKey {
+    readonly keyProp?: string;
+    readonly tableIdx: number;
+    readonly field: ModelField;
+    readonly sqlExpr: string;
+    readonly tsType: string;
+  }
+  interface JsOrderKey {
+    readonly tableIdx?: number;
+    readonly field?: ModelField;
+    readonly sqlExpr: string;
+    readonly isDesc: boolean;
+  }
+
   const bound = [{ model: baseModel, alias: "t0", left: false }];
   const accessAccs: JsAccessAcc[] = [{
     declLine: lineOfPos(fromCall?.getStart(sf) ?? 0),
@@ -584,18 +603,31 @@ export async function compileLinqMappedModule(input: {
     joinEqColumns: [],
     whereEqColumns: [],
     whereRangeColumns: [],
+    groupByColumns: [],
     orderByColumns: [],
+    keysetCursorColumns: [],
   }];
   const joins: string[] = [];
   const wheres: string[] = [];
+  const groupClauses: string[] = [];
+  const groupKeys: JsGroupKey[] = [];
+  const groupedColSet = new Set<string>();
+  const havings: string[] = [];
   const orders: string[] = [];
+  const orderKeys: JsOrderKey[] = [];
+  const deferredCursors: Array<{ isBefore: boolean; pos: number; len: number; args: readonly ts.Expression[]; line: number }> = [];
+  let hasCursor = false;
+  let distinct = false;
   let limitSql: string | undefined;
+  let offsetSql: string | undefined;
+  let offsetSpan: { pos: number; len: number } | undefined;
   const params = new Map<string, { tsType: string; origStart: number }>();
   const paramOrder: string[] = [];
-  const cols: Array<{ alias: string; sql: string; tsType: string; origStart?: number }> = [];
+  const cols: Array<{ alias: string; sql: string; tsType: string; origStart?: number; tableCol?: string }> = [];
   let hasSelect = false;
+  let selectSawAggregate = false;
 
-  const fieldTs = (f: DataCatalogDocument["models"][number]["fields"][number], left: boolean): string => {
+  const fieldTs = (f: ModelField, left: boolean): string => {
     let base = f.kind === "enum"
       ? (input.catalog!.enums.find((e) => e.name === f.typeName)?.values.map((v) => JSON.stringify(v.value)).join(" | ") ?? "string")
       : zmodelScalarTs(f.typeName);
@@ -613,8 +645,154 @@ export async function compileLinqMappedModule(input: {
     return paramOrder.indexOf(name) + 1;
   };
 
-  const trExpr = (ex: ts.Expression, tblMap: Map<string, number>, pIdent: string | undefined, hint?: string): string => {
+  const unwrapTs = (ex: ts.Expression): ts.Expression => {
     while (ts.isParenthesizedExpression(ex)) ex = ex.expression;
+    return ex;
+  };
+
+  const arrowBodyExpr = (fn: ts.ArrowFunction): ts.Expression | undefined => {
+    if (!ts.isBlock(fn.body)) return unwrapTs(fn.body);
+    if (fn.body.statements.length === 1) {
+      const s0 = fn.body.statements[0]!;
+      if (ts.isReturnStatement(s0) && s0.expression) return unwrapTs(s0.expression);
+      if (ts.isExpressionStatement(s0)) return unwrapTs(s0.expression);
+    }
+    return undefined;
+  };
+
+  const usesIdentAsGroupHelper = (raw: ts.Expression, ident: string): boolean => {
+    const ex = unwrapTs(raw);
+    if (ts.isPropertyAccessExpression(ex)) {
+      if (ts.isIdentifier(ex.expression) && ex.expression.text === ident
+        && ["key", "count", "countDistinct", "sum", "min", "max"].includes(ex.name.text)) {
+        return true;
+      }
+      return usesIdentAsGroupHelper(ex.expression, ident);
+    }
+    if (ts.isCallExpression(ex)) {
+      return usesIdentAsGroupHelper(ex.expression, ident) || ex.arguments.some((a) => usesIdentAsGroupHelper(a, ident));
+    }
+    if (ts.isBinaryExpression(ex)) {
+      return usesIdentAsGroupHelper(ex.left, ident) || usesIdentAsGroupHelper(ex.right, ident);
+    }
+    if (ts.isPrefixUnaryExpression(ex)) return usesIdentAsGroupHelper(ex.operand, ident);
+    return false;
+  };
+
+  interface JsTrOpts {
+    readonly gIdent?: string;
+    readonly enforceGrouped?: boolean;
+    readonly allowAgg?: boolean;
+    insideAgg?: boolean;
+    sawAgg?: boolean;
+  }
+
+  const resolveGroupKeyRef = (raw: ts.Expression, gIdent: string | undefined): { sql: string; tsType: string; tableCol?: string } | undefined => {
+    if (!gIdent) return undefined;
+    const ex = unwrapTs(raw);
+    if (!ts.isPropertyAccessExpression(ex)) return undefined;
+    if (ts.isIdentifier(ex.expression) && ex.expression.text === gIdent && ex.name.text === "key") {
+      if (groupKeys.length === 1 && groupKeys[0]!.keyProp === undefined) {
+        const gk = groupKeys[0]!;
+        return { sql: gk.sqlExpr, tsType: gk.tsType, tableCol: `${String(gk.tableIdx)}:${gk.field.column}` };
+      }
+      diags.push(makeDiag(input.content, ex.getStart(sf), ex.getWidth(sf), 4107, "Multi-column `.groupBy(...)` requires `g.key.<fieldName>`.", input.positionEncoding));
+      return { sql: "NULL", tsType: "unknown" };
+    }
+    if (ts.isPropertyAccessExpression(ex.expression) && ts.isIdentifier(ex.expression.expression)
+      && ex.expression.expression.text === gIdent && ex.expression.name.text === "key") {
+      const gk = groupKeys.find((k) => k.keyProp === ex.name.text);
+      if (gk) return { sql: gk.sqlExpr, tsType: gk.tsType, tableCol: `${String(gk.tableIdx)}:${gk.field.column}` };
+      diags.push(makeDiag(input.content, ex.name.getStart(sf), ex.name.text.length, 4107, `Group key "${ex.name.text}" is not declared in .groupBy(...).`, input.positionEncoding));
+      return { sql: "NULL", tsType: "unknown" };
+    }
+    return undefined;
+  };
+
+  const matchAggCall = (call: ts.CallExpression, gIdent: string | undefined): string | undefined => {
+    const callee = unwrapTs(call.expression);
+    if (ts.isIdentifier(callee) && ["count", "countDistinct", "sum", "min", "max"].includes(callee.text)) return callee.text;
+    if (gIdent && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+      && callee.expression.text === gIdent && ["count", "countDistinct", "sum", "min", "max"].includes(callee.name.text)) {
+      return callee.name.text;
+    }
+    return undefined;
+  };
+
+  const peekField = (side: ts.Expression, tblMap: Map<string, number>): ModelField | undefined => {
+    const ex = unwrapTs(side);
+    if (ts.isPropertyAccessExpression(ex) && ts.isIdentifier(ex.expression)) {
+      const ti = tblMap.get(ex.expression.text);
+      return ti !== undefined
+        ? bound[ti]!.model.fields.find((x) => !x.ignored && x.kind !== "relation" && (x.name === ex.name.text || x.column === ex.name.text))
+        : undefined;
+    }
+    return undefined;
+  };
+
+  const trAggCall = (
+    call: ts.CallExpression,
+    aggName: string,
+    tblMap: Map<string, number>,
+    pIdent: string | undefined,
+    opts: JsTrOpts,
+  ): { sql: string; tsType: string } => {
+    if (!opts.allowAgg) {
+      diags.push(makeDiag(input.content, call.getStart(sf), call.getWidth(sf), 4107, `Aggregate ${aggName}(...) is not allowed here.`, input.positionEncoding));
+      return { sql: "0", tsType: "number" };
+    }
+    if (opts.insideAgg) {
+      diags.push(makeDiag(input.content, call.getStart(sf), call.getWidth(sf), 4107, "Nested aggregate calls are invalid in SQL.", input.positionEncoding));
+      return { sql: "NULL", tsType: "unknown" };
+    }
+    opts.sawAgg = true;
+    const arg0 = call.arguments[0];
+    const evalInner = (target: ts.Expression): string => {
+      const prev = Boolean(opts.insideAgg);
+      opts.insideAgg = true;
+      const s = trExpr(target, tblMap, pIdent, undefined, opts);
+      opts.insideAgg = prev;
+      return s;
+    };
+    if (aggName === "count") {
+      return arg0 ? { sql: `COUNT(${evalInner(arg0)})::int`, tsType: "number" } : { sql: "COUNT(*)::int", tsType: "number" };
+    }
+    if (!arg0) {
+      diags.push(makeDiag(input.content, call.getStart(sf), call.getWidth(sf), 4104, `${aggName}(expr) requires a column argument.`, input.positionEncoding));
+      return { sql: "NULL", tsType: "unknown" };
+    }
+    if (aggName === "countDistinct") {
+      return { sql: `COUNT(DISTINCT ${evalInner(arg0)})::int`, tsType: "number" };
+    }
+    const f = peekField(arg0, tblMap);
+    const innerSql = evalInner(arg0);
+    if (aggName === "sum") {
+      if (f && (f.array || !["Int", "Float", "BigInt", "Decimal"].includes(f.typeName))) {
+        diags.push(makeDiag(input.content, call.getStart(sf), call.getWidth(sf), 4106, `Aggregate sum(...) requires a numeric field, got ${f.typeName}.`, input.positionEncoding));
+      }
+      if (f && (f.typeName === "BigInt" || f.typeName === "Decimal")) {
+        return { sql: `SUM(${innerSql})::text`, tsType: "string | null" };
+      }
+      return { sql: `SUM(${innerSql})::double precision`, tsType: "number | null" };
+    }
+    const fnSql = aggName === "min" ? "MIN" : "MAX";
+    return { sql: `${fnSql}(${innerSql})`, tsType: f ? fieldTs(f, true) : "unknown" };
+  };
+
+  const trExpr = (
+    rawEx: ts.Expression,
+    tblMap: Map<string, number>,
+    pIdent: string | undefined,
+    hint?: string,
+    opts: JsTrOpts = {},
+  ): string => {
+    const ex = unwrapTs(rawEx);
+    const gk = resolveGroupKeyRef(ex, opts.gIdent);
+    if (gk) return gk.sql;
+    if (ts.isCallExpression(ex)) {
+      const agg = matchAggCall(ex, opts.gIdent);
+      if (agg) return trAggCall(ex, agg, tblMap, pIdent, opts).sql;
+    }
     if (ts.isPropertyAccessExpression(ex) && ts.isIdentifier(ex.expression)) {
       if (pIdent && ex.expression.text === pIdent) {
         return `$${String(regParam(ex.name.text, ex.name.getStart(sf), hint))}`;
@@ -627,6 +805,9 @@ export async function compileLinqMappedModule(input: {
           diags.push(makeDiag(input.content, ex.name.getStart(sf), ex.name.text.length, 4103, `Unknown property "${ex.name.text}" on ${b.model.name}.`, input.positionEncoding));
           return "NULL";
         }
+        if (opts.enforceGrouped && !opts.insideAgg && !groupedColSet.has(`${String(ti)}:${f.column}`)) {
+          diags.push(makeDiag(input.content, ex.name.getStart(sf), ex.name.text.length, 4107, `Column "${b.model.name}.${f.name}" must appear in .groupBy(...) or an aggregate function.`, input.positionEncoding));
+        }
         return `"${b.alias}"."${f.column}"`;
       }
     }
@@ -634,61 +815,104 @@ export async function compileLinqMappedModule(input: {
     if (ex.kind === ts.SyntaxKind.TrueKeyword) return "TRUE";
     if (ex.kind === ts.SyntaxKind.FalseKeyword) return "FALSE";
     if (ts.isNumericLiteral(ex)) return ex.text;
-    if (ts.isStringLiteral(ex)) return `'${ex.text.replaceAll("'", "''")}'`;
+    if (ts.isStringLiteral(ex) || ts.isNoSubstitutionTemplateLiteral(ex)) return `'${ex.text.replaceAll("'", "''")}'`;
+    if (ts.isPrefixUnaryExpression(ex)) {
+      if (ex.operator === ts.SyntaxKind.ExclamationToken) return `(NOT ${trExpr(ex.operand, tblMap, pIdent, "boolean", opts)})`;
+      if (ex.operator === ts.SyntaxKind.MinusToken) return `(-${trExpr(ex.operand, tblMap, pIdent, "number", opts)})`;
+    }
     if (ts.isBinaryExpression(ex)) {
       const op = ex.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return `(${trExpr(ex.left, tblMap, pIdent)} AND ${trExpr(ex.right, tblMap, pIdent)})`;
-      if (op === ts.SyntaxKind.BarBarToken) return `(${trExpr(ex.left, tblMap, pIdent)} OR ${trExpr(ex.right, tblMap, pIdent)})`;
-      if (ex.right.kind === ts.SyntaxKind.NullKeyword || ex.left.kind === ts.SyntaxKind.NullKeyword) {
-        const target = ex.right.kind === ts.SyntaxKind.NullKeyword ? ex.left : ex.right;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return `(${trExpr(ex.left, tblMap, pIdent, undefined, opts)} AND ${trExpr(ex.right, tblMap, pIdent, undefined, opts)})`;
+      if (op === ts.SyntaxKind.BarBarToken) return `(${trExpr(ex.left, tblMap, pIdent, undefined, opts)} OR ${trExpr(ex.right, tblMap, pIdent, undefined, opts)})`;
+      if (op === ts.SyntaxKind.QuestionQuestionToken) return `COALESCE(${trExpr(ex.left, tblMap, pIdent, undefined, opts)}, ${trExpr(ex.right, tblMap, pIdent, undefined, opts)})`;
+      const lU = unwrapTs(ex.left);
+      const rU = unwrapTs(ex.right);
+      if (rU.kind === ts.SyntaxKind.NullKeyword || lU.kind === ts.SyntaxKind.NullKeyword) {
+        const target = rU.kind === ts.SyntaxKind.NullKeyword ? ex.left : ex.right;
         const isEq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
-        return `(${trExpr(target, tblMap, pIdent)} IS ${isEq ? "" : "NOT "}NULL)`;
+        return `(${trExpr(target, tblMap, pIdent, undefined, opts)} IS ${isEq ? "" : "NOT "}NULL)`;
       }
-      const peekHint = (side: ts.Expression): string | undefined => {
-        if (ts.isPropertyAccessExpression(side) && ts.isIdentifier(side.expression)) {
-          const ti = tblMap.get(side.expression.text);
-          const f = ti !== undefined ? bound[ti]!.model.fields.find((x) => x.name === side.name.text || x.column === side.name.text) : undefined;
-          if (f) return fieldTs(f, false);
+      const inferSideHint = (side: ts.Expression): string | undefined => {
+        const u = unwrapTs(side);
+        if (ts.isCallExpression(u)) {
+          const agg = matchAggCall(u, opts.gIdent);
+          if (agg === "count" || agg === "countDistinct") return "number";
+          if (agg === "sum") {
+            const af = u.arguments[0] ? peekField(u.arguments[0], tblMap) : undefined;
+            return af && (af.typeName === "BigInt" || af.typeName === "Decimal") ? "string" : "number";
+          }
+          if ((agg === "min" || agg === "max") && u.arguments[0]) {
+            const af = peekField(u.arguments[0], tblMap);
+            if (af) return fieldTs(af, false);
+          }
         }
-        return undefined;
+        const pf = peekField(u, tblMap);
+        return pf ? fieldTs(pf, false) : undefined;
       };
-      const lSql = trExpr(ex.left, tblMap, pIdent, peekHint(ex.right));
-      const rSql = trExpr(ex.right, tblMap, pIdent, peekHint(ex.left));
+      const lSql = trExpr(ex.left, tblMap, pIdent, inferSideHint(ex.right), opts);
+      const rSql = trExpr(ex.right, tblMap, pIdent, inferSideHint(ex.left), opts);
       const sqlOp = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken ? "="
         : op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken ? "<>"
         : op === ts.SyntaxKind.GreaterThanEqualsToken ? ">="
         : op === ts.SyntaxKind.LessThanEqualsToken ? "<="
         : op === ts.SyntaxKind.GreaterThanToken ? ">"
-        : "<";
+        : op === ts.SyntaxKind.LessThanToken ? "<"
+        : op === ts.SyntaxKind.PlusToken ? "+"
+        : op === ts.SyntaxKind.MinusToken ? "-"
+        : op === ts.SyntaxKind.AsteriskToken ? "*"
+        : "/";
       return `(${lSql} ${sqlOp} ${rSql})`;
     }
-    if (ts.isCallExpression(ex) && ts.isPropertyAccessExpression(ex.expression) && ex.expression.name.text === "startsWith") {
-      const colSql = trExpr(ex.expression.expression, tblMap, pIdent);
-      const argSql = ex.arguments[0] ? trExpr(ex.arguments[0], tblMap, pIdent, "string") : "''";
-      return `(${colSql} LIKE (${argSql} || '%'))`;
+    if (ts.isCallExpression(ex) && ts.isPropertyAccessExpression(ex.expression)) {
+      const mName = ex.expression.name.text;
+      if (mName === "startsWith" || mName === "endsWith" || mName === "includes") {
+        const recv = unwrapTs(ex.expression.expression);
+        const recvField = peekField(recv, tblMap);
+        if (recvField && ex.arguments[0]) {
+          const colSql = trExpr(recv, tblMap, pIdent, undefined, opts);
+          const argSql = trExpr(ex.arguments[0], tblMap, pIdent, "string", opts);
+          if (recvField.array && mName === "includes") return `(${argSql} = ANY(${colSql}))`;
+          return mName === "startsWith"
+            ? `(${colSql} LIKE (${argSql} || '%'))`
+            : mName === "endsWith"
+              ? `(${colSql} LIKE ('%' || ${argSql}))`
+              : `(${colSql} LIKE ('%' || ${argSql} || '%'))`;
+        }
+        if (mName === "includes" && ex.arguments[0]) {
+          const itemF = peekField(ex.arguments[0], tblMap);
+          const targetSql = trExpr(ex.arguments[0], tblMap, pIdent, undefined, opts);
+          if (pIdent && ts.isPropertyAccessExpression(recv) && ts.isIdentifier(recv.expression) && recv.expression.text === pIdent) {
+            const slot = regParam(recv.name.text, recv.name.getStart(sf), itemF ? `readonly (${fieldTs(itemF, false)})[]` : undefined);
+            return `(${targetSql} = ANY($${String(slot)}))`;
+          }
+          if (ts.isArrayLiteralExpression(recv) && recv.elements.length > 0) {
+            return `(${targetSql} IN (${recv.elements.map((el) => trExpr(el, tblMap, pIdent, undefined, opts)).join(", ")}))`;
+          }
+        }
+      }
     }
     return "NULL";
   };
 
-  const resolveTblField = (ex: ts.Expression, tm: Map<string, number>): { ti: number; col: string; array: boolean; line: number } | undefined => {
-    while (ts.isParenthesizedExpression(ex)) ex = ex.expression;
+  const resolveTblField = (rawEx: ts.Expression, tm: Map<string, number>): { ti: number; field: ModelField; col: string; array: boolean; line: number } | undefined => {
+    const ex = unwrapTs(rawEx);
     if (!ts.isPropertyAccessExpression(ex) || !ts.isIdentifier(ex.expression)) return undefined;
     const ti = tm.get(ex.expression.text);
     if (ti === undefined) return undefined;
     const f = bound[ti]!.model.fields.find((x) => !x.ignored && x.kind !== "relation" && (x.name === ex.name.text || x.column === ex.name.text));
     if (!f) return undefined;
-    return { ti, col: f.column, array: Boolean(f.array), line: lineOfPos(ex.getStart(sf)) };
+    return { ti, field: f, col: f.column, array: Boolean(f.array), line: lineOfPos(ex.getStart(sf)) };
   };
-  const isValueOp = (ex: ts.Expression, pId: string | undefined): boolean => {
-    while (ts.isParenthesizedExpression(ex)) ex = ex.expression;
+  const isValueOp = (rawEx: ts.Expression, pId: string | undefined): boolean => {
+    const ex = unwrapTs(rawEx);
     if (pId && ts.isPropertyAccessExpression(ex) && ts.isIdentifier(ex.expression) && ex.expression.text === pId) return true;
     if (ts.isStringLiteral(ex) || ts.isNumericLiteral(ex) || ts.isNoSubstitutionTemplateLiteral(ex)) return true;
     if (ex.kind === ts.SyntaxKind.TrueKeyword || ex.kind === ts.SyntaxKind.FalseKeyword) return true;
     return ts.isPrefixUnaryExpression(ex) && ex.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(ex.operand);
   };
   const pushUnique = (arr: string[], val: string) => { if (!arr.includes(val)) arr.push(val); };
-  const collectAccess = (ex: ts.Expression, tm: Map<string, number>, pId: string | undefined, joinIdx?: number): void => {
-    while (ts.isParenthesizedExpression(ex)) ex = ex.expression;
+  const collectAccess = (rawEx: ts.Expression, tm: Map<string, number>, pId: string | undefined, joinIdx?: number): void => {
+    const ex = unwrapTs(rawEx);
     if (ts.isBinaryExpression(ex)) {
       const op = ex.operatorToken.kind;
       if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
@@ -696,7 +920,7 @@ export async function compileLinqMappedModule(input: {
         collectAccess(ex.right, tm, pId, joinIdx);
         return;
       }
-      if (ex.left.kind === ts.SyntaxKind.NullKeyword || ex.right.kind === ts.SyntaxKind.NullKeyword) return;
+      if (unwrapTs(ex.left).kind === ts.SyntaxKind.NullKeyword || unwrapTs(ex.right).kind === ts.SyntaxKind.NullKeyword) return;
       const lc = resolveTblField(ex.left, tm);
       const rc = resolveTblField(ex.right, tm);
       if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken) {
@@ -745,7 +969,7 @@ export async function compileLinqMappedModule(input: {
         }
       } else if (ex.expression.name.text === "includes" && ex.arguments[0]) {
         const tc = resolveTblField(ex.arguments[0], tm);
-        const recv = ex.expression.expression;
+        const recv = unwrapTs(ex.expression.expression);
         const isParamArr = Boolean(pId && ts.isPropertyAccessExpression(recv) && ts.isIdentifier(recv.expression) && recv.expression.text === pId);
         if (tc && !tc.array && (isParamArr || ts.isArrayLiteralExpression(recv))) {
           accessAccs[tc.ti]!.predicateLine ??= tc.line;
@@ -755,9 +979,98 @@ export async function compileLinqMappedModule(input: {
     }
   };
 
+  const buildCursorPredicate = (
+    isBefore: boolean,
+    pos: number,
+    len: number,
+    cArgs: readonly ts.Expression[],
+    cLine: number,
+  ): string | undefined => {
+    if (orderKeys.length === 0) {
+      diags.push(makeDiag(input.content, pos, len, 4108, `Keyset cursor .${isBefore ? "beforeCursor" : "afterCursor"}() requires a preceding .orderBy(...) sort key.`, input.positionEncoding));
+      return undefined;
+    }
+    const concrete: Array<{ ti: number; field: ModelField; sqlExpr: string; isDesc: boolean }> = [];
+    for (const ok of orderKeys) {
+      if (ok.tableIdx === undefined || !ok.field) {
+        diags.push(makeDiag(input.content, pos, len, 4108, "Keyset cursor pagination requires concrete model column sort keys.", input.positionEncoding));
+        return undefined;
+      }
+      concrete.push({ ti: ok.tableIdx, field: ok.field, sqlExpr: ok.sqlExpr, isDesc: ok.isDesc });
+    }
+    for (const ck of concrete) {
+      const dir = ck.isDesc ? "DESC" : "ASC";
+      accessAccs[ck.ti]!.cursorLine ??= cLine;
+      if (!accessAccs[ck.ti]!.keysetCursorColumns.some((o) => o.column === ck.field.column)) {
+        accessAccs[ck.ti]!.keysetCursorColumns.push({ column: ck.field.column, direction: dir, line: cLine });
+      }
+    }
+    const slots: string[] = [];
+    const arg0 = cArgs[0];
+    if (arg0) {
+      if (!ts.isArrowFunction(arg0)) {
+        diags.push(makeDiag(input.content, arg0.getStart(sf), arg0.getWidth(sf), 4108, "Cursor selector must be an arrow function.", input.positionEncoding));
+        return undefined;
+      }
+      const p0 = arg0.parameters[0];
+      const pId = p0 && ts.isIdentifier(p0.name) ? p0.name.text : undefined;
+      const body = arrowBodyExpr(arg0);
+      if (!body) return undefined;
+      const emptyMap = new Map<string, number>();
+      if (ts.isObjectLiteralExpression(body)) {
+        const byKey = new Map<string, ts.Expression>();
+        for (const prop of body.properties) {
+          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) byKey.set(prop.name.text, prop.initializer);
+        }
+        for (const ck of concrete) {
+          const val = byKey.get(ck.field.name) ?? byKey.get(ck.field.column);
+          if (!val) {
+            diags.push(makeDiag(input.content, body.getStart(sf), body.getWidth(sf), 4108, `Keyset cursor object is missing sort key "${ck.field.name}".`, input.positionEncoding));
+            return undefined;
+          }
+          slots.push(trExpr(val, emptyMap, pId, fieldTs(ck.field, false)));
+        }
+      } else if (ts.isArrayLiteralExpression(body)) {
+        if (body.elements.length !== concrete.length) {
+          diags.push(makeDiag(input.content, body.getStart(sf), body.getWidth(sf), 4108, `Keyset cursor tuple length mismatch.`, input.positionEncoding));
+          return undefined;
+        }
+        body.elements.forEach((el, idx) => {
+          slots.push(trExpr(el, emptyMap, pId, fieldTs(concrete[idx]!.field, false)));
+        });
+      } else {
+        if (concrete.length !== 1) {
+          diags.push(makeDiag(input.content, body.getStart(sf), body.getWidth(sf), 4108, "Multi-column .orderBy requires an object or tuple cursor selector.", input.positionEncoding));
+          return undefined;
+        }
+        slots.push(trExpr(body, emptyMap, pId, fieldTs(concrete[0]!.field, false)));
+      }
+    } else {
+      const pfx = isBefore ? "before" : "after";
+      for (const ck of concrete) {
+        const pName = `${pfx}${ck.field.name.charAt(0).toUpperCase()}${ck.field.name.slice(1)}`;
+        slots.push(`$${String(regParam(pName, pos, fieldTs(ck.field, false)))}`);
+      }
+    }
+    const ops = concrete.map((ck) => ((!ck.isDesc && !isBefore) || (ck.isDesc && isBefore) ? ">" : "<"));
+    if (concrete.length === 1) return `(${concrete[0]!.sqlExpr} ${ops[0]!} ${slots[0]!})`;
+    if (ops.every((op) => op === ops[0])) {
+      return `((${concrete.map((c) => c.sqlExpr).join(", ")}) ${ops[0]!} (${slots.join(", ")}))`;
+    }
+    const disjuncts = concrete.map((ck, i) => {
+      const conj: string[] = [];
+      for (let j = 0; j < i; j += 1) conj.push(`(${concrete[j]!.sqlExpr} = ${slots[j]!})`);
+      conj.push(`(${ck.sqlExpr} ${ops[i]!} ${slots[i]!})`);
+      return conj.length === 1 ? conj[0]! : `(${conj.join(" AND ")})`;
+    });
+    return `(${disjuncts.join(" OR ")})`;
+  };
+
   for (const st of stages) {
-    if (["delete", "update", "insert"].includes(st.method)) {
+    if (["delete", "update", "insert", "upsert", "drop", "truncate", "executeRaw"].includes(st.method)) {
       diags.push(makeDiag(input.content, st.pos, st.method.length, 4105, `Mutating .${st.method}() forbidden in .linq.`, input.positionEncoding));
+    } else if (st.method === "distinct") {
+      distinct = true;
     } else if (st.method === "leftJoin" || st.method === "join" || st.method === "innerJoin") {
       const isLeft = st.method === "leftJoin";
       const mName = st.args[0] && ts.isStringLiteral(st.args[0]) ? st.args[0].text : "";
@@ -775,92 +1088,288 @@ export async function compileLinqMappedModule(input: {
         joinEqColumns: [],
         whereEqColumns: [],
         whereRangeColumns: [],
+        groupByColumns: [],
         orderByColumns: [],
+        keysetCursorColumns: [],
       });
       const fn = st.args[1];
-      if (fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) {
-        const tm = new Map<string, number>();
-        fn.parameters.forEach((p, idx) => { if (ts.isIdentifier(p.name) && idx < bound.length) tm.set(p.name.text, idx); });
-        collectAccess(fn.body, tm, undefined, joinedIdx);
-        joins.push(`${isLeft ? "LEFT JOIN" : "INNER JOIN"} "${jm.schema}"."${jm.table}" AS "${alias}" ON ${trExpr(fn.body, tm, undefined)}`);
+      if (fn && ts.isArrowFunction(fn)) {
+        const body = arrowBodyExpr(fn);
+        if (body) {
+          const tm = new Map<string, number>();
+          fn.parameters.forEach((p, idx) => { if (ts.isIdentifier(p.name) && idx < bound.length) tm.set(p.name.text, idx); });
+          const pLast = fn.parameters.length > bound.length ? fn.parameters[fn.parameters.length - 1] : undefined;
+          const pId = pLast && ts.isIdentifier(pLast.name) ? pLast.name.text : undefined;
+          collectAccess(body, tm, pId, joinedIdx);
+          joins.push(`${isLeft ? "LEFT JOIN" : "INNER JOIN"} "${jm.schema}"."${jm.table}" AS "${alias}" ON ${trExpr(body, tm, pId)}`);
+        }
       }
     } else if (st.method === "where") {
       const fn = st.args[0];
-      if (fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) {
-        const tm = new Map<string, number>();
-        const tArity = Math.min(bound.length, fn.parameters.length > bound.length ? bound.length : fn.parameters.length);
-        fn.parameters.slice(0, tArity).forEach((p, idx) => { if (ts.isIdentifier(p.name)) tm.set(p.name.text, idx); });
-        const pNode = fn.parameters[bound.length];
-        const pId = pNode && ts.isIdentifier(pNode.name) ? pNode.name.text : undefined;
-        collectAccess(fn.body, tm, pId);
-        wheres.push(trExpr(fn.body, tm, pId));
-      }
-    } else if (st.method === "orderBy" || st.method === "orderByDesc" || st.method === "thenBy" || st.method === "thenByDesc") {
-      const fn = st.args[0];
-      if (fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) {
-        const tm = new Map<string, number>();
-        fn.parameters.forEach((p, idx) => { if (ts.isIdentifier(p.name) && idx < bound.length) tm.set(p.name.text, idx); });
-        const dir = st.method === "orderByDesc" || st.method === "thenByDesc" || (st.args[1] && ts.isStringLiteral(st.args[1]) && st.args[1].text.toLowerCase() === "desc") ? "DESC" : "ASC";
-        const tc = resolveTblField(fn.body, tm);
-        if (tc && !tc.array && !accessAccs[tc.ti]!.orderByColumns.some((o) => o.column === tc.col)) {
-          const stLine = lineOfPos(st.pos);
-          accessAccs[tc.ti]!.sortLine ??= stLine;
-          accessAccs[tc.ti]!.orderByColumns.push({ column: tc.col, direction: dir, line: stLine });
+      if (fn && ts.isArrowFunction(fn)) {
+        const body = arrowBodyExpr(fn);
+        if (body) {
+          const tm = new Map<string, number>();
+          const tArity = Math.min(bound.length, fn.parameters.length > bound.length ? bound.length : fn.parameters.length);
+          fn.parameters.slice(0, tArity).forEach((p, idx) => { if (ts.isIdentifier(p.name)) tm.set(p.name.text, idx); });
+          const pNode = fn.parameters[bound.length];
+          const pId = pNode && ts.isIdentifier(pNode.name) ? pNode.name.text : undefined;
+          collectAccess(body, tm, pId);
+          wheres.push(trExpr(body, tm, pId));
         }
-        orders.push(`${trExpr(fn.body, tm, undefined)} ${dir}`);
       }
-    } else if ((st.method === "limit" || st.method === "take") && st.args[0] && ts.isNumericLiteral(st.args[0])) {
-      limitSql = st.args[0].text;
-    } else if (st.method === "select") {
-      hasSelect = true;
+    } else if (st.method === "groupBy") {
+      const stLine = lineOfPos(st.pos);
       const fn = st.args[0];
       if (fn && ts.isArrowFunction(fn)) {
-        let body: ts.Expression | undefined = ts.isBlock(fn.body) ? undefined : fn.body;
-        while (body && ts.isParenthesizedExpression(body)) body = body.expression;
+        const body = arrowBodyExpr(fn);
         const tm = new Map<string, number>();
         fn.parameters.forEach((p, idx) => { if (ts.isIdentifier(p.name) && idx < bound.length) tm.set(p.name.text, idx); });
         if (body && ts.isObjectLiteralExpression(body)) {
           for (const prop of body.properties) {
             if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+              const tc = resolveTblField(prop.initializer, tm);
+              if (tc) {
+                const sqlCol = `"${bound[tc.ti]!.alias}"."${tc.col}"`;
+                if (!tc.array) {
+                  accessAccs[tc.ti]!.groupLine ??= stLine;
+                  pushUnique(accessAccs[tc.ti]!.groupByColumns, tc.col);
+                }
+                groupedColSet.add(`${String(tc.ti)}:${tc.col}`);
+                pushUnique(groupClauses, sqlCol);
+                groupKeys.push({ keyProp: prop.name.text, tableIdx: tc.ti, field: tc.field, sqlExpr: sqlCol, tsType: fieldTs(tc.field, bound[tc.ti]!.left) });
+              }
+            }
+          }
+        } else if (body) {
+          const tc = resolveTblField(body, tm);
+          if (tc) {
+            const sqlCol = `"${bound[tc.ti]!.alias}"."${tc.col}"`;
+            if (!tc.array) {
+              accessAccs[tc.ti]!.groupLine ??= stLine;
+              pushUnique(accessAccs[tc.ti]!.groupByColumns, tc.col);
+            }
+            groupedColSet.add(`${String(tc.ti)}:${tc.col}`);
+            pushUnique(groupClauses, sqlCol);
+            groupKeys.push({ tableIdx: tc.ti, field: tc.field, sqlExpr: sqlCol, tsType: fieldTs(tc.field, bound[tc.ti]!.left) });
+          } else {
+            diags.push(makeDiag(input.content, body.getStart(sf), body.getWidth(sf), 4104, "`.groupBy(...)` must select model column(s).", input.positionEncoding));
+          }
+        }
+      }
+    } else if (st.method === "having") {
+      if (groupClauses.length === 0) {
+        diags.push(makeDiag(input.content, st.pos, st.method.length, 4107, "`.having(...)` requires a preceding `.groupBy(...)` clause.", input.positionEncoding));
+        continue;
+      }
+      const fn = st.args[0];
+      if (fn && ts.isArrowFunction(fn)) {
+        const body = arrowBodyExpr(fn);
+        if (body) {
+          const tm = new Map<string, number>();
+          const tLen = bound.length;
+          fn.parameters.slice(0, tLen).forEach((p, idx) => { if (ts.isIdentifier(p.name)) tm.set(p.name.text, idx); });
+          const pNames = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : ""));
+          let gIdent: string | undefined;
+          let pId: string | undefined;
+          if (pNames.length >= tLen + 2) {
+            gIdent = pNames[tLen];
+            pId = pNames[tLen + 1];
+          } else if (pNames.length === tLen + 1) {
+            const extra = pNames[tLen]!;
+            if (usesIdentAsGroupHelper(body, extra)) gIdent = extra;
+            else pId = extra;
+          }
+          havings.push(trExpr(body, tm, pId, undefined, { gIdent, enforceGrouped: true, allowAgg: true }));
+        }
+      }
+    } else if (st.method === "orderBy" || st.method === "orderByDesc" || st.method === "thenBy" || st.method === "thenByDesc") {
+      const fn = st.args[0];
+      if (fn && ts.isArrowFunction(fn)) {
+        const body = arrowBodyExpr(fn);
+        if (body) {
+          const tm = new Map<string, number>();
+          const tLen = bound.length;
+          fn.parameters.slice(0, tLen).forEach((p, idx) => { if (ts.isIdentifier(p.name)) tm.set(p.name.text, idx); });
+          const gNode = fn.parameters[tLen];
+          const gIdent = gNode && ts.isIdentifier(gNode.name) ? gNode.name.text : undefined;
+          const isDesc = st.method === "orderByDesc" || st.method === "thenByDesc"
+            || Boolean(st.args[1] && ts.isStringLiteral(st.args[1]) && st.args[1].text.toLowerCase() === "desc");
+          const dir = isDesc ? "DESC" : "ASC";
+          const stLine = lineOfPos(st.pos);
+          const tc = resolveTblField(body, tm);
+          if (tc && !tc.array && !accessAccs[tc.ti]!.orderByColumns.some((o) => o.column === tc.col)) {
+            accessAccs[tc.ti]!.sortLine ??= stLine;
+            accessAccs[tc.ti]!.orderByColumns.push({ column: tc.col, direction: dir, line: stLine });
+          }
+          const gk = resolveGroupKeyRef(body, gIdent);
+          let colSql: string;
+          if (gk) {
+            if (gk.tableCol) {
+              const [tiStr, gCol] = gk.tableCol.split(":");
+              const gTi = Number(tiStr);
+              if (gCol && !accessAccs[gTi]!.orderByColumns.some((o) => o.column === gCol)) {
+                accessAccs[gTi]!.sortLine ??= stLine;
+                accessAccs[gTi]!.orderByColumns.push({ column: gCol, direction: dir, line: stLine });
+              }
+            }
+            colSql = gk.sql;
+          } else {
+            colSql = trExpr(body, tm, undefined, undefined, { gIdent, enforceGrouped: groupClauses.length > 0, allowAgg: true });
+          }
+          orderKeys.push({
+            ...(tc ? { tableIdx: tc.ti, field: tc.field } : {}),
+            sqlExpr: colSql,
+            isDesc,
+          });
+          orders.push(`${colSql} ${dir}`);
+        }
+      }
+    } else if (st.method === "afterCursor" || st.method === "beforeCursor") {
+      hasCursor = true;
+      const isBefore = st.method === "beforeCursor";
+      const cLine = lineOfPos(st.pos);
+      if (orderKeys.length === 0) {
+        deferredCursors.push({ isBefore, pos: st.pos, len: st.method.length, args: st.args, line: cLine });
+      } else {
+        const pred = buildCursorPredicate(isBefore, st.pos, st.method.length, st.args, cLine);
+        if (pred) wheres.push(pred);
+      }
+    } else if (st.method === "limit" || st.method === "take" || st.method === "offset" || st.method === "skip") {
+      const isLim = st.method === "limit" || st.method === "take";
+      if (!isLim) offsetSpan = { pos: st.pos, len: st.method.length };
+      const arg0 = st.args[0];
+      if (arg0 && ts.isNumericLiteral(arg0)) {
+        if (isLim) limitSql = arg0.text;
+        else offsetSql = arg0.text;
+      } else if (arg0 && ts.isArrowFunction(arg0)) {
+        const body = arrowBodyExpr(arg0);
+        const p0 = arg0.parameters[0];
+        const pId = p0 && ts.isIdentifier(p0.name) ? p0.name.text : undefined;
+        if (body) {
+          const slotSql = trExpr(body, new Map(), pId, "number");
+          if (isLim) limitSql = slotSql;
+          else offsetSql = slotSql;
+        }
+      }
+    } else if (st.method === "select") {
+      hasSelect = true;
+      const fn = st.args[0];
+      if (fn && ts.isArrowFunction(fn)) {
+        const body = arrowBodyExpr(fn);
+        const tm = new Map<string, number>();
+        const tLen = bound.length;
+        fn.parameters.slice(0, tLen).forEach((p, idx) => { if (ts.isIdentifier(p.name)) tm.set(p.name.text, idx); });
+        const gNode = fn.parameters[tLen];
+        const gIdent = gNode && ts.isIdentifier(gNode.name) ? gNode.name.text : undefined;
+        const opts: JsTrOpts = { gIdent, enforceGrouped: groupClauses.length > 0, allowAgg: true };
+        if (body && ts.isObjectLiteralExpression(body)) {
+          cols.length = 0;
+          for (const prop of body.properties) {
+            if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
               const outAlias = prop.name.text;
-              let colTs = "unknown";
-              if (ts.isPropertyAccessExpression(prop.initializer) && ts.isIdentifier(prop.initializer.expression)) {
-                const ti = tm.get(prop.initializer.expression.text);
-                const initFieldName = prop.initializer.name.text;
-                if (ti !== undefined) {
-                  const b = bound[ti]!;
-                  const f = b.model.fields.find((x) => !x.ignored && x.kind !== "relation" && (x.name === initFieldName || x.column === initFieldName));
-                  if (f) colTs = fieldTs(f, b.left);
+              const init = unwrapTs(prop.initializer);
+              const gk = resolveGroupKeyRef(init, gIdent);
+              if (gk) {
+                cols.push({
+                  alias: outAlias,
+                  sql: `${gk.sql} AS "${outAlias}"`,
+                  tsType: gk.tsType,
+                  origStart: prop.name.getStart(sf),
+                  ...(gk.tableCol ? { tableCol: gk.tableCol } : {}),
+                });
+                continue;
+              }
+              if (ts.isCallExpression(init)) {
+                const agg = matchAggCall(init, gIdent);
+                if (agg) {
+                  const res = trAggCall(init, agg, tm, undefined, opts);
+                  cols.push({
+                    alias: outAlias,
+                    sql: `${res.sql} AS "${outAlias}"`,
+                    tsType: res.tsType,
+                    origStart: prop.name.getStart(sf),
+                  });
+                  continue;
                 }
               }
+              const tc = resolveTblField(init, tm);
+              const colTs = tc ? fieldTs(tc.field, bound[tc.ti]!.left) : "unknown";
               cols.push({
                 alias: outAlias,
-                sql: `${trExpr(prop.initializer, tm, undefined)} AS "${outAlias}"`,
+                sql: `${trExpr(init, tm, undefined, undefined, opts)} AS "${outAlias}"`,
                 tsType: colTs,
                 origStart: prop.name.getStart(sf),
+                ...(tc ? { tableCol: `${String(tc.ti)}:${tc.col}` } : {}),
               });
             }
           }
+          selectSawAggregate = Boolean(opts.sawAgg);
         }
+      }
+    } else {
+      diags.push(makeDiag(input.content, st.pos, st.method.length, 4104, `Unknown .linq query operator .${st.method}().`, input.positionEncoding));
+    }
+  }
+
+  for (const dc of deferredCursors) {
+    const pred = buildCursorPredicate(dc.isBefore, dc.pos, dc.len, dc.args, dc.line);
+    if (pred) wheres.push(pred);
+  }
+  if (hasCursor && offsetSpan) {
+    diags.push(makeDiag(input.content, offsetSpan.pos, offsetSpan.len, 4108, "Keyset cursor pagination cannot be combined with .offset() / .skip().", input.positionEncoding));
+  }
+  if (selectSawAggregate && groupClauses.length === 0) {
+    for (const c of cols) {
+      if (c.tableCol !== undefined) {
+        diags.push(makeDiag(input.content, c.origStart ?? 0, c.alias.length, 4107, `Projected column "${c.alias}" cannot be mixed with aggregates without .groupBy(...).`, input.positionEncoding));
       }
     }
   }
 
   if (!hasSelect) {
-    for (const f of baseModel.fields) {
-      if (!f.ignored && f.kind !== "relation") {
-        cols.push({ alias: f.name, sql: `"t0"."${f.column}" AS "${f.name}"`, tsType: fieldTs(f, false) });
+    if (groupKeys.length > 0) {
+      for (const gk of groupKeys) {
+        const alias = gk.keyProp ?? gk.field.name;
+        cols.push({
+          alias,
+          sql: `${gk.sqlExpr} AS "${alias}"`,
+          tsType: gk.tsType,
+          tableCol: `${String(gk.tableIdx)}:${gk.field.column}`,
+        });
+      }
+    } else {
+      for (const f of baseModel.fields) {
+        if (!f.ignored && f.kind !== "relation") {
+          cols.push({ alias: f.name, sql: `"t0"."${f.column}" AS "${f.name}"`, tsType: fieldTs(f, false), tableCol: `0:${f.column}` });
+        }
+      }
+    }
+  }
+
+  if (distinct && groupClauses.length === 0 && hasSelect && !selectSawAggregate) {
+    const dtc = cols.map((c) => c.tableCol).filter((x): x is string => Boolean(x));
+    if (dtc.length > 0 && dtc.length === cols.length && dtc.length <= 3) {
+      const firstTi = Number(dtc[0]!.split(":")[0]);
+      if (dtc.every((x) => Number(x.split(":")[0]) === firstTi)) {
+        for (const item of dtc) {
+          const colName = item.split(":")[1]!;
+          pushUnique(accessAccs[firstTi]!.groupByColumns, colName);
+        }
       }
     }
   }
 
   const sqlParts = [
-    `SELECT ${cols.map((c) => c.sql).join(", ") || "1"}`,
+    `${distinct ? "SELECT DISTINCT" : "SELECT"} ${cols.map((c) => c.sql).join(", ") || "1"}`,
     `FROM "${baseModel.schema}"."${baseModel.table}" AS "t0"`,
     ...joins,
     ...(wheres.length > 0 ? [`WHERE ${wheres.join(" AND ")}`] : []),
+    ...(groupClauses.length > 0 ? [`GROUP BY ${groupClauses.join(", ")}`] : []),
+    ...(havings.length > 0 ? [`HAVING ${havings.join(" AND ")}`] : []),
     ...(orders.length > 0 ? [`ORDER BY ${orders.join(", ")}`] : []),
     ...(limitSql ? [`LIMIT ${limitSql}`] : []),
+    ...(offsetSql ? [`OFFSET ${offsetSql}`] : []),
   ];
   const compiledSql = sqlParts.join("\n");
   const normalizedSql = normalizeSqlForPrepareHash(compiledSql);
@@ -934,9 +1443,12 @@ export async function compileLinqMappedModule(input: {
       joinEqColumns: acc.joinEqColumns,
       whereEqColumns: acc.whereEqColumns,
       whereRangeColumns: acc.whereRangeColumns,
+      ...(acc.groupByColumns.length > 0 ? { groupByColumns: acc.groupByColumns } : {}),
       orderByColumns: acc.orderByColumns,
+      ...(acc.keysetCursorColumns.length > 0 ? { keysetCursorColumns: acc.keysetCursorColumns } : {}),
+      ...(distinct && !acc.isJoined ? { hasDistinct: true } : {}),
       hasLimit,
-      line: acc.predicateLine ?? acc.sortLine ?? acc.joinLine ?? acc.declLine,
+      line: acc.cursorLine ?? acc.groupLine ?? acc.predicateLine ?? acc.sortLine ?? acc.joinLine ?? acc.declLine,
     };
   });
   return {

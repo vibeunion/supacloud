@@ -34,7 +34,9 @@ export interface SqlTableAccessPathAst {
   readonly joinEqColumns: readonly string[];
   readonly whereEqColumns: readonly string[];
   readonly whereRangeColumns: readonly string[];
+  readonly groupByColumns?: readonly string[];
   readonly orderByColumns: readonly SqlOrderByColumnAst[];
+  readonly hasDistinct?: boolean;
   readonly hasLimit: boolean;
   readonly line: number;
 }
@@ -173,11 +175,13 @@ interface BoundSelectTableAcc {
   readonly isJoined: boolean;
   readonly declLine: number;
   predicateLine?: number;
+  groupLine?: number;
   sortLine?: number;
   joinLine?: number;
   readonly joinEqColumns: string[];
   readonly whereEqColumns: string[];
   readonly whereRangeColumns: string[];
+  readonly groupByColumns: string[];
   readonly orderByColumns: SqlOrderByColumnAst[];
 }
 
@@ -430,6 +434,7 @@ export function extractSqlSelectAccessPathsAst(input: {
         joinEqColumns: [],
         whereEqColumns: [],
         whereRangeColumns: [],
+        groupByColumns: [],
         orderByColumns: [],
       });
       aliasMap.set(alias.toLowerCase(), bIdx);
@@ -552,6 +557,29 @@ export function extractSqlSelectAccessPathsAst(input: {
     for (const col of stmt.columns ?? []) {
       walkNestedSubqueries(col.expr, cteNames, combinedAliases);
     }
+    if (stmt.having) {
+      walkNestedSubqueries(stmt.having, cteNames, combinedAliases);
+    }
+
+    for (const gb of stmt.groupBy ?? []) {
+      const resolved = resolveColRef(gb, bound, aliasMap, normalizedSql, baseLine);
+      if (resolved && !resolved.array) {
+        bound[resolved.ti]!.groupLine ??= resolved.line;
+        pushUnique(bound[resolved.ti]!.groupByColumns, resolved.col);
+      }
+    }
+
+    const isDistinct = stmt.distinct === "distinct";
+    if (isDistinct && (stmt.groupBy ?? []).length === 0 && (stmt.columns ?? []).length >= 1 && (stmt.columns ?? []).length <= 3) {
+      const distinctCols = (stmt.columns ?? []).map((c) => resolveColRef(c.expr, bound, aliasMap, normalizedSql, baseLine));
+      const firstTi = distinctCols[0]?.ti;
+      if (firstTi !== undefined && distinctCols.every((d) => d !== undefined && d.ti === firstTi && !d.array)) {
+        for (const d of distinctCols) {
+          bound[firstTi]!.groupLine ??= d!.line;
+          pushUnique(bound[firstTi]!.groupByColumns, d!.col);
+        }
+      }
+    }
 
     const orderItems: readonly OrderByStatement[] = stmt.orderBy ?? [];
     if (orderItems.length > 0 && bound.length > 0) {
@@ -586,6 +614,7 @@ export function extractSqlSelectAccessPathsAst(input: {
         acc.joinEqColumns.length === 0
         && acc.whereEqColumns.length === 0
         && acc.whereRangeColumns.length === 0
+        && acc.groupByColumns.length === 0
         && acc.orderByColumns.length === 0
       ) {
         continue;
@@ -599,9 +628,11 @@ export function extractSqlSelectAccessPathsAst(input: {
         joinEqColumns: acc.joinEqColumns,
         whereEqColumns: acc.whereEqColumns,
         whereRangeColumns: acc.whereRangeColumns,
+        ...(acc.groupByColumns.length > 0 ? { groupByColumns: acc.groupByColumns } : {}),
         orderByColumns: acc.orderByColumns,
+        ...(isDistinct && !acc.isJoined ? { hasDistinct: true } : {}),
         hasLimit,
-        line: acc.predicateLine ?? acc.sortLine ?? acc.joinLine ?? acc.declLine,
+        line: acc.groupLine ?? acc.predicateLine ?? acc.sortLine ?? acc.joinLine ?? acc.declLine,
       });
     }
   };

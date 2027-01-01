@@ -551,4 +551,202 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
 
     await lsp.dispose();
   });
+
+  test("compiles .linq groupBy/having aggregates (count/countDistinct/sum/min/max), distinct, and Keyset Cursor pagination with Rust/JS parity & live PGlite execution", async () => {
+    const root = await makeTempDir("sc-linq-groupby-cursor-");
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(join(root, "schema.zmodel"), SAMPLE_ZMODEL, "utf8");
+
+    const groupLinq = [
+      'from("OrderRecord")',
+      "  .where((o, p) => o.tenantId === p.tenantId)",
+      "  .groupBy((o) => ({ status: o.status, customerId: o.customerId }))",
+      "  .having((o, g, p) => g.count() >= p.minOrders && g.sum(o.totalCents) >= p.minRevenue)",
+      "  .orderByDesc((o, g) => g.sum(o.totalCents))",
+      "  .select((o, g) => ({",
+      "    status: g.key.status,",
+      "    customerId: o.customerId,",
+      "    orderCount: g.count(),",
+      "    distinctCustomers: g.countDistinct(o.customerId),",
+      "    totalRevenue: g.sum(o.totalCents),",
+      "    minOrderCents: g.min(o.totalCents),",
+      "    maxOrderCents: g.max(o.totalCents),",
+      "  }))",
+      "",
+    ].join("\n");
+
+    const cursorTupleLinq = [
+      'from("OrderRecord")',
+      "  .where((o, p) => o.tenantId === p.tenantId)",
+      "  .orderByDesc((o) => o.totalCents)",
+      "  .thenByDesc((o) => o.id)",
+      "  .afterCursor((p) => ({ totalCents: p.afterTotal, id: p.afterId }))",
+      "  .limit(2)",
+      "  .select((o) => ({ id: o.id, totalCents: o.totalCents }))",
+      "",
+    ].join("\n");
+
+    const mixedDirCursorLinq = [
+      'from("OrderRecord")',
+      "  .where((o, p) => o.tenantId === p.tenantId)",
+      "  .orderByDesc((o) => o.totalCents)",
+      "  .thenBy((o) => o.id)",
+      "  .afterCursor()",
+      "  .limit(2)",
+      "  .select((o) => ({ id: o.id, totalCents: o.totalCents }))",
+      "",
+    ].join("\n");
+
+    const distinctLinq = [
+      'from("OrderRecord")',
+      "  .where((o, p) => o.tenantId === p.tenantId)",
+      "  .distinct()",
+      "  .select((o) => ({ status: o.status }))",
+      "",
+    ].join("\n");
+
+    const groupFile = join(root, "src", "revenue-by-status.linq");
+    const cursorFile = join(root, "src", "orders-page.linq");
+    const mixedFile = join(root, "src", "orders-mixed-page.linq");
+    const distinctFile = join(root, "src", "distinct-statuses.linq");
+
+    const rustGroup = await compileSupaCloudMappedArtifact({ fileName: groupFile, content: groupLinq, projectRoot: root });
+    const rustCursor = await compileSupaCloudMappedArtifact({ fileName: cursorFile, content: cursorTupleLinq, projectRoot: root });
+    const rustMixed = await compileSupaCloudMappedArtifact({ fileName: mixedFile, content: mixedDirCursorLinq, projectRoot: root });
+    const rustDistinct = await compileSupaCloudMappedArtifact({ fileName: distinctFile, content: distinctLinq, projectRoot: root });
+
+    expect(rustGroup.diagnostics).toEqual([]);
+    expect(rustCursor.diagnostics).toEqual([]);
+    expect(rustMixed.diagnostics).toEqual([]);
+    expect(rustDistinct.diagnostics).toEqual([]);
+
+    expect(rustGroup.compiledSql).toContain('GROUP BY "t0"."status", "t0"."customer_id"');
+    expect(rustGroup.compiledSql).toContain('HAVING ((COUNT(*)::int >= $2) AND (SUM("t0"."total_cents")::double precision >= $3))');
+    expect(rustGroup.virtualTypeScript).toContain("readonly orderCount: number;");
+    expect(rustGroup.virtualTypeScript).toContain("readonly totalRevenue: number | null;");
+    expect(rustCursor.compiledSql).toContain('(("t0"."total_cents", "t0"."id") < ($2, $3))');
+    expect(rustMixed.compiledSql).toContain('(("t0"."total_cents" < $2) OR (("t0"."total_cents" = $2) AND ("t0"."id" > $3)))');
+    expect(rustMixed.virtualTypeScript).toContain("readonly afterTotalCents: number;");
+    expect(rustMixed.virtualTypeScript).toContain("readonly afterId: string;");
+    expect(rustDistinct.compiledSql).toContain('SELECT DISTINCT "t0"."status" AS "status"');
+
+    // JS fallback parity under SUPACLOUD_DISABLE_RUST_AST=1
+    process.env["SUPACLOUD_DISABLE_RUST_AST"] = "1";
+    clearRustAstEngineCache();
+    const jsGroup = await compileSupaCloudMappedArtifact({ fileName: groupFile, content: groupLinq, projectRoot: root });
+    const jsCursor = await compileSupaCloudMappedArtifact({ fileName: cursorFile, content: cursorTupleLinq, projectRoot: root });
+    const jsMixed = await compileSupaCloudMappedArtifact({ fileName: mixedFile, content: mixedDirCursorLinq, projectRoot: root });
+    const jsDistinct = await compileSupaCloudMappedArtifact({ fileName: distinctFile, content: distinctLinq, projectRoot: root });
+    expect(jsGroup.compiledSql).toBe(rustGroup.compiledSql);
+    expect(jsCursor.compiledSql).toBe(rustCursor.compiledSql);
+    expect(jsMixed.compiledSql).toBe(rustMixed.compiledSql);
+    expect(jsDistinct.compiledSql).toBe(rustDistinct.compiledSql);
+    delete process.env["SUPACLOUD_DISABLE_RUST_AST"];
+    clearRustAstEngineCache();
+
+    // Negative safety gates: ungrouped column (4107), cursor without orderBy (4108), cursor + offset (4108)
+    const badUngrouped = await compileSupaCloudMappedArtifact({
+      fileName: groupFile,
+      content: 'from("OrderRecord").groupBy((o) => o.status).select((o, g) => ({ status: o.status, leakedNote: o.note, cnt: g.count() }))\n',
+      projectRoot: root,
+    });
+    expect(badUngrouped.diagnostics.map((d) => d.code)).toContain(4107);
+
+    const badCursorNoOrder = await compileSupaCloudMappedArtifact({
+      fileName: cursorFile,
+      content: 'from("OrderRecord").afterCursor().limit(10)\n',
+      projectRoot: root,
+    });
+    expect(badCursorNoOrder.diagnostics.map((d) => d.code)).toContain(4108);
+
+    const badCursorWithOffset = await compileSupaCloudMappedArtifact({
+      fileName: cursorFile,
+      content: 'from("OrderRecord").orderBy((o) => o.id).afterCursor().offset(10)\n',
+      projectRoot: root,
+    });
+    expect(badCursorWithOffset.diagnostics.map((d) => d.code)).toContain(4108);
+
+    // Execute compiled .linq SQL directly against live embedded PostgreSQL 18 (PGlite)!
+    const pgliteCandidates = [
+      resolve(import.meta.dir, "../../supacloud-js/node_modules/@electric-sql/pglite/dist/index.js"),
+      resolve(import.meta.dir, "../../../../../packages/supacloud-js/node_modules/@electric-sql/pglite/dist/index.js"),
+    ];
+    const pgliteEntry = pgliteCandidates.find((p) => Bun.file(p).size > 0);
+    expect(pgliteEntry).toBeDefined();
+    const { PGlite } = (await import(pathToFileURL(pgliteEntry!).href)) as {
+      PGlite: new () => {
+        waitReady: Promise<void>;
+        exec: (sql: string) => Promise<void>;
+        query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
+        close: () => Promise<void>;
+      };
+    };
+    const pg = new PGlite();
+    await pg.waitReady;
+    try {
+      await pg.exec(`
+        CREATE TABLE public.orders (
+          id text PRIMARY KEY,
+          tenant_id text NOT NULL,
+          customer_id text NOT NULL,
+          status text NOT NULL,
+          total_cents integer NOT NULL,
+          note text
+        );
+        INSERT INTO public.orders (id, tenant_id, customer_id, status, total_cents) VALUES
+          ('ord_1', 't_1', 'c_1', 'paid', 5000),
+          ('ord_2', 't_1', 'c_1', 'paid', 3000),
+          ('ord_3', 't_1', 'c_1', 'paid', 3000),
+          ('ord_4', 't_1', 'c_2', 'paid', 2000),
+          ('ord_5', 't_1', 'c_3', 'draft', 9000);
+      `);
+
+      const aggRows = await pg.query<{
+        status: string;
+        customerId: string;
+        orderCount: number;
+        totalRevenue: number;
+        minOrderCents: number;
+        maxOrderCents: number;
+      }>(rustGroup.compiledSql!, ["t_1", 2, 10000]);
+      expect(aggRows.rows).toEqual([
+        {
+          status: "paid",
+          customerId: "c_1",
+          orderCount: 3,
+          distinctCustomers: 1,
+          totalRevenue: 11000,
+          minOrderCents: 3000,
+          maxOrderCents: 5000,
+        },
+      ]);
+
+      // Multi-page Keyset Cursor walk across tie-broken total_cents=3000 rows (`ord_3` -> `ord_2` -> `ord_4`)
+      const page1 = await pg.query<{ id: string; totalCents: number }>(
+        rustCursor.compiledSql!,
+        ["t_1", 999999, "zzzz"],
+      );
+      expect(page1.rows).toEqual([
+        { id: "ord_5", totalCents: 9000 },
+        { id: "ord_1", totalCents: 5000 },
+      ]);
+      const last1 = page1.rows[page1.rows.length - 1]!;
+      const page2 = await pg.query<{ id: string; totalCents: number }>(
+        rustCursor.compiledSql!,
+        ["t_1", last1.totalCents, last1.id],
+      );
+      expect(page2.rows).toEqual([
+        { id: "ord_3", totalCents: 3000 },
+        { id: "ord_2", totalCents: 3000 },
+      ]);
+      const last2 = page2.rows[page2.rows.length - 1]!;
+      const page3 = await pg.query<{ id: string; totalCents: number }>(
+        rustCursor.compiledSql!,
+        ["t_1", last2.totalCents, last2.id],
+      );
+      expect(page3.rows).toEqual([{ id: "ord_4", totalCents: 2000 }]);
+    } finally {
+      await pg.close();
+    }
+  });
 });

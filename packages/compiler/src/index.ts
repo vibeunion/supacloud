@@ -654,6 +654,9 @@ export type {
 } from "./aot-compat-lint";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
+  analyzePostgresExplainJson,
+  createPgQueryExplainExecutor,
+  explainPlanDegradationsToDiagnostics,
   extractStaticSqlQueriesFromSource,
   hashSqlQuery,
   normalizeSqlForPrepareHash,
@@ -663,7 +666,13 @@ export {
   verifySqlQueriesAgainstPostgres,
 } from "./sql-prepare-verify";
 export type {
+  CreatePgQueryExplainExecutorOptions,
+  PgExplainQueryableClient,
   RenderTypedSqlQueriesOptions,
+  SqlExplainAnalysisOptions,
+  SqlExplainIssueSummary,
+  SqlExplainPlanSummary,
+  SqlExplainResult,
   SqlPrepareCacheDocument,
   SqlPrepareCacheEntry,
   SqlPrepareColumnMeta,

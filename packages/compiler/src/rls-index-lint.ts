@@ -12,7 +12,16 @@ import {
   runRustAstBatchAsync,
   type RustLinqTableAccessPathDto,
 } from "./rust-ast-engine";
-import type { SqlPrepareQuerySpec } from "./sql-prepare-verify";
+import {
+  analyzePostgresExplainJson,
+  explainPlanDegradationsToDiagnostics,
+  hashSqlQuery,
+  type SqlExplainAnalysisOptions,
+  type SqlExplainPlanSummary,
+  type SqlPrepareCacheDocument,
+  type SqlPrepareExecutor,
+  type SqlPrepareQuerySpec,
+} from "./sql-prepare-verify";
 import {
   buildLinqCatalogRequest,
   compileLinqMappedModule,
@@ -635,11 +644,15 @@ export interface LintLinqQueryIndexesInput {
   readonly indexes?: readonly RlsIndexLintIndexInput[];
   readonly catalog?: LinqCatalogLike;
   readonly models?: readonly RlsIndexLintCatalogModelLike[];
+  readonly explainExecutor?: SqlPrepareExecutor;
+  readonly prepareCache?: SqlPrepareCacheDocument;
+  readonly explainOptions?: SqlExplainAnalysisOptions;
   readonly strict?: boolean;
 }
 
 interface NormalizedTableIndex {
   readonly columns: readonly string[];
+  readonly directions?: readonly ("ASC" | "DESC")[];
   readonly method: string;
   readonly unique: boolean;
 }
@@ -667,13 +680,21 @@ function collectIndexesAndColumnFieldMaps(input: {
   const indexesByTable = new Map<string, NormalizedTableIndex[]>();
   const columnToFieldByTable = new Map<string, Map<string, string>>();
 
-  const pushIdx = (schema: string | undefined, table: string, columns: readonly string[], method?: string, unique = false): void => {
+  const pushIdx = (
+    schema: string | undefined,
+    table: string,
+    columns: readonly string[],
+    method?: string,
+    unique = false,
+    directions?: readonly ("ASC" | "DESC")[],
+  ): void => {
     const cols = columns.map(normalizeIdent).filter(Boolean);
     if (cols.length === 0) return;
     const key = tableKey(schema, table);
     const list = indexesByTable.get(key) ?? [];
     list.push({
       columns: cols,
+      ...(directions && directions.length === cols.length ? { directions } : {}),
       method: (method ?? "btree").trim().toLowerCase() || "btree",
       unique,
     });
@@ -724,8 +745,8 @@ function collectIndexesAndColumnFieldMaps(input: {
     const uniqueIndexNames = extractUniqueIndexNamesFromSql(input.indexSql);
     const parsed = parseSqlDdlForRlsLint(input.indexSql);
     for (const idx of parsed.indexes) {
-      const isNamedUnique = Boolean(idx.name && uniqueIndexNames.has(normalizeIdent(idx.name)));
-      pushIdx(idx.schema, idx.table, idx.columns, idx.method, isNamedUnique);
+      const isNamedUnique = Boolean(idx.unique) || Boolean(idx.name && uniqueIndexNames.has(normalizeIdent(idx.name)));
+      pushIdx(idx.schema, idx.table, idx.columns, idx.method, isNamedUnique, idx.directions);
     }
   }
 
@@ -744,34 +765,86 @@ function dedupeNormalized(cols: readonly string[], exclude?: ReadonlySet<string>
   return out;
 }
 
+function directionsCompatibleWithBtree(
+  idxDirections: readonly ("ASC" | "DESC")[] | undefined,
+  startOffset: number,
+  sortCols: ReadonlyArray<{ readonly column: string; readonly direction: "ASC" | "DESC" }>,
+): boolean {
+  if (sortCols.length <= 1) return true;
+  const forward = sortCols.every((s, k) => (idxDirections?.[startOffset + k] ?? "ASC") === s.direction);
+  if (forward) return true;
+  return sortCols.every((s, k) => (idxDirections?.[startOffset + k] ?? "ASC") !== s.direction);
+}
+
 /**
- * Checks whether an existing PostgreSQL index satisfies a `.linq` table's `(Equality, Range, OrderBy)`
- * access path using B-tree E-S-R (Equality -> Sort -> Range) leftmost-prefix and Unique-Key short-circuit rules.
+ * Checks whether an existing PostgreSQL index satisfies a `.linq` / SQL table's
+ * `(Equality, GroupBy/Distinct, OrderBy/KeysetCursor, Range)` access path using B-tree
+ * E-S-R / E-G-S leftmost-prefix, directional scan parity, and Unique-Key short-circuit rules.
  */
 function indexCoversLinqAccessPath(
   idx: NormalizedTableIndex,
   eqCols: readonly string[],
   eqSet: ReadonlySet<string>,
+  groupCols: readonly string[],
+  groupSet: ReadonlySet<string>,
   rangeCols: readonly string[],
-  sortCols: ReadonlyArray<{ readonly column: string; readonly direction: string }>,
+  sortCols: ReadonlyArray<{ readonly column: string; readonly direction: "ASC" | "DESC" }>,
 ): boolean {
   const cols = idx.columns;
   if (cols.length === 0) return false;
 
-  // Unique-Key / Primary-Key Equality Short-Circuit: pinpoints at most 1 tuple (`rows=1`).
   if (idx.unique && (idx.method === "btree" || idx.method === "hash") && cols.every((c) => eqSet.has(c))) {
     return true;
   }
   if (idx.method === "hash") {
-    return eqCols.length === 1 && rangeCols.length === 0 && sortCols.length === 0 && cols[0] === eqCols[0];
+    return (
+      eqCols.length === 1
+      && groupCols.length === 0
+      && rangeCols.length === 0
+      && sortCols.length === 0
+      && cols[0] === eqCols[0]
+    );
   }
-  if (idx.method !== "btree") {
+  if (idx.method !== "btree" || cols.length < eqCols.length) {
     return false;
   }
-  if (cols.length < eqCols.length) return false;
 
   const eqPrefix = cols.slice(0, eqCols.length);
   if (new Set(eqPrefix).size !== eqCols.length || !eqPrefix.every((c) => eqSet.has(c))) {
+    return false;
+  }
+
+  if (groupCols.length > 0) {
+    const sortInGroup = sortCols.filter((s) => groupSet.has(s.column));
+    const sortOutsideGroup = sortCols.filter((s) => !groupSet.has(s.column));
+    if (sortOutsideGroup.length > 0) {
+      // Post-aggregation expression/aggregate sort cannot be satisfied by base-table index order,
+      // so verify base-table E-G-R grouping index coverage.
+    }
+    const groupSlice = cols.slice(eqCols.length, eqCols.length + groupCols.length);
+    const matchesGroupPrefix =
+      groupSlice.length === groupCols.length
+      && new Set(groupSlice).size === groupCols.length
+      && groupSlice.every((c) => groupSet.has(c))
+      && (sortInGroup.length === 0
+        || (sortInGroup.every((sc, k) => cols[eqCols.length + k] === sc.column)
+          && directionsCompatibleWithBtree(idx.directions, eqCols.length, sortInGroup)));
+
+    const rAfterGroup = rangeCols.filter((r) => !groupSet.has(r));
+    if (
+      matchesGroupPrefix
+      && (rAfterGroup.length === 0 || (cols.length > eqCols.length + groupCols.length && rAfterGroup.includes(cols[eqCols.length + groupCols.length]!)))
+    ) {
+      return true;
+    }
+    if (rangeCols.length > 0) {
+      const r0 = cols[eqCols.length];
+      if (!r0 || !rangeCols.includes(r0)) return false;
+      const gRem = groupCols.filter((g) => g !== r0);
+      const gRemSet = new Set(gRem);
+      const gSlice = cols.slice(eqCols.length + 1, eqCols.length + 1 + gRem.length);
+      return gSlice.length === gRem.length && new Set(gSlice).size === gRem.length && gSlice.every((c) => gRemSet.has(c));
+    }
     return false;
   }
 
@@ -783,27 +856,33 @@ function indexCoversLinqAccessPath(
   }
   const sCols = sortCols.map((s) => s.column);
   if (rangeCols.length === 0) {
-    return cols.length >= eqCols.length + sCols.length
-      && sCols.every((sc, k) => cols[eqCols.length + k] === sc);
+    return (
+      cols.length >= eqCols.length + sCols.length
+      && sCols.every((sc, k) => cols[eqCols.length + k] === sc)
+      && directionsCompatibleWithBtree(idx.directions, eqCols.length, sortCols)
+    );
   }
 
-  // Both Range and Sort present: accept canonical E-S-R `[...E, ...S, ...R_rem]` OR range-selective E-R-S `[...E, r, ...S_rem]`.
   const rRemaining = rangeCols.filter((r) => !sCols.includes(r));
   const matchesEsr =
     cols.length >= eqCols.length + sCols.length + (rRemaining.length > 0 ? 1 : 0)
     && sCols.every((sc, k) => cols[eqCols.length + k] === sc)
+    && directionsCompatibleWithBtree(idx.directions, eqCols.length, sortCols)
     && (rRemaining.length === 0 || rRemaining.includes(cols[eqCols.length + sCols.length]!));
   if (matchesEsr) return true;
 
   const nextCol = cols[eqCols.length];
   if (!nextCol || !rangeCols.includes(nextCol)) return false;
-  const sAfterRange = sCols.filter((sc) => sc !== nextCol);
-  return cols.length >= eqCols.length + 1 + sAfterRange.length
-    && sAfterRange.every((sc, k) => cols[eqCols.length + 1 + k] === sc);
+  const sortAfterRange = sortCols.filter((s) => s.column !== nextCol);
+  return (
+    cols.length >= eqCols.length + 1 + sortAfterRange.length
+    && sortAfterRange.every((s, k) => cols[eqCols.length + 1 + k] === s.column)
+    && directionsCompatibleWithBtree(idx.directions, eqCols.length + 1, sortAfterRange)
+  );
 }
 
 /**
- * Synchronously evaluates pre-extracted `.linq` table access plans against ZModel + SQL migration
+ * Synchronously evaluates pre-extracted `.linq` / SQL table access plans against ZModel + SQL migration
  * B-tree composite indexes and emits compile-time `SC4255` (`linq-missing-composite-index`) diagnostics.
  */
 export function evaluateLinqAccessPlanIndexes(
@@ -825,10 +904,15 @@ export function evaluateLinqAccessPlanIndexes(
 
       const eqCols = dedupeNormalized([...path.joinEqColumns, ...path.whereEqColumns]);
       const eqSet = new Set(eqCols);
+      const groupCols = dedupeNormalized(path.groupByColumns ?? [], eqSet);
+      const groupSet = new Set(groupCols);
+      const cursorSpecs = path.keysetCursorColumns ?? [];
+      const hasCursor = cursorSpecs.length > 0;
       const rangeCols = dedupeNormalized(path.whereRangeColumns, eqSet);
+
       const sortCols: Array<{ readonly column: string; readonly direction: "ASC" | "DESC" }> = [];
       const seenSort = new Set<string>();
-      for (const ob of path.orderByColumns) {
+      for (const ob of [...path.orderByColumns, ...cursorSpecs]) {
         const col = normalizeIdent(ob.column);
         if (!col || eqSet.has(col) || seenSort.has(col)) continue;
         seenSort.add(col);
@@ -838,29 +922,47 @@ export function evaluateLinqAccessPlanIndexes(
         });
       }
 
-      if (eqCols.length === 0 && rangeCols.length === 0 && sortCols.length === 0) {
+      if (eqCols.length === 0 && groupCols.length === 0 && rangeCols.length === 0 && sortCols.length === 0) {
         continue;
       }
 
       const tableIndexes = indexesByTable.get(key) ?? [];
-      if (tableIndexes.some((idx) => indexCoversLinqAccessPath(idx, eqCols, eqSet, rangeCols, sortCols))) {
+      if (tableIndexes.some((idx) => indexCoversLinqAccessPath(idx, eqCols, eqSet, groupCols, groupSet, rangeCols, sortCols))) {
         continue;
       }
 
-      const sCols = sortCols.map((s) => s.column);
-      const rRemaining = rangeCols.filter((r) => !sCols.includes(r));
-      const plainCols = [...eqCols, ...sCols, ...rRemaining];
-      const dedupeSig = `${query.file}:${String(path.line)}:${key}:(${plainCols.join(",")})`;
+      const sortDirMap = new Map(sortCols.map((s) => [s.column, s.direction]));
+      const sortInGroup = sortCols.filter((s) => groupSet.has(s.column)).map((s) => s.column);
+      const remGroup = groupCols.filter((g) => !sortInGroup.includes(g));
+      const sortOutsideGroup = sortCols.filter((s) => !groupSet.has(s.column)).map((s) => s.column);
+      const orderedMidCols = [...sortInGroup, ...remGroup, ...sortOutsideGroup];
+      const midSet = new Set(orderedMidCols);
+      const rRemaining = rangeCols.filter((r) => !midSet.has(r));
+      const plainCols = [...eqCols, ...orderedMidCols, ...rRemaining];
+
+      const dirSig = sortCols.map((s) => `${s.column}:${s.direction}`).join(",");
+      const dedupeSig = `${query.file}:${String(path.line)}:${key}:(${plainCols.join(",")}):[${dirSig}]`;
       if (seenPerQuery.has(dedupeSig)) continue;
       seenPerQuery.add(dedupeSig);
 
       const sqlColSpecs = [
         ...eqCols.map((c) => `"${c}"`),
-        ...sortCols.map((s) => (s.direction === "DESC" ? `"${s.column}" DESC` : `"${s.column}"`)),
+        ...orderedMidCols.map((c) => (sortDirMap.get(c) === "DESC" ? `"${c}" DESC` : `"${c}"`)),
         ...rRemaining.map((r) => `"${r}"`),
       ];
+      const activeOrderedDirs = orderedMidCols
+        .map((c) => sortDirMap.get(c))
+        .filter((d): d is "ASC" | "DESC" => d !== undefined);
+      const hasMixedSortDirections =
+        activeOrderedDirs.length >= 2 && new Set(activeOrderedDirs).size > 1;
+
       const colToField = columnToFieldByTable.get(key);
-      const canAutoFixZmodel = Boolean(effectiveZmodelFile && colToField && plainCols.every((c) => colToField.has(c)));
+      const canAutoFixZmodel = Boolean(
+        !hasMixedSortDirections
+        && effectiveZmodelFile
+        && colToField
+        && plainCols.every((c) => colToField.has(c)),
+      );
       const zmodelFields = plainCols.map((c) => colToField?.get(c) ?? c);
       const idxSuffix = isSqlQuery ? "sql" : "linq";
       const idxName = `idx_${table}_${plainCols.join("_")}_${idxSuffix}`.slice(0, 63);
@@ -872,13 +974,25 @@ export function evaluateLinqAccessPlanIndexes(
       const normWhereEq = dedupeNormalized(path.whereEqColumns);
       if (normJoinEq.length > 0) clauseParts.push(`JOIN ON (${normJoinEq.join(", ")})`);
       if (normWhereEq.length > 0) clauseParts.push(`WHERE = (${normWhereEq.join(", ")})`);
+      if (groupCols.length > 0) {
+        clauseParts.push(`${path.hasDistinct ? "SELECT DISTINCT" : "GROUP BY"} (${groupCols.join(", ")})`);
+      }
       if (rangeCols.length > 0) clauseParts.push(`WHERE range (${rangeCols.join(", ")})`);
       if (sortCols.length > 0) {
-        clauseParts.push(`ORDER BY (${sortCols.map((s) => `${s.column} ${s.direction}`).join(", ")})`);
+        clauseParts.push(
+          `${hasCursor ? "KEYSET CURSOR" : "ORDER BY"} (${sortCols.map((s) => `${s.column} ${s.direction}`).join(", ")})`,
+        );
       }
-      const indexLabel = plainCols.length >= 2 ? "covering B-tree composite index" : "leading B-tree index";
+      const indexLabel = hasMixedSortDirections
+        ? "directional B-tree composite index"
+        : plainCols.length >= 2
+          ? "covering B-tree composite index"
+          : "leading B-tree index";
       const queryOriginLabel = isSqlQuery ? "Read SQL query" : "LINQ query";
       const targetZmodelLabel = effectiveZmodelFile ?? "schema.zmodel";
+      const suggestion = hasMixedSortDirections
+        ? `Mixed ASC/DESC sort directions require a directional PostgreSQL B-tree index in migrations/*.sql: ${fixSql}`
+        : `Add ${zmodelAttr} to model ${path.modelName} in ${targetZmodelLabel}, or create a PostgreSQL B-tree index: ${fixSql}`;
 
       diagnostics.push({
         severity: input.strict ? "error" : "warn",
@@ -888,7 +1002,7 @@ export function evaluateLinqAccessPlanIndexes(
         file: query.file,
         line: path.line,
         message: `${queryOriginLabel} on ${schema}.${table} (${path.modelName}) executes ${clauseParts.join(" + ")} without a ${indexLabel} on (${plainCols.join(", ")}).`,
-        suggestion: `Add ${zmodelAttr} to model ${path.modelName} in ${targetZmodelLabel}, or create a PostgreSQL B-tree index: ${fixSql}`,
+        suggestion,
         ...(canAutoFixZmodel && effectiveZmodelFile
           ? {
               fix: {
@@ -995,10 +1109,17 @@ function toSqlAccessPlanModels(catalog: LinqCatalogLike | undefined): SqlAccessP
     }));
 }
 
+interface ExplainableQueryCandidate {
+  readonly file: string;
+  readonly line: number;
+  readonly sql: string;
+}
+
 export async function lintLinqQueryIndexes(
   input: LintLinqQueryIndexesInput,
 ): Promise<Diagnostic[]> {
   const queries: PrecompiledLinqAccessPlanInput[] = [...(input.precompiledQueries ?? [])];
+  const explainCandidates: ExplainableQueryCandidate[] = [];
   const linqFiles = input.linqFiles ?? [];
   const readSqlFiles = input.readSqlFiles ?? [];
   const sqlQueries = input.sqlQueries ?? [];
@@ -1014,8 +1135,17 @@ export async function lintLinqQueryIndexes(
           extractedViaBatch = true;
           for (const item of batchOut) {
             const cm = item.contentMap;
-            if (cm && cm.diagnostics.length === 0 && cm.queryAccessPlan && cm.queryAccessPlan.length > 0) {
-              queries.push({ file: item.file, queryAccessPlan: cm.queryAccessPlan, sourceKind: "linq" });
+            if (cm && cm.diagnostics.length === 0) {
+              if (cm.queryAccessPlan && cm.queryAccessPlan.length > 0) {
+                queries.push({ file: item.file, queryAccessPlan: cm.queryAccessPlan, sourceKind: "linq" });
+              }
+              if (cm.compiledSql) {
+                explainCandidates.push({
+                  file: item.file,
+                  line: cm.queryAccessPlan?.[0]?.line ?? 1,
+                  sql: cm.compiledSql,
+                });
+              }
             }
           }
         }
@@ -1028,30 +1158,39 @@ export async function lintLinqQueryIndexes(
             catalog: effectiveCatalog,
             positionEncoding: "utf-16",
           });
-          if (out.diagnostics.length === 0 && out.queryAccessPlan && out.queryAccessPlan.length > 0) {
-            queries.push({ file: lf.file, queryAccessPlan: out.queryAccessPlan, sourceKind: "linq" });
+          if (out.diagnostics.length === 0) {
+            if (out.queryAccessPlan && out.queryAccessPlan.length > 0) {
+              queries.push({ file: lf.file, queryAccessPlan: out.queryAccessPlan, sourceKind: "linq" });
+            }
+            if (out.compiledSql) {
+              explainCandidates.push({
+                file: lf.file,
+                line: out.queryAccessPlan?.[0]?.line ?? 1,
+                sql: out.compiledSql,
+              });
+            }
           }
         }
       }
     }
     const sqlModels = toSqlAccessPlanModels(effectiveCatalog);
-    if (sqlModels.length > 0) {
-      for (const rf of readSqlFiles) {
-        const plan = extractSqlSelectAccessPathsAst({ sql: rf.content, models: sqlModels, baseLine: 1 });
-        if (plan.length > 0) {
-          queries.push({ file: rf.file, queryAccessPlan: plan, sourceKind: "sql" });
-        }
+    for (const rf of readSqlFiles) {
+      const plan = sqlModels.length > 0 ? extractSqlSelectAccessPathsAst({ sql: rf.content, models: sqlModels, baseLine: 1 }) : [];
+      if (plan.length > 0) {
+        queries.push({ file: rf.file, queryAccessPlan: plan, sourceKind: "sql" });
       }
-      for (const sq of sqlQueries) {
-        const plan = extractSqlSelectAccessPathsAst({ sql: sq.sql, models: sqlModels, baseLine: sq.line });
-        if (plan.length > 0) {
-          queries.push({ file: sq.file, queryAccessPlan: plan, sourceKind: "sql" });
-        }
+      explainCandidates.push({ file: rf.file, line: plan[0]?.line ?? 1, sql: rf.content });
+    }
+    for (const sq of sqlQueries) {
+      const plan = sqlModels.length > 0 ? extractSqlSelectAccessPathsAst({ sql: sq.sql, models: sqlModels, baseLine: sq.line }) : [];
+      if (plan.length > 0) {
+        queries.push({ file: sq.file, queryAccessPlan: plan, sourceKind: "sql" });
       }
+      explainCandidates.push({ file: sq.file, line: plan[0]?.line ?? sq.line, sql: sq.sql });
     }
   }
 
-  return evaluateLinqAccessPlanIndexes({
+  const diagnostics = evaluateLinqAccessPlanIndexes({
     queries,
     ...(input.zmodelText !== undefined ? { zmodelText: input.zmodelText } : {}),
     ...(input.zmodelFile !== undefined ? { zmodelFile: input.zmodelFile } : {}),
@@ -1060,4 +1199,59 @@ export async function lintLinqQueryIndexes(
     ...(input.models !== undefined ? { models: input.models } : {}),
     ...(input.strict !== undefined ? { strict: input.strict } : {}),
   });
+
+  if ((input.explainExecutor?.explain || input.prepareCache) && explainCandidates.length > 0) {
+    const explainOpts: SqlExplainAnalysisOptions = {
+      ...input.explainOptions,
+      ...(input.strict !== undefined ? { strict: input.strict } : {}),
+    };
+    for (const cand of explainCandidates) {
+      let summary: SqlExplainPlanSummary | undefined;
+      if (input.explainExecutor?.explain) {
+        const res = await input.explainExecutor.explain(cand.sql);
+        if (res.ok) summary = analyzePostgresExplainJson(res.planJson, explainOpts) ?? undefined;
+      } else if (input.prepareCache) {
+        summary = input.prepareCache.queries[hashSqlQuery(cand.sql)]?.explainPlan;
+      }
+      if (!summary) continue;
+      if (summary.issues.length === 0) {
+        if (summary.indexScans.length > 0 && summary.seqScans.length === 0) {
+          for (let idx = diagnostics.length - 1; idx >= 0; idx -= 1) {
+            const d = diagnostics[idx]!;
+            if (d.file === cand.file && (cand.file.endsWith(".linq") || cand.file.endsWith(".sql") || d.line === cand.line)) {
+              diagnostics.splice(idx, 1);
+            }
+          }
+        }
+        continue;
+      }
+
+      const expDiags = explainPlanDegradationsToDiagnostics({
+        file: cand.file,
+        line: cand.line,
+        summary,
+        ...(input.strict !== undefined ? { strict: input.strict } : {}),
+      });
+      for (const ed of expDiags) {
+        const targetSource = ed.evidence?.[0]?.source?.toLowerCase() ?? "";
+        const existing = diagnostics.find(
+          (d) => d.file === ed.file && d.evidence?.some((ev) => ev.source?.toLowerCase().startsWith(targetSource)),
+        );
+        if (existing) {
+          existing.evidence = [
+            ...(existing.evidence ?? []),
+            {
+              kind: "declaration",
+              source: ed.evidence?.[0]?.source ?? targetSource,
+              detail: ed.message,
+            },
+          ];
+        } else {
+          diagnostics.push(ed);
+        }
+      }
+    }
+  }
+
+  return diagnostics;
 }

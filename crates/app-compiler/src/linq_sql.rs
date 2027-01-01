@@ -1,22 +1,26 @@
 //! EF Core LINQ-inspired compile-time query lowering (`.linq`) onto PostgreSQL Prepared Statements
 //! with offline `DataCatalog` ZModel `@map` resolution, `LEFT JOIN` nullability propagation,
+//! `GROUP BY` / `HAVING` / aggregate lowering (`count`/`countDistinct`/`sum`/`min`/`max`),
+//! `SELECT DISTINCT`, Keyset Cursor pagination (`.afterCursor` / `.beforeCursor`),
 //! and TypeScript 7.1 `contentMapper` (`contentmapper.schema.json`) UTF-8 / UTF-16 `SpanMapSegment` output.
-//!
-//! Honors SupaCloud's 5 frozen architectural ceilings (`docs/architecture/metalama-alignment.zh-CN.md`):
-//! zero silent mutation of user `.ts` business method bodies, zero runtime `eval`, and zero
-//! compile-time vs. runtime module drift.
 
+use crate::linq_expr::{
+    arrow_return_expr, byte_offset_to_encoded, catalog_field_to_ts,
+    collect_predicate_access_columns, expr_uses_ident_as_group_helper,
+    extract_arrow_params_and_types, make_diag, quote_pg_ident, resolve_catalog_model,
+    resolve_table_col_for_access, synthesize_keyset_cursor_predicate, BoundLinqTable,
+    GroupKeyBinding, InferredLinqParam, OrderKeyMeta, ProjectedLinqColumn, SqlTranslateCtx,
+    TableAccessAcc,
+};
 use crate::span_utils::{sha256_hex, static_string_value, unwrap_expr, LineIndex};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, ArrowFunctionExpression, BinaryOperator, BindingPattern,
-    CallExpression, Expression, LogicalOperator, ObjectPropertyKind, PropertyKey, Statement,
-    TSType, UnaryOperator,
+    Argument, CallExpression, Expression, ObjectPropertyKind, PropertyKey, Statement,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const SPAN_MAP_KIND_VERBATIM: u8 = 0;
 
@@ -85,7 +89,13 @@ pub struct LinqTableAccessPathDto {
     pub join_eq_columns: Vec<String>,
     pub where_eq_columns: Vec<String>,
     pub where_range_columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_by_columns: Vec<String>,
     pub order_by_columns: Vec<LinqOrderByColumnDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyset_cursor_columns: Vec<LinqOrderByColumnDto>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_distinct: bool,
     pub has_limit: bool,
     pub line: u32,
 }
@@ -111,66 +121,6 @@ pub struct CandidateByteSpan {
     pub virtual_byte_start: usize,
     pub original_byte_start: usize,
     pub byte_len: usize,
-}
-
-#[derive(Debug, Clone)]
-struct BoundLinqTable<'a> {
-    model: &'a CatalogModelDto,
-    sql_alias: String,
-    left_joined: bool,
-}
-
-#[derive(Debug, Clone)]
-struct InferredLinqParam {
-    name: String,
-    ts_type: String,
-    orig_byte_start: usize,
-    explicit_type: bool,
-}
-
-#[derive(Debug, Clone)]
-struct ProjectedLinqColumn {
-    alias: String,
-    sql_expr: String,
-    ts_type: String,
-    orig_byte_start: Option<usize>,
-}
-
-fn byte_offset_to_encoded(text: &str, byte_offset: usize, encoding: &str) -> usize {
-    let clamped = clamp_char_boundary(text, byte_offset);
-    if encoding == "utf-8" {
-        clamped
-    } else {
-        text[..clamped].chars().map(char::len_utf16).sum()
-    }
-}
-
-fn clamp_char_boundary(text: &str, mut idx: usize) -> usize {
-    idx = idx.min(text.len());
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn make_diag(
-    source: &str,
-    byte_start: usize,
-    byte_len: usize,
-    code: u32,
-    msg: impl Into<String>,
-    encoding: &str,
-) -> ContentMapDiagnosticDto {
-    let safe_start = clamp_char_boundary(source, byte_start);
-    let safe_end = clamp_char_boundary(source, safe_start.saturating_add(byte_len));
-    let enc_start = byte_offset_to_encoded(source, safe_start, encoding);
-    let enc_end = byte_offset_to_encoded(source, safe_end, encoding);
-    ContentMapDiagnosticDto {
-        message_text: msg.into(),
-        start: enc_start,
-        length: enc_end.saturating_sub(enc_start),
-        code,
-    }
 }
 
 pub fn build_ordered_verbatim_mappings(
@@ -226,7 +176,13 @@ pub fn build_ordered_verbatim_mappings(
         let v_len = v_end.saturating_sub(v_start);
         let o_len = o_end.saturating_sub(o_start);
         if v_len > 0 && v_len == o_len {
-            out.push([v_start, v_len, o_start, o_len, SPAN_MAP_KIND_VERBATIM as usize]);
+            out.push([
+                v_start,
+                v_len,
+                o_start,
+                o_len,
+                SPAN_MAP_KIND_VERBATIM as usize,
+            ]);
         }
     }
     out
@@ -236,93 +192,18 @@ pub fn normalize_sql_for_prepare_hash(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn zmodel_scalar_to_ts(type_name: &str) -> &'static str {
-    match type_name {
-        "String" | "Decimal" | "DateTime" => "string",
-        "Int" | "Float" => "number",
-        "BigInt" => "bigint",
-        "Boolean" => "boolean",
-        "Bytes" => "Uint8Array",
-        _ => "unknown",
-    }
-}
-
-fn catalog_field_to_ts(
-    field: &CatalogFieldDto,
-    enums: &[CatalogEnumDto],
-    force_nullable: bool,
-) -> String {
-    let base = if field.kind == "enum" {
-        enums
-            .iter()
-            .find(|e| e.name == field.type_name)
-            .map(|e| {
-                if e.values.is_empty() {
-                    "string".to_owned()
-                } else {
-                    e.values
-                        .iter()
-                        .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_owned()))
-                        .collect::<Vec<_>>()
-                        .join(" | ")
-                }
-            })
-            .unwrap_or_else(|| "string".to_owned())
-    } else if field.kind == "scalar" {
-        zmodel_scalar_to_ts(&field.type_name).to_owned()
-    } else {
-        "unknown".to_owned()
-    };
-
-    let list_adjusted = if field.array {
-        format!("readonly ({base})[]")
-    } else {
-        base
-    };
-
-    if field.optional || force_nullable {
-        format!("{list_adjusted} | null")
-    } else {
-        list_adjusted
-    }
-}
-
-fn quote_pg_ident(ident: &str) -> String {
-    format!("\"{}\"", ident.replace('"', "\"\""))
-}
-
-fn escape_pg_literal(val: &str) -> String {
-    format!("'{}'", val.replace('\'', "''"))
-}
-
-fn resolve_catalog_model<'a>(
-    models: &'a [CatalogModelDto],
-    target: &str,
-) -> Option<&'a CatalogModelDto> {
-    let clean = target.trim().trim_matches('"');
-    if let Some(m) = models.iter().find(|m| m.name == clean || m.table == clean) {
-        return Some(m);
-    }
-    if let Some((schema, table)) = clean.split_once('.') {
-        let s = schema.trim_matches('"');
-        let t = table.trim_matches('"');
-        return models.iter().find(|m| m.schema == s && m.table == t);
-    }
-    None
-}
-
-fn resolve_model_field<'a>(model: &'a CatalogModelDto, prop: &str) -> Option<&'a CatalogFieldDto> {
-    model
-        .fields
-        .iter()
-        .find(|f| !f.ignored && f.kind != "relation" && (f.name == prop || f.column == prop))
-}
-
 #[derive(Debug, Clone)]
 struct ChainedCall<'a> {
     method: &'a str,
     method_span: (usize, usize),
     args: &'a [Argument<'a>],
+}
+
+struct DeferredCursorCall<'a> {
+    is_before: bool,
+    method_span: (usize, usize),
+    args: &'a [Argument<'a>],
+    line: u32,
 }
 
 fn unwind_linq_chain<'a>(
@@ -428,661 +309,6 @@ fn extract_root_query_expr<'a>(
         }
     }
     candidate.ok_or((0, 1, "Empty `.linq` query module; expected `from(\"Model\")...`."))
-}
-
-fn ts_type_annotation_to_str(ts_type: &TSType<'_>, source: &str) -> String {
-    match ts_type {
-        TSType::TSStringKeyword(_) => "string".to_owned(),
-        TSType::TSNumberKeyword(_) => "number".to_owned(),
-        TSType::TSBooleanKeyword(_) => "boolean".to_owned(),
-        TSType::TSBigIntKeyword(_) => "bigint".to_owned(),
-        TSType::TSArrayType(arr) => {
-            let inner = ts_type_annotation_to_str(&arr.element_type, source);
-            format!("readonly ({inner})[]")
-        }
-        _ => {
-            let sp = ts_type.span();
-            let s = (sp.start as usize).min(source.len());
-            let e = (sp.end as usize).min(source.len()).max(s);
-            let raw = source[s..e].trim();
-            if raw.is_empty() {
-                "unknown".to_owned()
-            } else {
-                raw.to_owned()
-            }
-        }
-    }
-}
-
-fn extract_arrow_params_and_types<'a>(
-    arrow: &'a ArrowFunctionExpression<'a>,
-    source: &str,
-) -> (Vec<&'a str>, HashMap<String, (String, usize)>) {
-    let mut names = Vec::new();
-    let mut explicit_param_fields: HashMap<String, (String, usize)> = HashMap::new();
-
-    for param in &arrow.params.items {
-        if let BindingPattern::BindingIdentifier(id) = &param.pattern {
-            names.push(id.name.as_str());
-            if let Some(ann) = &param.type_annotation {
-                if let TSType::TSTypeLiteral(lit) = &ann.type_annotation {
-                    for member in &lit.members {
-                        if let oxc_ast::ast::TSSignature::TSPropertySignature(prop) = member {
-                            if let PropertyKey::StaticIdentifier(pk) = &prop.key {
-                                let base_ty = prop
-                                    .type_annotation
-                                    .as_ref()
-                                    .map(|ta| ts_type_annotation_to_str(&ta.type_annotation, source))
-                                    .unwrap_or_else(|| "unknown".to_owned());
-                                let full_ty = if prop.optional && !base_ty.contains("null") {
-                                    format!("{base_ty} | null")
-                                } else {
-                                    base_ty
-                                };
-                                explicit_param_fields
-                                    .insert(pk.name.as_str().to_owned(), (full_ty, pk.span().start as usize));
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            names.push("");
-        }
-    }
-    (names, explicit_param_fields)
-}
-
-fn arrow_return_expr<'a>(arrow: &'a ArrowFunctionExpression<'a>) -> Option<&'a Expression<'a>> {
-    match &arrow.body {
-        ArrowFunctionBody::FunctionBody(fb) => {
-            if fb.statements.len() == 1 {
-                match &fb.statements[0] {
-                    Statement::ReturnStatement(ret) => ret.argument.as_ref().map(unwrap_expr),
-                    Statement::ExpressionStatement(es) => Some(unwrap_expr(&es.expression)),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        }
-        other => other.as_expression().map(unwrap_expr),
-    }
-}
-
-struct SqlTranslateCtx<'a, 'b> {
-    source: &'b str,
-    encoding: &'b str,
-    enums: &'a [CatalogEnumDto],
-    table_params: HashMap<&'a str, usize>,
-    bound_tables: &'b [BoundLinqTable<'a>],
-    param_ident: Option<&'a str>,
-    explicit_param_types: HashMap<String, (String, usize)>,
-    params: &'b mut BTreeMap<String, InferredLinqParam>,
-    param_order: &'b mut Vec<String>,
-    diagnostics: &'b mut Vec<ContentMapDiagnosticDto>,
-}
-
-impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
-    fn register_param(
-        &mut self,
-        name: &str,
-        orig_start: usize,
-        inferred_ts: Option<String>,
-    ) -> usize {
-        if !self.params.contains_key(name) {
-            self.param_order.push(name.to_owned());
-            let (ts_type, explicit, decl_start) =
-                if let Some((ty, d_start)) = self.explicit_param_types.get(name) {
-                    (ty.clone(), true, *d_start)
-                } else {
-                    (
-                        inferred_ts.clone().unwrap_or_else(|| {
-                            "string | number | boolean | null".to_owned()
-                        }),
-                        false,
-                        orig_start,
-                    )
-                };
-            self.params.insert(
-                name.to_owned(),
-                InferredLinqParam {
-                    name: name.to_owned(),
-                    ts_type,
-                    orig_byte_start: decl_start,
-                    explicit_type: explicit,
-                },
-            );
-        } else if let Some(inferred) = inferred_ts {
-            if let Some(existing) = self.params.get_mut(name) {
-                if !existing.explicit_type
-                    && existing.ts_type == "string | number | boolean | null"
-                {
-                    existing.ts_type = inferred;
-                }
-            }
-        }
-        self.param_order
-            .iter()
-            .position(|p| p == name)
-            .map(|idx| idx + 1)
-            .unwrap_or(1)
-    }
-
-    fn resolve_table_field(
-        &mut self,
-        expr: &'a Expression<'a>,
-    ) -> Option<(String, &'a CatalogFieldDto, bool)> {
-        let Expression::StaticMemberExpression(mem) = unwrap_expr(expr) else {
-            return None;
-        };
-        let Expression::Identifier(obj_id) = unwrap_expr(&mem.object) else {
-            return None;
-        };
-        let &tbl_idx = self.table_params.get(obj_id.name.as_str())?;
-        let bound = &self.bound_tables[tbl_idx];
-        let prop_name = mem.property.name.as_str();
-        let sp = mem.property.span();
-        match resolve_model_field(bound.model, prop_name) {
-            Some(field) => {
-                let sql_col = format!(
-                    "{}.{}",
-                    quote_pg_ident(&bound.sql_alias),
-                    quote_pg_ident(&field.column)
-                );
-                Some((sql_col, field, bound.left_joined))
-            }
-            None => {
-                self.diagnostics.push(make_diag(
-                    self.source,
-                    sp.start as usize,
-                    (sp.end - sp.start) as usize,
-                    4103,
-                    format!(
-                        "Property \"{prop_name}\" does not exist on model \"{}\" ({}.{}).",
-                        bound.model.name, bound.model.schema, bound.model.table
-                    ),
-                    self.encoding,
-                ));
-                None
-            }
-        }
-    }
-
-    fn is_param_access(&self, expr: &'a Expression<'a>) -> Option<(&'a str, usize)> {
-        let param_root = self.param_ident?;
-        let Expression::StaticMemberExpression(mem) = unwrap_expr(expr) else {
-            return None;
-        };
-        let Expression::Identifier(obj_id) = unwrap_expr(&mem.object) else {
-            return None;
-        };
-        if obj_id.name.as_str() == param_root {
-            Some((mem.property.name.as_str(), mem.property.span().start as usize))
-        } else {
-            None
-        }
-    }
-
-    fn translate_expr(
-        &mut self,
-        expr: &'a Expression<'a>,
-        expected_ts_hint: Option<String>,
-    ) -> String {
-        let e = unwrap_expr(expr);
-        if let Some((param_name, start)) = self.is_param_access(e) {
-            let slot = self.register_param(param_name, start, expected_ts_hint);
-            return format!("${slot}");
-        }
-        if let Some((sql_col, _, _)) = self.resolve_table_field(e) {
-            return sql_col;
-        }
-        match e {
-            Expression::NullLiteral(_) => "NULL".to_owned(),
-            Expression::BooleanLiteral(b) => {
-                if b.value {
-                    "TRUE".to_owned()
-                } else {
-                    "FALSE".to_owned()
-                }
-            }
-            Expression::NumericLiteral(n) => n.raw.as_ref().map(|r| r.as_str()).unwrap_or("0").to_owned(),
-            Expression::StringLiteral(s) => escape_pg_literal(s.value.as_str().unwrap_or("")),
-            Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
-                escape_pg_literal(t.quasis[0].value.raw.as_str())
-            }
-            Expression::UnaryExpression(u) => match u.operator {
-                UnaryOperator::LogicalNot => {
-                    let inner = self.translate_expr(&u.argument, Some("boolean".to_owned()));
-                    format!("(NOT {inner})")
-                }
-                UnaryOperator::UnaryNegation => {
-                    let inner = self.translate_expr(&u.argument, Some("number".to_owned()));
-                    format!("(-{inner})")
-                }
-                _ => "NULL".to_owned(),
-            },
-            Expression::LogicalExpression(log) => {
-                let op = match log.operator {
-                    LogicalOperator::And => "AND",
-                    LogicalOperator::Or => "OR",
-                    LogicalOperator::Coalesce => "COALESCE",
-                };
-                let left = self.translate_expr(&log.left, None);
-                let right = self.translate_expr(&log.right, None);
-                if op == "COALESCE" {
-                    format!("COALESCE({left}, {right})")
-                } else {
-                    format!("({left} {op} {right})")
-                }
-            }
-            Expression::BinaryExpression(bin) => {
-                let left_unwrapped = unwrap_expr(&bin.left);
-                let right_unwrapped = unwrap_expr(&bin.right);
-                let left_is_null = matches!(left_unwrapped, Expression::NullLiteral(_));
-                let right_is_null = matches!(right_unwrapped, Expression::NullLiteral(_));
-
-                if left_is_null || right_is_null {
-                    let target = if left_is_null {
-                        &bin.right
-                    } else {
-                        &bin.left
-                    };
-                    let target_sql = self.translate_expr(target, None);
-                    match bin.operator {
-                        BinaryOperator::StrictEquality | BinaryOperator::Equality => {
-                            return format!("({target_sql} IS NULL)");
-                        }
-                        BinaryOperator::StrictInequality | BinaryOperator::Inequality => {
-                            return format!("({target_sql} IS NOT NULL)");
-                        }
-                        _ => {}
-                    }
-                }
-
-                // Infer parameter TypeScript type from compared model column!
-                let left_hint = self
-                    .resolve_table_field_peek(&bin.left)
-                    .map(|f| catalog_field_to_ts(f, self.enums, false));
-                let right_hint = self
-                    .resolve_table_field_peek(&bin.right)
-                    .map(|f| catalog_field_to_ts(f, self.enums, false));
-
-                let left_sql = self.translate_expr(&bin.left, right_hint);
-                let right_sql = self.translate_expr(&bin.right, left_hint);
-
-                let sql_op = match bin.operator {
-                    BinaryOperator::StrictEquality | BinaryOperator::Equality => "=",
-                    BinaryOperator::StrictInequality | BinaryOperator::Inequality => "<>",
-                    BinaryOperator::LessThan => "<",
-                    BinaryOperator::LessEqualThan => "<=",
-                    BinaryOperator::GreaterThan => ">",
-                    BinaryOperator::GreaterEqualThan => ">=",
-                    BinaryOperator::Addition => "+",
-                    BinaryOperator::Subtraction => "-",
-                    BinaryOperator::Multiplication => "*",
-                    BinaryOperator::Division => "/",
-                    _ => {
-                        let sp = bin.span();
-                        self.diagnostics.push(make_diag(
-                            self.source,
-                            sp.start as usize,
-                            (sp.end - sp.start) as usize,
-                            4106,
-                            "Unsupported binary operator in `.linq` predicate.",
-                            self.encoding,
-                        ));
-                        "="
-                    }
-                };
-                format!("({left_sql} {sql_op} {right_sql})")
-            }
-            Expression::CallExpression(call) => {
-                if let Expression::StaticMemberExpression(mem) = unwrap_expr(&call.callee) {
-                    let m_name = mem.property.name.as_str();
-                    if matches!(m_name, "startsWith" | "endsWith" | "includes") {
-                        // Case A: `o.title.startsWith(p.prefix)` -> LIKE
-                        if let Some((col_sql, field, _)) = self.resolve_table_field(&mem.object) {
-                            if let Some(arg_expr) =
-                                call.arguments.first().and_then(Argument::as_expression)
-                            {
-                                let arg_sql =
-                                    self.translate_expr(arg_expr, Some("string".to_owned()));
-                                if field.array && m_name == "includes" {
-                                    return format!("({arg_sql} = ANY({col_sql}))");
-                                }
-                                return match m_name {
-                                    "startsWith" => format!("({col_sql} LIKE ({arg_sql} || '%'))"),
-                                    "endsWith" => format!("({col_sql} LIKE ('%' || {arg_sql}))"),
-                                    _ => format!("({col_sql} LIKE ('%' || {arg_sql} || '%'))"),
-                                };
-                            }
-                        }
-                        // Case B: `p.allowedIds.includes(o.id)` or `["paid", "draft"].includes(o.status)`
-                        if m_name == "includes" {
-                            if let Some(arg_expr) =
-                                call.arguments.first().and_then(Argument::as_expression)
-                            {
-                                let item_hint = self
-                                    .resolve_table_field_peek(arg_expr)
-                                    .map(|f| format!("readonly ({})[]", catalog_field_to_ts(f, self.enums, false)));
-                                let target_sql = self.translate_expr(arg_expr, None);
-                                if let Some((param_name, start)) = self.is_param_access(&mem.object)
-                                {
-                                    let slot = self.register_param(param_name, start, item_hint);
-                                    return format!("({target_sql} = ANY(${slot}))");
-                                }
-                                if let Expression::ArrayExpression(arr) = unwrap_expr(&mem.object) {
-                                    let items: Vec<String> = arr
-                                        .elements
-                                        .iter()
-                                        .filter_map(|el| el.as_expression())
-                                        .map(|ex| self.translate_expr(ex, None))
-                                        .collect();
-                                    if !items.is_empty() {
-                                        return format!("({target_sql} IN ({}))", items.join(", "));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let sp = call.span();
-                self.diagnostics.push(make_diag(
-                    self.source,
-                    sp.start as usize,
-                    (sp.end - sp.start) as usize,
-                    4106,
-                    "Unsupported function call inside `.linq` SQL expression; only `.startsWith`, `.endsWith`, and `.includes` translate to SQL.",
-                    self.encoding,
-                ));
-                "FALSE".to_owned()
-            }
-            other => {
-                let sp = other.span();
-                self.diagnostics.push(make_diag(
-                    self.source,
-                    sp.start as usize,
-                    (sp.end - sp.start).max(1) as usize,
-                    4106,
-                    "Unsupported expression construct in `.linq` query.",
-                    self.encoding,
-                ));
-                "NULL".to_owned()
-            }
-        }
-    }
-
-    fn resolve_table_field_peek(&self, expr: &'a Expression<'a>) -> Option<&'a CatalogFieldDto> {
-        let Expression::StaticMemberExpression(mem) = unwrap_expr(expr) else {
-            return None;
-        };
-        let Expression::Identifier(obj_id) = unwrap_expr(&mem.object) else {
-            return None;
-        };
-        let &tbl_idx = self.table_params.get(obj_id.name.as_str())?;
-        let bound = &self.bound_tables[tbl_idx];
-        resolve_model_field(bound.model, mem.property.name.as_str())
-    }
-}
-
-#[derive(Debug, Clone)]
-struct TableAccessAcc {
-    decl_line: u32,
-    predicate_line: Option<u32>,
-    sort_line: Option<u32>,
-    join_line: Option<u32>,
-    is_joined: bool,
-    join_eq_columns: Vec<String>,
-    where_eq_columns: Vec<String>,
-    where_range_columns: Vec<String>,
-    order_by_columns: Vec<LinqOrderByColumnDto>,
-}
-
-impl TableAccessAcc {
-    fn new(decl_line: u32, is_joined: bool) -> Self {
-        Self {
-            decl_line,
-            predicate_line: None,
-            sort_line: None,
-            join_line: None,
-            is_joined,
-            join_eq_columns: Vec::new(),
-            where_eq_columns: Vec::new(),
-            where_range_columns: Vec::new(),
-            order_by_columns: Vec::new(),
-        }
-    }
-
-    fn push_join_eq(&mut self, col: &str, line: u32) {
-        self.join_line.get_or_insert(line);
-        if !self.join_eq_columns.iter().any(|c| c == col) {
-            self.join_eq_columns.push(col.to_owned());
-        }
-    }
-
-    fn push_where_eq(&mut self, col: &str, line: u32) {
-        self.predicate_line.get_or_insert(line);
-        if !self.where_eq_columns.iter().any(|c| c == col) {
-            self.where_eq_columns.push(col.to_owned());
-        }
-    }
-
-    fn push_where_range(&mut self, col: &str, line: u32) {
-        self.predicate_line.get_or_insert(line);
-        if !self.where_range_columns.iter().any(|c| c == col) {
-            self.where_range_columns.push(col.to_owned());
-        }
-    }
-
-    fn push_order_by(&mut self, col: &str, direction: &str, line: u32) {
-        self.sort_line.get_or_insert(line);
-        if !self.order_by_columns.iter().any(|o| o.column == col) {
-            self.order_by_columns.push(LinqOrderByColumnDto {
-                column: col.to_owned(),
-                direction: direction.to_owned(),
-                line,
-            });
-        }
-    }
-}
-
-fn resolve_table_col_for_access<'a>(
-    expr: &'a Expression<'a>,
-    tbl_map: &HashMap<&'a str, usize>,
-    bound_tables: &[BoundLinqTable<'a>],
-    line_index: &LineIndex<'_>,
-) -> Option<(usize, &'a CatalogFieldDto, u32)> {
-    let Expression::StaticMemberExpression(mem) = unwrap_expr(expr) else {
-        return None;
-    };
-    let Expression::Identifier(obj_id) = unwrap_expr(&mem.object) else {
-        return None;
-    };
-    let &tbl_idx = tbl_map.get(obj_id.name.as_str())?;
-    let bound = bound_tables.get(tbl_idx)?;
-    let field = resolve_model_field(bound.model, mem.property.name.as_str())?;
-    let line = line_index.line_at(mem.span().start);
-    Some((tbl_idx, field, line))
-}
-
-fn is_scalar_value_operand(expr: &Expression<'_>, param_ident: Option<&str>) -> bool {
-    let e = unwrap_expr(expr);
-    if let Some(p_root) = param_ident {
-        if let Expression::StaticMemberExpression(mem) = e {
-            if let Expression::Identifier(obj_id) = unwrap_expr(&mem.object) {
-                if obj_id.name.as_str() == p_root {
-                    return true;
-                }
-            }
-        }
-    }
-    match e {
-        Expression::StringLiteral(_)
-        | Expression::NumericLiteral(_)
-        | Expression::BooleanLiteral(_) => true,
-        Expression::TemplateLiteral(t) => t.expressions.is_empty() && t.quasis.len() == 1,
-        Expression::UnaryExpression(u) => {
-            u.operator == UnaryOperator::UnaryNegation
-                && matches!(unwrap_expr(&u.argument), Expression::NumericLiteral(_))
-        }
-        _ => false,
-    }
-}
-
-fn collect_predicate_access_columns<'a>(
-    expr: &'a Expression<'a>,
-    tbl_map: &HashMap<&'a str, usize>,
-    bound_tables: &[BoundLinqTable<'a>],
-    param_ident: Option<&'a str>,
-    line_index: &LineIndex<'_>,
-    join_target_idx: Option<usize>,
-    acc: &mut [TableAccessAcc],
-) {
-    let e = unwrap_expr(expr);
-    match e {
-        Expression::LogicalExpression(log) if log.operator == LogicalOperator::And => {
-            collect_predicate_access_columns(
-                &log.left,
-                tbl_map,
-                bound_tables,
-                param_ident,
-                line_index,
-                join_target_idx,
-                acc,
-            );
-            collect_predicate_access_columns(
-                &log.right,
-                tbl_map,
-                bound_tables,
-                param_ident,
-                line_index,
-                join_target_idx,
-                acc,
-            );
-        }
-        Expression::BinaryExpression(bin) => {
-            if matches!(unwrap_expr(&bin.left), Expression::NullLiteral(_))
-                || matches!(unwrap_expr(&bin.right), Expression::NullLiteral(_))
-            {
-                return;
-            }
-            let left_col =
-                resolve_table_col_for_access(&bin.left, tbl_map, bound_tables, line_index);
-            let right_col =
-                resolve_table_col_for_access(&bin.right, tbl_map, bound_tables, line_index);
-
-            match bin.operator {
-                BinaryOperator::StrictEquality | BinaryOperator::Equality => {
-                    if let Some(j_idx) = join_target_idx {
-                        if let Some((li, lf, lln)) = left_col {
-                            if li == j_idx
-                                && !lf.array
-                                && right_col.map(|(ri, _, _)| ri) != Some(j_idx)
-                            {
-                                acc[j_idx].push_join_eq(&lf.column, lln);
-                                return;
-                            }
-                        }
-                        if let Some((ri, rf, rln)) = right_col {
-                            if ri == j_idx
-                                && !rf.array
-                                && left_col.map(|(li, _, _)| li) != Some(j_idx)
-                            {
-                                acc[j_idx].push_join_eq(&rf.column, rln);
-                            }
-                        }
-                    } else if left_col
-                        .is_some_and(|(_, lf, _)| !lf.array && is_scalar_value_operand(&bin.right, param_ident))
-                    {
-                        if let Some((li, lf, lln)) = left_col {
-                            acc[li].push_where_eq(&lf.column, lln);
-                        }
-                    } else if right_col
-                        .is_some_and(|(_, rf, _)| !rf.array && is_scalar_value_operand(&bin.left, param_ident))
-                    {
-                        if let Some((ri, rf, rln)) = right_col {
-                            acc[ri].push_where_eq(&rf.column, rln);
-                        }
-                    } else if let (Some((li, lf, lln)), Some((ri, rf, rln))) = (left_col, right_col)
-                    {
-                        if li != ri {
-                            if ri > li && !rf.array {
-                                acc[ri].push_join_eq(&rf.column, rln);
-                            } else if li > ri && !lf.array {
-                                acc[li].push_join_eq(&lf.column, lln);
-                            }
-                        }
-                    }
-                }
-                BinaryOperator::LessThan
-                | BinaryOperator::LessEqualThan
-                | BinaryOperator::GreaterThan
-                | BinaryOperator::GreaterEqualThan
-                    if join_target_idx.is_none() =>
-                {
-                    if left_col
-                        .is_some_and(|(_, lf, _)| !lf.array && is_scalar_value_operand(&bin.right, param_ident))
-                    {
-                        if let Some((li, lf, lln)) = left_col {
-                            acc[li].push_where_range(&lf.column, lln);
-                        }
-                    } else if right_col
-                        .is_some_and(|(_, rf, _)| !rf.array && is_scalar_value_operand(&bin.left, param_ident))
-                    {
-                        if let Some((ri, rf, rln)) = right_col {
-                            acc[ri].push_where_range(&rf.column, rln);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Expression::CallExpression(call) if join_target_idx.is_none() => {
-            let Expression::StaticMemberExpression(mem) = unwrap_expr(&call.callee) else {
-                return;
-            };
-            match mem.property.name.as_str() {
-                "startsWith" => {
-                    if let Some((ti, tf, tln)) =
-                        resolve_table_col_for_access(&mem.object, tbl_map, bound_tables, line_index)
-                    {
-                        if !tf.array {
-                            acc[ti].push_where_range(&tf.column, tln);
-                        }
-                    }
-                }
-                "includes" => {
-                    if let Some(arg_expr) = call.arguments.first().and_then(Argument::as_expression)
-                    {
-                        if let Some((ti, tf, tln)) =
-                            resolve_table_col_for_access(arg_expr, tbl_map, bound_tables, line_index)
-                        {
-                            if !tf.array {
-                                let obj_e = unwrap_expr(&mem.object);
-                                let is_param_arr = param_ident.is_some_and(|p_root| {
-                                    matches!(
-                                        obj_e,
-                                        Expression::StaticMemberExpression(pm)
-                                            if matches!(
-                                                unwrap_expr(&pm.object),
-                                                Expression::Identifier(pid) if pid.name.as_str() == p_root
-                                            )
-                                    )
-                                });
-                                let is_lit_arr = matches!(obj_e, Expression::ArrayExpression(_));
-                                if is_param_arr || is_lit_arr {
-                                    acc[ti].push_where_eq(&tf.column, tln);
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Compiles a `.linq` source file into paired TypeScript 7.1 `contentMapper` virtual declarations,
@@ -1216,12 +442,21 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
 
     let mut join_clauses: Vec<String> = Vec::new();
     let mut where_clauses: Vec<String> = Vec::new();
+    let mut group_clauses: Vec<String> = Vec::new();
+    let mut group_keys: Vec<GroupKeyBinding<'_>> = Vec::new();
+    let mut grouped_cols: HashSet<(usize, String)> = HashSet::new();
+    let mut having_clauses: Vec<String> = Vec::new();
     let mut order_clauses: Vec<String> = Vec::new();
+    let mut order_keys: Vec<OrderKeyMeta<'_>> = Vec::new();
+    let mut deferred_cursors: Vec<DeferredCursorCall<'_>> = Vec::new();
+    let mut has_cursor = false;
     let mut limit_sql: Option<String> = None;
     let mut offset_sql: Option<String> = None;
+    let mut offset_span: Option<(usize, usize)> = None;
     let mut distinct = false;
     let mut projected_cols: Vec<ProjectedLinqColumn> = Vec::new();
     let mut has_explicit_select = false;
+    let mut select_saw_aggregate = false;
 
     let mut params: BTreeMap<String, InferredLinqParam> = BTreeMap::new();
     let mut param_order: Vec<String> = Vec::new();
@@ -1345,6 +580,13 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                         table_params: tbl_map,
                         bound_tables: &bound_tables,
                         param_ident,
+                        group_ident: None,
+                        group_keys: &group_keys,
+                        grouped_cols: &grouped_cols,
+                        enforce_grouped_columns: false,
+                        allow_aggregates: false,
+                        inside_aggregate: false,
+                        saw_aggregate: false,
                         explicit_param_types: explicit_types,
                         params: &mut params,
                         param_order: &mut param_order,
@@ -1386,9 +628,6 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                 };
                 let (p_names, explicit_types) = extract_arrow_params_and_types(arrow, source);
                 let mut tbl_map = HashMap::new();
-                // If user writes `(o, p)` on a 1-table query, `o` is table 0 and `p` is params.
-                // If user writes `(o, c, p)` on a 2-table query, `o` is table 0, `c` is table 1, `p` is params.
-                // If user writes `(o, p: { ... })` even on a 2-table query where 2nd param has explicit object literal type, treat last as params!
                 let last_has_explicit_obj = !explicit_types.is_empty();
                 let table_arity = if p_names.len() > bound_tables.len() {
                     bound_tables.len()
@@ -1424,6 +663,13 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                         table_params: tbl_map,
                         bound_tables: &bound_tables,
                         param_ident,
+                        group_ident: None,
+                        group_keys: &group_keys,
+                        grouped_cols: &grouped_cols,
+                        enforce_grouped_columns: false,
+                        allow_aggregates: false,
+                        inside_aggregate: false,
+                        saw_aggregate: false,
                         explicit_param_types: explicit_types,
                         params: &mut params,
                         param_order: &mut param_order,
@@ -1432,6 +678,211 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     let pred_sql = ctx.translate_expr(body_expr, None);
                     where_clauses.push(pred_sql);
                 }
+            }
+            "groupBy" => {
+                let stage_line = line_index.line_at(stage.method_span.0 as u32);
+                let Some(gb_arg) = stage.args.first().and_then(Argument::as_expression) else {
+                    diagnostics.push(make_diag(
+                        source,
+                        stage.method_span.0,
+                        stage.method_span.1,
+                        4104,
+                        "`.groupBy(...)` requires a key selector arrow function `(o) => o.status` or `(o) => ({ status: o.status })`.",
+                        encoding,
+                    ));
+                    continue;
+                };
+                let Expression::ArrowFunctionExpression(arrow) = unwrap_expr(gb_arg) else {
+                    let sp = gb_arg.span();
+                    diagnostics.push(make_diag(
+                        source,
+                        sp.start as usize,
+                        (sp.end - sp.start) as usize,
+                        4104,
+                        "`.groupBy(...)` argument must be an arrow function.",
+                        encoding,
+                    ));
+                    continue;
+                };
+                let (p_names, explicit_types) = extract_arrow_params_and_types(arrow, source);
+                let mut tbl_map = HashMap::new();
+                for (idx, name) in p_names.iter().take(bound_tables.len()).enumerate() {
+                    if !name.is_empty() {
+                        tbl_map.insert(*name, idx);
+                    }
+                }
+                let Some(body_expr) = arrow_return_expr(arrow) else {
+                    continue;
+                };
+                let mut ctx = SqlTranslateCtx {
+                    source,
+                    encoding,
+                    enums: &req.enums,
+                    table_params: tbl_map,
+                    bound_tables: &bound_tables,
+                    param_ident: None,
+                    group_ident: None,
+                    group_keys: &[],
+                    grouped_cols: &HashSet::new(),
+                    enforce_grouped_columns: false,
+                    allow_aggregates: false,
+                    inside_aggregate: false,
+                    saw_aggregate: false,
+                    explicit_param_types: explicit_types,
+                    params: &mut params,
+                    param_order: &mut param_order,
+                    diagnostics: &mut diagnostics,
+                };
+                match unwrap_expr(body_expr) {
+                    Expression::ObjectExpression(obj) => {
+                        for pk in &obj.properties {
+                            let ObjectPropertyKind::ObjectProperty(prop) = pk else {
+                                continue;
+                            };
+                            let PropertyKey::StaticIdentifier(key_id) = &prop.key else {
+                                let sp = prop.span();
+                                ctx.diagnostics.push(make_diag(
+                                    source,
+                                    sp.start as usize,
+                                    (sp.end - sp.start) as usize,
+                                    4104,
+                                    "`.groupBy(...)` key object properties must be static identifiers.",
+                                    encoding,
+                                ));
+                                continue;
+                            };
+                            if let Some((ti, sql_col, field, left_joined)) =
+                                ctx.resolve_table_field_with_idx(&prop.value)
+                            {
+                                if !field.array {
+                                    access_accs[ti].push_group_by(&field.column, stage_line);
+                                }
+                                grouped_cols.insert((ti, field.column.clone()));
+                                if !group_clauses.contains(&sql_col) {
+                                    group_clauses.push(sql_col.clone());
+                                }
+                                group_keys.push(GroupKeyBinding {
+                                    key_prop: Some(key_id.name.as_str().to_owned()),
+                                    table_idx: ti,
+                                    field,
+                                    sql_expr: sql_col,
+                                    ts_type: catalog_field_to_ts(field, &req.enums, left_joined),
+                                });
+                            }
+                        }
+                    }
+                    single_expr => {
+                        if let Some((ti, sql_col, field, left_joined)) =
+                            ctx.resolve_table_field_with_idx(single_expr)
+                        {
+                            if !field.array {
+                                access_accs[ti].push_group_by(&field.column, stage_line);
+                            }
+                            grouped_cols.insert((ti, field.column.clone()));
+                            if !group_clauses.contains(&sql_col) {
+                                group_clauses.push(sql_col.clone());
+                            }
+                            group_keys.push(GroupKeyBinding {
+                                key_prop: None,
+                                table_idx: ti,
+                                field,
+                                sql_expr: sql_col,
+                                ts_type: catalog_field_to_ts(field, &req.enums, left_joined),
+                            });
+                        } else {
+                            let sp = single_expr.span();
+                            ctx.diagnostics.push(make_diag(
+                                source,
+                                sp.start as usize,
+                                (sp.end - sp.start) as usize,
+                                4104,
+                                "`.groupBy(...)` must select model column(s), e.g. `(o) => o.status` or `(o) => ({ status: o.status })`.",
+                                encoding,
+                            ));
+                        }
+                    }
+                }
+            }
+            "having" => {
+                if group_clauses.is_empty() {
+                    diagnostics.push(make_diag(
+                        source,
+                        stage.method_span.0,
+                        stage.method_span.1,
+                        4107,
+                        "`.having(...)` requires a preceding `.groupBy(...)` clause.",
+                        encoding,
+                    ));
+                    continue;
+                }
+                let Some(hav_arg) = stage.args.first().and_then(Argument::as_expression) else {
+                    diagnostics.push(make_diag(
+                        source,
+                        stage.method_span.0,
+                        stage.method_span.1,
+                        4104,
+                        "`.having(...)` requires a predicate arrow function.",
+                        encoding,
+                    ));
+                    continue;
+                };
+                let Expression::ArrowFunctionExpression(arrow) = unwrap_expr(hav_arg) else {
+                    let sp = hav_arg.span();
+                    diagnostics.push(make_diag(
+                        source,
+                        sp.start as usize,
+                        (sp.end - sp.start) as usize,
+                        4104,
+                        "`.having(...)` argument must be an arrow function.",
+                        encoding,
+                    ));
+                    continue;
+                };
+                let Some(body_expr) = arrow_return_expr(arrow) else {
+                    continue;
+                };
+                let (p_names, explicit_types) = extract_arrow_params_and_types(arrow, source);
+                let mut tbl_map = HashMap::new();
+                let t_len = bound_tables.len();
+                for (idx, name) in p_names.iter().take(t_len).enumerate() {
+                    if !name.is_empty() {
+                        tbl_map.insert(*name, idx);
+                    }
+                }
+                let (group_ident, param_ident) = if p_names.len() >= t_len + 2 {
+                    (p_names.get(t_len).copied(), p_names.get(t_len + 1).copied())
+                } else if p_names.len() == t_len + 1 {
+                    let extra = p_names[t_len];
+                    if expr_uses_ident_as_group_helper(body_expr, extra) {
+                        (Some(extra), None)
+                    } else {
+                        (None, Some(extra))
+                    }
+                } else {
+                    (None, None)
+                };
+
+                let mut ctx = SqlTranslateCtx {
+                    source,
+                    encoding,
+                    enums: &req.enums,
+                    table_params: tbl_map,
+                    bound_tables: &bound_tables,
+                    param_ident,
+                    group_ident,
+                    group_keys: &group_keys,
+                    grouped_cols: &grouped_cols,
+                    enforce_grouped_columns: true,
+                    allow_aggregates: true,
+                    inside_aggregate: false,
+                    saw_aggregate: false,
+                    explicit_param_types: explicit_types,
+                    params: &mut params,
+                    param_order: &mut param_order,
+                    diagnostics: &mut diagnostics,
+                };
+                let hav_sql = ctx.translate_expr(body_expr, None);
+                having_clauses.push(hav_sql);
             }
             "orderBy" | "orderByDesc" | "thenBy" | "thenByDesc" => {
                 let default_desc = matches!(stage.method, "orderByDesc" | "thenByDesc");
@@ -1442,31 +893,37 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     .and_then(static_string_value)
                     .map(|s| s.eq_ignore_ascii_case("desc"));
                 let is_desc = explicit_dir.unwrap_or(default_desc);
+                let stage_line = line_index.line_at(stage.method_span.0 as u32);
                 if let Some(sel_arg) = stage.args.first().and_then(Argument::as_expression) {
                     if let Expression::ArrowFunctionExpression(arrow) = unwrap_expr(sel_arg) {
-                        let (p_names, explicit_types) = extract_arrow_params_and_types(arrow, source);
+                        let (p_names, explicit_types) =
+                            extract_arrow_params_and_types(arrow, source);
                         let mut tbl_map = HashMap::new();
-                        for (idx, name) in p_names.iter().take(bound_tables.len()).enumerate() {
+                        let t_len = bound_tables.len();
+                        for (idx, name) in p_names.iter().take(t_len).enumerate() {
                             if !name.is_empty() {
                                 tbl_map.insert(*name, idx);
                             }
                         }
+                        let group_ident = if p_names.len() > t_len {
+                            p_names.get(t_len).copied()
+                        } else {
+                            None
+                        };
                         if let Some(body_expr) = arrow_return_expr(arrow) {
                             let dir = if is_desc { "DESC" } else { "ASC" };
-                            if let Some((ti, tf, _)) = resolve_table_col_for_access(
+                            let resolved_col = resolve_table_col_for_access(
                                 body_expr,
                                 &tbl_map,
                                 &bound_tables,
                                 &line_index,
-                            ) {
+                            );
+                            if let Some((ti, tf, _)) = resolved_col {
                                 if !tf.array {
-                                    access_accs[ti].push_order_by(
-                                        &tf.column,
-                                        dir,
-                                        line_index.line_at(stage.method_span.0 as u32),
-                                    );
+                                    access_accs[ti].push_order_by(&tf.column, dir, stage_line);
                                 }
                             }
+                            let has_group = !group_clauses.is_empty();
                             let mut ctx = SqlTranslateCtx {
                                 source,
                                 encoding,
@@ -1474,22 +931,78 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                                 table_params: tbl_map,
                                 bound_tables: &bound_tables,
                                 param_ident: None,
+                                group_ident,
+                                group_keys: &group_keys,
+                                grouped_cols: &grouped_cols,
+                                enforce_grouped_columns: has_group,
+                                allow_aggregates: true,
+                                inside_aggregate: false,
+                                saw_aggregate: false,
                                 explicit_param_types: explicit_types,
                                 params: &mut params,
                                 param_order: &mut param_order,
                                 diagnostics: &mut diagnostics,
                             };
-                            let col_sql = ctx.translate_expr(body_expr, None);
+                            // Also record `g.key.<prop>` sort column onto access_accs!
+                            let group_key_col = ctx.resolve_group_key_ref(body_expr);
+                            let col_sql = if let Some((gk_sql, _, (g_ti, ref g_col))) = group_key_col
+                            {
+                                if !g_col.is_empty() {
+                                    access_accs[g_ti].push_order_by(g_col, dir, stage_line);
+                                }
+                                gk_sql
+                            } else {
+                                ctx.translate_expr(body_expr, None)
+                            };
+                            order_keys.push(OrderKeyMeta {
+                                table_idx: resolved_col.map(|(ti, _, _)| ti),
+                                field: resolved_col.map(|(_, tf, _)| tf),
+                                sql_expr: col_sql.clone(),
+                                is_desc,
+                            });
                             order_clauses.push(format!("{col_sql} {dir}"));
                         }
                     }
                 }
             }
+            "afterCursor" | "beforeCursor" => {
+                has_cursor = true;
+                let is_before = stage.method == "beforeCursor";
+                let cursor_line = line_index.line_at(stage.method_span.0 as u32);
+                if order_keys.is_empty() {
+                    deferred_cursors.push(DeferredCursorCall {
+                        is_before,
+                        method_span: stage.method_span,
+                        args: stage.args,
+                        line: cursor_line,
+                    });
+                } else if let Some(pred) = synthesize_keyset_cursor_predicate(
+                    source,
+                    encoding,
+                    &req.enums,
+                    is_before,
+                    stage.method_span,
+                    stage.args,
+                    &order_keys,
+                    cursor_line,
+                    &mut access_accs,
+                    &mut params,
+                    &mut param_order,
+                    &mut diagnostics,
+                ) {
+                    where_clauses.push(pred);
+                }
+            }
             "limit" | "take" | "offset" | "skip" => {
                 let is_limit = matches!(stage.method, "limit" | "take");
+                if !is_limit {
+                    offset_span = Some(stage.method_span);
+                }
                 if let Some(arg) = stage.args.first().and_then(Argument::as_expression) {
                     match unwrap_expr(arg) {
-                        Expression::NumericLiteral(n) if n.value >= 0.0 && n.value.fract() == 0.0 => {
+                        Expression::NumericLiteral(n)
+                            if n.value >= 0.0 && n.value.fract() == 0.0 =>
+                        {
                             let val_sql = format!("{}", n.value as u64);
                             if is_limit {
                                 limit_sql = Some(val_sql);
@@ -1509,6 +1022,13 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                                     table_params: HashMap::new(),
                                     bound_tables: &bound_tables,
                                     param_ident,
+                                    group_ident: None,
+                                    group_keys: &group_keys,
+                                    grouped_cols: &grouped_cols,
+                                    enforce_grouped_columns: false,
+                                    allow_aggregates: false,
+                                    inside_aggregate: false,
+                                    saw_aggregate: false,
                                     explicit_param_types: explicit_types,
                                     params: &mut params,
                                     param_order: &mut param_order,
@@ -1564,11 +1084,17 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                 };
                 let (p_names, explicit_types) = extract_arrow_params_and_types(arrow, source);
                 let mut tbl_map = HashMap::new();
-                for (idx, name) in p_names.iter().take(bound_tables.len()).enumerate() {
+                let t_len = bound_tables.len();
+                for (idx, name) in p_names.iter().take(t_len).enumerate() {
                     if !name.is_empty() {
                         tbl_map.insert(*name, idx);
                     }
                 }
+                let group_ident = if p_names.len() > t_len {
+                    p_names.get(t_len).copied()
+                } else {
+                    None
+                };
                 let Some(body_expr) = arrow_return_expr(arrow) else {
                     let sp = arrow.span();
                     diagnostics.push(make_diag(
@@ -1594,6 +1120,7 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     continue;
                 };
 
+                let has_group = !group_clauses.is_empty();
                 let mut ctx = SqlTranslateCtx {
                     source,
                     encoding,
@@ -1601,6 +1128,13 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     table_params: tbl_map,
                     bound_tables: &bound_tables,
                     param_ident: None,
+                    group_ident,
+                    group_keys: &group_keys,
+                    grouped_cols: &grouped_cols,
+                    enforce_grouped_columns: has_group,
+                    allow_aggregates: true,
+                    inside_aggregate: false,
+                    saw_aggregate: false,
                     explicit_param_types: explicit_types,
                     params: &mut params,
                     param_order: &mut param_order,
@@ -1627,25 +1161,17 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     let out_alias = key_id.name.as_str().to_owned();
                     let orig_key_start = key_id.span().start as usize;
 
-                    if let Some((sql_col, field, left_joined)) = ctx.resolve_table_field(&prop.value)
-                    {
-                        let ts_ty = catalog_field_to_ts(field, &req.enums, left_joined);
-                        projected_cols.push(ProjectedLinqColumn {
-                            sql_expr: format!("{sql_col} AS {}", quote_pg_ident(&out_alias)),
-                            alias: out_alias,
-                            ts_type: ts_ty,
-                            orig_byte_start: Some(orig_key_start),
-                        });
-                    } else {
-                        let expr_sql = ctx.translate_expr(&prop.value, None);
-                        projected_cols.push(ProjectedLinqColumn {
-                            sql_expr: format!("{expr_sql} AS {}", quote_pg_ident(&out_alias)),
-                            alias: out_alias,
-                            ts_type: "unknown".to_owned(),
-                            orig_byte_start: Some(orig_key_start),
-                        });
-                    }
+                    let (val_sql, ts_ty, raw_table_col) =
+                        ctx.translate_projection_value(&prop.value);
+                    projected_cols.push(ProjectedLinqColumn {
+                        sql_expr: format!("{val_sql} AS {}", quote_pg_ident(&out_alias)),
+                        alias: out_alias,
+                        ts_type: ts_ty,
+                        orig_byte_start: Some(orig_key_start),
+                        table_col: raw_table_col,
+                    });
                 }
+                select_saw_aggregate = ctx.saw_aggregate;
             }
             other => {
                 diagnostics.push(make_diag(
@@ -1653,7 +1179,58 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                     stage.method_span.0,
                     stage.method_span.1,
                     4104,
-                    format!("Unknown `.linq` query operator `.{other}()`; supported operators: join, leftJoin, where, select, orderBy, orderByDesc, distinct, limit/take, offset/skip."),
+                    format!("Unknown `.linq` query operator `.{other}()`; supported operators: join, leftJoin, where, groupBy, having, select, orderBy, orderByDesc, thenBy, thenByDesc, afterCursor, beforeCursor, distinct, limit/take, offset/skip."),
+                    encoding,
+                ));
+            }
+        }
+    }
+
+    for dc in deferred_cursors {
+        if let Some(pred) = synthesize_keyset_cursor_predicate(
+            source,
+            encoding,
+            &req.enums,
+            dc.is_before,
+            dc.method_span,
+            dc.args,
+            &order_keys,
+            dc.line,
+            &mut access_accs,
+            &mut params,
+            &mut param_order,
+            &mut diagnostics,
+        ) {
+            where_clauses.push(pred);
+        }
+    }
+
+    if has_cursor {
+        if let Some((o_start, o_len)) = offset_span {
+            diagnostics.push(make_diag(
+                source,
+                o_start,
+                o_len,
+                4108,
+                "Keyset cursor pagination (`.afterCursor` / `.beforeCursor`) cannot be combined with `.offset()` / `.skip()`.",
+                encoding,
+            ));
+        }
+    }
+
+    if select_saw_aggregate && group_clauses.is_empty() {
+        for col in &projected_cols {
+            if col.table_col.is_some() {
+                let start = col.orig_byte_start.unwrap_or(0);
+                diagnostics.push(make_diag(
+                    source,
+                    start,
+                    col.alias.len().max(1),
+                    4107,
+                    format!(
+                        "Projected column \"{}\" cannot be mixed with aggregate functions without `.groupBy(...)`.",
+                        col.alias
+                    ),
                     encoding,
                 ));
             }
@@ -1661,23 +1238,58 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
     }
 
     if !has_explicit_select {
-        let primary = &bound_tables[0];
-        for f in &primary.model.fields {
-            if f.ignored || f.kind == "relation" {
-                continue;
+        if !group_keys.is_empty() {
+            for gk in &group_keys {
+                let alias = gk
+                    .key_prop
+                    .clone()
+                    .unwrap_or_else(|| gk.field.name.clone());
+                projected_cols.push(ProjectedLinqColumn {
+                    sql_expr: format!("{} AS {}", gk.sql_expr, quote_pg_ident(&alias)),
+                    alias,
+                    ts_type: gk.ts_type.clone(),
+                    orig_byte_start: None,
+                    table_col: Some((gk.table_idx, gk.field.column.clone())),
+                });
             }
-            let col_sql = format!(
-                "{}.{} AS {}",
-                quote_pg_ident(&primary.sql_alias),
-                quote_pg_ident(&f.column),
-                quote_pg_ident(&f.name)
-            );
-            projected_cols.push(ProjectedLinqColumn {
-                alias: f.name.clone(),
-                sql_expr: col_sql,
-                ts_type: catalog_field_to_ts(f, &req.enums, primary.left_joined),
-                orig_byte_start: None,
-            });
+        } else {
+            let primary = &bound_tables[0];
+            for f in &primary.model.fields {
+                if f.ignored || f.kind == "relation" {
+                    continue;
+                }
+                let col_sql = format!(
+                    "{}.{} AS {}",
+                    quote_pg_ident(&primary.sql_alias),
+                    quote_pg_ident(&f.column),
+                    quote_pg_ident(&f.name)
+                );
+                projected_cols.push(ProjectedLinqColumn {
+                    alias: f.name.clone(),
+                    sql_expr: col_sql,
+                    ts_type: catalog_field_to_ts(f, &req.enums, primary.left_joined),
+                    orig_byte_start: None,
+                    table_col: Some((0, f.column.clone())),
+                });
+            }
+        }
+    }
+
+    // When `SELECT DISTINCT` projects 1..=3 concrete scalar columns on a single table without `GROUP BY`,
+    // record those distinct key columns in `group_by_columns` so B-tree E-G-S / index-only deduplication is checked.
+    if distinct && group_clauses.is_empty() && has_explicit_select && !select_saw_aggregate {
+        let distinct_tcs: Vec<(usize, String)> = projected_cols
+            .iter()
+            .filter_map(|c| c.table_col.clone())
+            .collect();
+        if !distinct_tcs.is_empty() && distinct_tcs.len() == projected_cols.len() && distinct_tcs.len() <= 3 {
+            let first_ti = distinct_tcs[0].0;
+            if distinct_tcs.iter().all(|(ti, _)| *ti == first_ti) {
+                let d_line = access_accs[first_ti].decl_line;
+                for (_, col_name) in distinct_tcs {
+                    access_accs[first_ti].push_group_by(&col_name, d_line);
+                }
+            }
         }
     }
 
@@ -1708,6 +1320,12 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
     if !where_clauses.is_empty() {
         sql_parts.push(format!("WHERE {}", where_clauses.join(" AND ")));
     }
+    if !group_clauses.is_empty() {
+        sql_parts.push(format!("GROUP BY {}", group_clauses.join(", ")));
+    }
+    if !having_clauses.is_empty() {
+        sql_parts.push(format!("HAVING {}", having_clauses.join(" AND ")));
+    }
     if !order_clauses.is_empty() {
         sql_parts.push(format!("ORDER BY {}", order_clauses.join(", ")));
     }
@@ -1724,7 +1342,8 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
     let column_names: Vec<String> = projected_cols.iter().map(|c| c.alias.clone()).collect();
 
     let mut ts_lines = vec![
-        "// GENERATED IN-MEMORY BY supacloud-app-compiler (Rust Oxc .linq -> PostgreSQL)".to_owned(),
+        "// GENERATED IN-MEMORY BY supacloud-app-compiler (Rust Oxc .linq -> PostgreSQL)"
+            .to_owned(),
         "export interface SupaCloudMappedReadSqlQuery<TParams, TRow> {".to_owned(),
         "  readonly kind: \"supacloud.sql.read\";".to_owned(),
         "  readonly sourceLanguage: \"linq\";".to_owned(),
@@ -1825,10 +1444,15 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
             join_eq_columns: acc.join_eq_columns,
             where_eq_columns: acc.where_eq_columns,
             where_range_columns: acc.where_range_columns,
+            group_by_columns: acc.group_by_columns,
             order_by_columns: acc.order_by_columns,
+            keyset_cursor_columns: acc.keyset_cursor_columns,
+            has_distinct: distinct && !acc.is_joined,
             has_limit,
             line: acc
-                .predicate_line
+                .cursor_line
+                .or(acc.group_line)
+                .or(acc.predicate_line)
                 .or(acc.sort_line)
                 .or(acc.join_line)
                 .unwrap_or(acc.decl_line),

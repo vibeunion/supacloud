@@ -182,7 +182,10 @@ export interface RustLinqTableAccessPathDto {
   readonly joinEqColumns: readonly string[];
   readonly whereEqColumns: readonly string[];
   readonly whereRangeColumns: readonly string[];
+  readonly groupByColumns?: readonly string[];
   readonly orderByColumns: readonly RustLinqOrderByColumnDto[];
+  readonly keysetCursorColumns?: readonly RustLinqOrderByColumnDto[];
+  readonly hasDistinct?: boolean;
   readonly hasLimit: boolean;
   readonly line: number;
 }
@@ -392,11 +395,23 @@ export function resolveRustAstEngineCommand(): readonly string[] | null {
   }
 
   // 1. Direct `supacloud-app-compiler` binary (local worktree, root repo target, packaged bin, or PATH)
+  const orderPairByMtime = (relPath: string, dbgPath: string): string[] => {
+    const hasRel = isExecutableFile(relPath);
+    const hasDbg = isExecutableFile(dbgPath);
+    if (hasRel && hasDbg) {
+      return statSync(dbgPath).mtimeMs > statSync(relPath).mtimeMs ? [dbgPath, relPath] : [relPath, dbgPath];
+    }
+    return [relPath, dbgPath];
+  };
   const directPaths = [
-    resolve(srcDir, "../../../crates/target/release", binName),
-    resolve(srcDir, "../../../crates/target/debug", binName),
-    resolve(srcDir, "../../../../../crates/target/release", binName),
-    resolve(srcDir, "../../../../../crates/target/debug", binName),
+    ...orderPairByMtime(
+      resolve(srcDir, "../../../crates/target/release", binName),
+      resolve(srcDir, "../../../crates/target/debug", binName),
+    ),
+    ...orderPairByMtime(
+      resolve(srcDir, "../../../../../crates/target/release", binName),
+      resolve(srcDir, "../../../../../crates/target/debug", binName),
+    ),
     resolve(srcDir, "../bin", binName),
     resolve(srcDir, "../../cli/bin", binName),
   ];

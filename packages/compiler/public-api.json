@@ -44,6 +44,11 @@
       "signature": "export interface AllowedRollupWarningRule {\n    readonly code: string;\n    readonly reason: string;\n    readonly match?: string | RegExp;\n}"
     },
     {
+      "name": "analyzePostgresExplainJson",
+      "kind": "value",
+      "signature": "export declare function analyzePostgresExplainJson(planJson: unknown, options?: SqlExplainAnalysisOptions): SqlExplainPlanSummary | null;"
+    },
+    {
       "name": "analyzeProject",
       "kind": "value",
       "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions, outDir?: string, virtualFiles?: ReadonlyMap<string, string>): Promise<ApplicationGraph>;"
@@ -1324,6 +1329,16 @@
       "signature": "export declare function createInferencePlan(graph: ApplicationGraph, options?: InferenceOptions): InferencePlan;"
     },
     {
+      "name": "createPgQueryExplainExecutor",
+      "kind": "value",
+      "signature": "export declare function createPgQueryExplainExecutor(client: PgExplainQueryableClient, options?: CreatePgQueryExplainExecutorOptions): SqlPrepareExecutor;"
+    },
+    {
+      "name": "CreatePgQueryExplainExecutorOptions",
+      "kind": "type",
+      "signature": "export interface CreatePgQueryExplainExecutorOptions {\n    readonly preflightIndexProbe?: boolean;\n}"
+    },
+    {
       "name": "createPrecompiledTypeBoxCheck",
       "kind": "value",
       "signature": "export declare function createPrecompiledTypeBoxCheck<Schema extends TSchema>(schema: Schema, context?: TProperties): (value: unknown) => value is Static<Schema>;"
@@ -1962,6 +1977,11 @@
       "name": "explainGraph",
       "kind": "value",
       "signature": "export declare function explainGraph(graph: ApplicationGraph, subject: string): string;"
+    },
+    {
+      "name": "explainPlanDegradationsToDiagnostics",
+      "kind": "value",
+      "signature": "export declare function explainPlanDegradationsToDiagnostics(input: {\n    readonly file: string;\n    readonly line: number;\n    readonly summary: SqlExplainPlanSummary;\n    readonly strict?: boolean;\n}): Diagnostic[];"
     },
     {
       "name": "exportGeneratedOpenApiJson",
@@ -2801,7 +2821,7 @@
     {
       "name": "LintLinqQueryIndexesInput",
       "kind": "type",
-      "signature": "export interface LintLinqQueryIndexesInput {\n    readonly linqFiles?: readonly LinqSourceFileInput[];\n    readonly readSqlFiles?: readonly LinqSourceFileInput[];\n    readonly sqlQueries?: readonly SqlPrepareQuerySpec[];\n    readonly precompiledQueries?: readonly PrecompiledLinqAccessPlanInput[];\n    readonly zmodelText?: string;\n    readonly zmodelFile?: string;\n    readonly indexSql?: string;\n    readonly indexes?: readonly RlsIndexLintIndexInput[];\n    readonly catalog?: LinqCatalogLike;\n    readonly models?: readonly RlsIndexLintCatalogModelLike[];\n    readonly strict?: boolean;\n}"
+      "signature": "export interface LintLinqQueryIndexesInput {\n    readonly linqFiles?: readonly LinqSourceFileInput[];\n    readonly readSqlFiles?: readonly LinqSourceFileInput[];\n    readonly sqlQueries?: readonly SqlPrepareQuerySpec[];\n    readonly precompiledQueries?: readonly PrecompiledLinqAccessPlanInput[];\n    readonly zmodelText?: string;\n    readonly zmodelFile?: string;\n    readonly indexSql?: string;\n    readonly indexes?: readonly RlsIndexLintIndexInput[];\n    readonly catalog?: LinqCatalogLike;\n    readonly models?: readonly RlsIndexLintCatalogModelLike[];\n    readonly explainExecutor?: SqlPrepareExecutor;\n    readonly prepareCache?: SqlPrepareCacheDocument;\n    readonly explainOptions?: SqlExplainAnalysisOptions;\n    readonly strict?: boolean;\n}"
     },
     {
       "name": "lintRlsIndexes",
@@ -3282,6 +3302,11 @@
       "name": "parseSemanticSnapshot",
       "kind": "value",
       "signature": "export declare function parseSemanticSnapshot(input: unknown): SemanticSnapshot;"
+    },
+    {
+      "name": "PgExplainQueryableClient",
+      "kind": "type",
+      "signature": "export interface PgExplainQueryableClient {\n    query<T = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<{\n        readonly rows: readonly T[];\n    }>;\n    transaction?<T>(fn: (tx: {\n        query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<{\n            readonly rows: readonly R[];\n        }>;\n        exec?(sql: string): Promise<void>;\n    }) => Promise<T>): Promise<T>;\n}"
     },
     {
       "name": "PgoDerivedDeliveryBinaryArtifact",
@@ -3871,7 +3896,7 @@
     {
       "name": "RustLinqTableAccessPathDto",
       "kind": "type",
-      "signature": "export interface RustLinqTableAccessPathDto {\n    readonly modelName: string;\n    readonly schema: string;\n    readonly table: string;\n    readonly sqlAlias: string;\n    readonly isJoined: boolean;\n    readonly joinEqColumns: readonly string[];\n    readonly whereEqColumns: readonly string[];\n    readonly whereRangeColumns: readonly string[];\n    readonly orderByColumns: readonly RustLinqOrderByColumnDto[];\n    readonly hasLimit: boolean;\n    readonly line: number;\n}"
+      "signature": "export interface RustLinqTableAccessPathDto {\n    readonly modelName: string;\n    readonly schema: string;\n    readonly table: string;\n    readonly sqlAlias: string;\n    readonly isJoined: boolean;\n    readonly joinEqColumns: readonly string[];\n    readonly whereEqColumns: readonly string[];\n    readonly whereRangeColumns: readonly string[];\n    readonly groupByColumns?: readonly string[];\n    readonly orderByColumns: readonly RustLinqOrderByColumnDto[];\n    readonly keysetCursorColumns?: readonly RustLinqOrderByColumnDto[];\n    readonly hasDistinct?: boolean;\n    readonly hasLimit: boolean;\n    readonly line: number;\n}"
     },
     {
       "name": "sanitizeAndVerifyEdgeBundle",
@@ -4084,6 +4109,26 @@
       "signature": "export declare const SQL_SAFETY_DIAGNOSTIC_CODES: {\n    readonly \"sql-result-assertion\": {\n        readonly errorCode: \"SC6007\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6007\";\n    };\n    readonly \"sql-raw-dynamic\": {\n        readonly errorCode: \"SC6008\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6008\";\n    };\n};"
     },
     {
+      "name": "SqlExplainAnalysisOptions",
+      "kind": "type",
+      "signature": "export interface SqlExplainAnalysisOptions {\n    readonly highCardinalityTables?: readonly string[];\n    readonly minHighCardinalityRows?: number;\n    readonly minSortRows?: number;\n    readonly strict?: boolean;\n}"
+    },
+    {
+      "name": "SqlExplainIssueSummary",
+      "kind": "type",
+      "signature": "export interface SqlExplainIssueSummary {\n    readonly kind: \"seq-scan\" | \"external-sort\" | \"explicit-sort\";\n    readonly schema: string;\n    readonly table?: string;\n    readonly filter?: string;\n    readonly sortKey?: readonly string[];\n    readonly sortSpaceType?: string;\n    readonly sortMethod?: string;\n    readonly planRows: number;\n    readonly totalCost: number;\n}"
+    },
+    {
+      "name": "SqlExplainPlanSummary",
+      "kind": "type",
+      "signature": "export interface SqlExplainPlanSummary {\n    readonly rootNodeType: string;\n    readonly totalCost: number;\n    readonly planRows: number;\n    readonly indexScans: readonly string[];\n    readonly seqScans: readonly string[];\n    readonly sortKeys: readonly (readonly string[])[];\n    readonly issues: readonly SqlExplainIssueSummary[];\n}"
+    },
+    {
+      "name": "SqlExplainResult",
+      "kind": "type",
+      "signature": "export type SqlExplainResult = {\n    readonly ok: true;\n    readonly planJson: unknown;\n} | {\n    readonly ok: false;\n    readonly error: string;\n    readonly code?: string;\n};"
+    },
+    {
       "name": "SqlPrepareCacheDocument",
       "kind": "type",
       "signature": "export interface SqlPrepareCacheDocument {\n    readonly version: 1;\n    readonly schemaHash?: string;\n    readonly queries: Readonly<Record<string, SqlPrepareCacheEntry>>;\n}"
@@ -4091,7 +4136,7 @@
     {
       "name": "SqlPrepareCacheEntry",
       "kind": "type",
-      "signature": "export interface SqlPrepareCacheEntry {\n    readonly hash: string;\n    readonly sql: string;\n    readonly paramTypes: readonly string[];\n    readonly columns: readonly SqlPrepareColumnMeta[];\n    readonly verifiedAt: string;\n}"
+      "signature": "export interface SqlPrepareCacheEntry {\n    readonly hash: string;\n    readonly sql: string;\n    readonly paramTypes: readonly string[];\n    readonly columns: readonly SqlPrepareColumnMeta[];\n    readonly verifiedAt: string;\n    readonly explainPlan?: SqlExplainPlanSummary;\n}"
     },
     {
       "name": "SqlPrepareColumnMeta",
@@ -4101,7 +4146,7 @@
     {
       "name": "SqlPrepareExecutor",
       "kind": "type",
-      "signature": "export interface SqlPrepareExecutor {\n    prepare(sql: string): Promise<SqlPrepareResult>;\n}"
+      "signature": "export interface SqlPrepareExecutor {\n    prepare(sql: string): Promise<SqlPrepareResult>;\n    explain?(sql: string, paramTypes?: readonly string[]): Promise<SqlExplainResult>;\n}"
     },
     {
       "name": "SqlPrepareQuerySpec",
@@ -4536,7 +4581,7 @@
     {
       "name": "verifySqlQueriesAgainstPostgres",
       "kind": "value",
-      "signature": "export declare function verifySqlQueriesAgainstPostgres(options: {\n    readonly queries: readonly SqlPrepareQuerySpec[];\n    readonly executor?: SqlPrepareExecutor;\n    readonly cache?: SqlPrepareCacheDocument;\n    readonly offline?: boolean;\n    readonly schemaHash?: string;\n}): Promise<{\n    readonly ok: boolean;\n    readonly mode: \"live\" | \"offline\";\n    readonly diagnostics: Diagnostic[];\n    readonly cache: SqlPrepareCacheDocument;\n    readonly verifiedCount: number;\n}>;"
+      "signature": "export declare function verifySqlQueriesAgainstPostgres(options: {\n    readonly queries: readonly SqlPrepareQuerySpec[];\n    readonly executor?: SqlPrepareExecutor;\n    readonly cache?: SqlPrepareCacheDocument;\n    readonly offline?: boolean;\n    readonly schemaHash?: string;\n    readonly verifyExplainPlans?: boolean | SqlExplainAnalysisOptions;\n}): Promise<{\n    readonly ok: boolean;\n    readonly mode: \"live\" | \"offline\";\n    readonly diagnostics: Diagnostic[];\n    readonly cache: SqlPrepareCacheDocument;\n    readonly verifiedCount: number;\n}>;"
     },
     {
       "name": "verifyZeroEvalEdgeBundle",

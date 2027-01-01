@@ -589,3 +589,145 @@ test("SC4255 unifies .read.sql (:namedParam) & inline SELECT SQL access plans an
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("SC4255 validates GROUP BY, SELECT DISTINCT, uniform Keyset Cursors, and mixed-direction ASC/DESC B-tree indexes", async () => {
+  const zmodel = [
+    "datasource db {",
+    '  provider = "postgresql"',
+    "}",
+    "model Order {",
+    "  id         String   @id",
+    '  tenantId   String   @map("tenant_id")',
+    '  customerId String   @map("customer_id")',
+    "  status     String",
+    '  totalCents Int      @map("total_cents")',
+    '  createdAt  DateTime @map("created_at")',
+    "  @@index([tenantId])",
+    '  @@map("orders")',
+    "}",
+    "",
+  ].join("\n");
+
+  const groupLinq = [
+    'from("Order")',
+    "  .where((o, p) => o.tenantId === p.tenantId)",
+    "  .groupBy((o) => ({ status: o.status, customerId: o.customerId }))",
+    "  .having((o, g, p) => g.count() >= p.minOrders)",
+    "  .select((o, g) => ({ status: g.key.status, customerId: o.customerId, total: g.sum(o.totalCents) }))",
+    "",
+  ].join("\n");
+
+  const distinctLinq = [
+    'from("Order")',
+    "  .where((o, p) => o.tenantId === p.tenantId)",
+    "  .distinct()",
+    "  .select((o) => ({ status: o.status }))",
+    "",
+  ].join("\n");
+
+  const uniformCursorLinq = [
+    'from("Order")',
+    "  .where((o, p) => o.tenantId === p.tenantId)",
+    "  .orderByDesc((o) => o.totalCents)",
+    "  .thenByDesc((o) => o.id)",
+    "  .afterCursor()",
+    "  .limit(20)",
+    "",
+  ].join("\n");
+
+  const mixedCursorLinq = [
+    'from("Order")',
+    "  .where((o, p) => o.tenantId === p.tenantId)",
+    "  .orderByDesc((o) => o.createdAt)",
+    "  .thenBy((o) => o.id)",
+    "  .afterCursor()",
+    "  .limit(20)",
+    "",
+  ].join("\n");
+
+  try {
+    const uncovered = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/group.linq", content: groupLinq },
+        { file: "src/distinct.linq", content: distinctLinq },
+        { file: "src/cursor-uniform.linq", content: uniformCursorLinq },
+        { file: "src/cursor-mixed.linq", content: mixedCursorLinq },
+      ],
+      zmodelText: zmodel,
+      zmodelFile: "schema.zmodel",
+    });
+
+    expect(uncovered).toHaveLength(4);
+    expect(uncovered[0]?.message).toContain("GROUP BY (status, customer_id)");
+    expect(uncovered[0]?.fix).toEqual({
+      type: "add_zmodel_composite_index",
+      targetFile: "schema.zmodel",
+      modelName: "Order",
+      fields: ["tenantId", "status", "customerId"],
+    });
+
+    expect(uncovered[1]?.message).toContain("SELECT DISTINCT (status)");
+    expect(uncovered[1]?.fix).toEqual({
+      type: "add_zmodel_composite_index",
+      targetFile: "schema.zmodel",
+      modelName: "Order",
+      fields: ["tenantId", "status"],
+    });
+
+    // Uniform DESC/DESC cursor CAN use ZModel @@index([tenantId, totalCents, id]) via Backward Index Scan!
+    expect(uncovered[2]?.message).toContain("KEYSET CURSOR (total_cents DESC, id DESC)");
+    expect(uncovered[2]?.fix).toEqual({
+      type: "add_zmodel_composite_index",
+      targetFile: "schema.zmodel",
+      modelName: "Order",
+      fields: ["tenantId", "totalCents", "id"],
+    });
+
+    // Mixed DESC/ASC cursor CANNOT be fixed by an all-ASC ZModel @@index; fix is omitted & directional SQL DDL suggested!
+    expect(uncovered[3]?.message).toContain("KEYSET CURSOR (created_at DESC, id ASC)");
+    expect(uncovered[3]?.fix).toBeUndefined();
+    expect(uncovered[3]?.suggestion).toContain('("tenant_id", "created_at" DESC, "id")');
+
+    // Verify an all-ASC index on (tenant_id, created_at, id) still flags mixed-direction cursor,
+    // while covering permuted GROUP BY, SELECT DISTINCT, and uniform Backward Index Scan cursor!
+    const afterAscIndexes = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/group.linq", content: groupLinq },
+        { file: "src/distinct.linq", content: distinctLinq },
+        { file: "src/cursor-uniform.linq", content: uniformCursorLinq },
+        { file: "src/cursor-mixed.linq", content: mixedCursorLinq },
+      ],
+      zmodelText: zmodel,
+      indexSql: `
+        CREATE INDEX idx_orders_group ON public.orders (tenant_id, customer_id, status);
+        CREATE INDEX idx_orders_uniform_cursor ON public.orders (tenant_id, total_cents, id);
+        CREATE INDEX idx_orders_all_asc ON public.orders (tenant_id, created_at, id);
+      `,
+    });
+    // Note: idx_orders_group doesn't start with (tenant_id, status), so let's add (tenant_id, status) or check!
+    expect(afterAscIndexes.map((d) => d.file)).toEqual([
+      "src/distinct.linq",
+      "src/cursor-mixed.linq",
+    ]);
+
+    // Adding (tenant_id, status, customer_id) + directional (tenant_id, created_at DESC, id ASC) clears all 4!
+    const allCovered = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/group.linq", content: groupLinq },
+        { file: "src/distinct.linq", content: distinctLinq },
+        { file: "src/cursor-uniform.linq", content: uniformCursorLinq },
+        { file: "src/cursor-mixed.linq", content: mixedCursorLinq },
+      ],
+      zmodelText: zmodel,
+      indexSql: `
+        CREATE INDEX idx_orders_status_cust ON public.orders (tenant_id, status, customer_id);
+        CREATE INDEX idx_orders_uniform_cursor ON public.orders (tenant_id, total_cents, id);
+        CREATE INDEX idx_orders_mixed_cursor ON public.orders (tenant_id, created_at DESC, id ASC);
+      `,
+    });
+    expect(allCovered).toEqual([]);
+  } finally {
+    clearRustAstEngineCache();
+    disposeRustAstWorker();
+  }
+});

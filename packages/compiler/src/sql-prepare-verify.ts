@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { normalizeNamedSqlParametersForAst } from "@supacloud/db";
 import type { Diagnostic } from "./types";
+import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 
 export interface SqlPrepareQuerySpec {
   readonly id: string;
@@ -14,12 +16,35 @@ export interface SqlPrepareColumnMeta {
   readonly nullable?: boolean;
 }
 
+export interface SqlExplainIssueSummary {
+  readonly kind: "seq-scan" | "external-sort" | "explicit-sort";
+  readonly schema: string;
+  readonly table?: string;
+  readonly filter?: string;
+  readonly sortKey?: readonly string[];
+  readonly sortSpaceType?: string;
+  readonly sortMethod?: string;
+  readonly planRows: number;
+  readonly totalCost: number;
+}
+
+export interface SqlExplainPlanSummary {
+  readonly rootNodeType: string;
+  readonly totalCost: number;
+  readonly planRows: number;
+  readonly indexScans: readonly string[];
+  readonly seqScans: readonly string[];
+  readonly sortKeys: readonly (readonly string[])[];
+  readonly issues: readonly SqlExplainIssueSummary[];
+}
+
 export interface SqlPrepareCacheEntry {
   readonly hash: string;
   readonly sql: string;
   readonly paramTypes: readonly string[];
   readonly columns: readonly SqlPrepareColumnMeta[];
   readonly verifiedAt: string;
+  readonly explainPlan?: SqlExplainPlanSummary;
 }
 
 export interface SqlPrepareCacheDocument {
@@ -40,8 +65,47 @@ export type SqlPrepareResult =
       readonly code?: string;
     };
 
+export type SqlExplainResult =
+  | {
+      readonly ok: true;
+      readonly planJson: unknown;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly code?: string;
+    };
+
 export interface SqlPrepareExecutor {
   prepare(sql: string): Promise<SqlPrepareResult>;
+  explain?(sql: string, paramTypes?: readonly string[]): Promise<SqlExplainResult>;
+}
+
+export interface SqlExplainAnalysisOptions {
+  readonly highCardinalityTables?: readonly string[];
+  readonly minHighCardinalityRows?: number;
+  readonly minSortRows?: number;
+  readonly strict?: boolean;
+}
+
+export interface PgExplainQueryableClient {
+  query<T = Record<string, unknown>>(
+    sql: string,
+    params?: readonly unknown[],
+  ): Promise<{ readonly rows: readonly T[] }>;
+  transaction?<T>(fn: (tx: {
+    query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<{ readonly rows: readonly R[] }>;
+    exec?(sql: string): Promise<void>;
+  }) => Promise<T>): Promise<T>;
+}
+
+export interface CreatePgQueryExplainExecutorOptions {
+  /**
+   * When true, runs `EXPLAIN` with `SET LOCAL enable_seqscan = off` so schema-only
+   * 0-row PGlite preflight databases still choose `Index Scan` whenever a covering
+   * B-tree index exists and only fall back to `Seq Scan` / `Sort` when unindexed.
+   */
+  readonly preflightIndexProbe?: boolean;
 }
 
 export interface SqlSourceFileInput {
@@ -300,12 +364,371 @@ export function extractStaticSqlQueriesFromSource(
  * Verifies extracted SQL statements either live against PostgreSQL (`PREPARE`)
  * or offline against `.supacloud/sql-prepare-cache.json` (CI mode with zero DB).
  */
+const READ_ONLY_EXPLAIN_START_RE = /^\s*(?:SELECT|WITH)\b/i;
+const AGGREGATE_PLAN_NODES: ReadonlySet<string> = new Set([
+  "Aggregate",
+  "GroupAggregate",
+  "HashAggregate",
+  "MixedAggregate",
+]);
+const SELECTIVE_PARENT_NODES: ReadonlySet<string> = new Set([
+  "Limit",
+  "Sort",
+  "Incremental Sort",
+  "Aggregate",
+  "Group",
+  "GroupAggregate",
+  "HashAggregate",
+  "Unique",
+  "Nested Loop",
+  "Merge Join",
+  "Hash Join",
+]);
+
+function normalizeHighCardinalitySet(tables: readonly string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const raw of tables ?? []) {
+    const clean = raw.trim().replace(/"+/g, "").toLowerCase();
+    if (!clean) continue;
+    out.add(clean);
+    if (!clean.includes(".")) out.add(`public.${clean}`);
+  }
+  return out;
+}
+
+function unwrapExplainRootPlan(planJson: unknown): Record<string, unknown> | null {
+  let cur: unknown = planJson;
+  if (typeof cur === "string") {
+    try {
+      cur = JSON.parse(cur);
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(cur) && cur.length > 0) cur = cur[0];
+  if (typeof cur === "object" && cur !== null) {
+    const rec = cur as Record<string, unknown>;
+    if (rec["QUERY PLAN"] !== undefined) return unwrapExplainRootPlan(rec["QUERY PLAN"]);
+    if (typeof rec["Plan"] === "object" && rec["Plan"] !== null) {
+      return rec["Plan"] as Record<string, unknown>;
+    }
+    if (typeof rec["Node Type"] === "string") return rec;
+  }
+  return null;
+}
+
+/**
+ * Inspects a PostgreSQL / PGlite `EXPLAIN (FORMAT JSON)` plan tree for high-cardinality
+ * `Seq Scan` and explicit / external-disk `Sort` degradations (`SC4255`).
+ */
+export function analyzePostgresExplainJson(
+  planJson: unknown,
+  options: SqlExplainAnalysisOptions = {},
+): SqlExplainPlanSummary | null {
+  const root = unwrapExplainRootPlan(planJson);
+  if (!root) return null;
+
+  const minRows = options.minHighCardinalityRows ?? 1_000;
+  const minSortRows = options.minSortRows ?? minRows;
+  const highCardSet = normalizeHighCardinalitySet(options.highCardinalityTables);
+
+  const indexScans: string[] = [];
+  const seqScans: string[] = [];
+  const sortKeys: Array<readonly string[]> = [];
+  const issues: SqlExplainIssueSummary[] = [];
+
+  const isHighCardTable = (schema: string, table: string, planRows: number, removedRows: number, totalCost: number): boolean => {
+    const fq = `${schema}.${table}`.toLowerCase();
+    return (
+      highCardSet.has(fq)
+      || highCardSet.has(table.toLowerCase())
+      || planRows >= minRows
+      || removedRows >= minRows
+      || totalCost >= 1_000_000_000
+    );
+  };
+
+  const walk = (
+    node: Record<string, unknown>,
+    hasSelectiveAncestor: boolean,
+  ): { scannedTables: Array<{ schema: string; table: string; highCard: boolean }> } => {
+    const nodeType = typeof node["Node Type"] === "string" ? node["Node Type"] : "Unknown";
+    const schema = typeof node["Schema"] === "string" && node["Schema"] ? node["Schema"] : "public";
+    const table = typeof node["Relation Name"] === "string" ? node["Relation Name"] : undefined;
+    const indexName = typeof node["Index Name"] === "string" ? node["Index Name"] : undefined;
+    const planRows = typeof node["Plan Rows"] === "number" ? node["Plan Rows"] : 0;
+    const totalCost = typeof node["Total Cost"] === "number" ? node["Total Cost"] : 0;
+    const filter = typeof node["Filter"] === "string" ? node["Filter"] : undefined;
+    const removedRows = typeof node["Rows Removed by Filter"] === "number" ? node["Rows Removed by Filter"] : 0;
+
+    if (
+      nodeType === "Index Scan"
+      || nodeType === "Index Only Scan"
+      || nodeType === "Bitmap Index Scan"
+      || nodeType === "Bitmap Heap Scan"
+    ) {
+      const label = indexName ?? (table ? `${schema}.${table}` : nodeType);
+      if (!indexScans.includes(label)) indexScans.push(label);
+    }
+
+    const childrenRaw = Array.isArray(node["Plans"]) ? (node["Plans"] as unknown[]) : [];
+    const childNodes = childrenRaw.filter(
+      (c): c is Record<string, unknown> => typeof c === "object" && c !== null,
+    );
+    const nextSelective = hasSelectiveAncestor || SELECTIVE_PARENT_NODES.has(nodeType);
+    const scannedTables: Array<{ schema: string; table: string; highCard: boolean }> = [];
+
+    for (const child of childNodes) {
+      const sub = walk(child, nextSelective);
+      for (const st of sub.scannedTables) scannedTables.push(st);
+    }
+
+    if (table) {
+      const highCard = isHighCardTable(schema, table, planRows, removedRows, totalCost);
+      scannedTables.push({ schema, table, highCard });
+      if (nodeType === "Seq Scan") {
+        const fq = `${schema}.${table}`;
+        if (!seqScans.includes(fq)) seqScans.push(fq);
+        if (highCard && (Boolean(filter) || hasSelectiveAncestor)) {
+          issues.push({
+            kind: "seq-scan",
+            schema,
+            table,
+            ...(filter !== undefined ? { filter } : {}),
+            planRows,
+            totalCost,
+          });
+        }
+      }
+    }
+
+    if (nodeType === "Sort") {
+      const rawKeys = Array.isArray(node["Sort Key"])
+        ? (node["Sort Key"] as unknown[]).filter((k): k is string => typeof k === "string")
+        : [];
+      if (rawKeys.length > 0) sortKeys.push(rawKeys);
+      const sortSpaceType = typeof node["Sort Space Type"] === "string" ? node["Sort Space Type"] : undefined;
+      const sortMethod = typeof node["Sort Method"] === "string" ? node["Sort Method"] : undefined;
+      const isExternalDisk =
+        sortSpaceType?.toLowerCase() === "disk"
+        || Boolean(sortMethod && sortMethod.toLowerCase().includes("external"));
+      const immediateChildType =
+        childNodes.length === 1 && typeof childNodes[0]!["Node Type"] === "string"
+          ? (childNodes[0]!["Node Type"] as string)
+          : "";
+      const isPostAggregationSort = AGGREGATE_PLAN_NODES.has(immediateChildType);
+      const primaryHighCardTable = scannedTables.find((t) => t.highCard);
+      const primaryTable = primaryHighCardTable ?? scannedTables[0];
+
+      if (isExternalDisk) {
+        issues.push({
+          kind: "external-sort",
+          schema: primaryTable?.schema ?? schema,
+          ...(primaryTable?.table ? { table: primaryTable.table } : {}),
+          ...(rawKeys.length > 0 ? { sortKey: rawKeys } : {}),
+          ...(sortSpaceType ? { sortSpaceType } : {}),
+          ...(sortMethod ? { sortMethod } : {}),
+          planRows,
+          totalCost,
+        });
+      } else if (!isPostAggregationSort && (Boolean(primaryHighCardTable) || planRows >= minSortRows)) {
+        issues.push({
+          kind: "explicit-sort",
+          schema: primaryTable?.schema ?? schema,
+          ...(primaryTable?.table ? { table: primaryTable.table } : {}),
+          ...(rawKeys.length > 0 ? { sortKey: rawKeys } : {}),
+          ...(sortSpaceType ? { sortSpaceType } : {}),
+          ...(sortMethod ? { sortMethod } : {}),
+          planRows,
+          totalCost,
+        });
+      }
+    }
+
+    return { scannedTables };
+  };
+
+  walk(root, false);
+
+  return {
+    rootNodeType: typeof root["Node Type"] === "string" ? (root["Node Type"] as string) : "Unknown",
+    totalCost: typeof root["Total Cost"] === "number" ? (root["Total Cost"] as number) : 0,
+    planRows: typeof root["Plan Rows"] === "number" ? (root["Plan Rows"] as number) : 0,
+    indexScans,
+    seqScans,
+    sortKeys,
+    issues,
+  };
+}
+
+/**
+ * Converts PostgreSQL / PGlite `EXPLAIN (FORMAT JSON)` plan degradations (`Seq Scan` /
+ * external or explicit `Sort`) into `SC4255` compiler diagnostics.
+ */
+export function explainPlanDegradationsToDiagnostics(input: {
+  readonly file: string;
+  readonly line: number;
+  readonly summary: SqlExplainPlanSummary;
+  readonly strict?: boolean;
+}): Diagnostic[] {
+  const meta = COMPILER_DIAGNOSTIC_CODES["linq-missing-composite-index"];
+  const out: Diagnostic[] = [];
+  const seen = new Set<string>();
+
+  for (const issue of input.summary.issues) {
+    const targetLabel = issue.table ? `${issue.schema}.${issue.table}` : issue.schema;
+    const sig = `${issue.kind}:${targetLabel}:${(issue.sortKey ?? []).join(",")}:${issue.filter ?? ""}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+
+    const detail =
+      issue.kind === "seq-scan"
+        ? `PostgreSQL EXPLAIN detected a high-cardinality Seq Scan on ${targetLabel}${issue.filter ? ` (Filter: ${issue.filter})` : ""} (est. rows=${String(issue.planRows)}, cost=${issue.totalCost.toFixed(2)}).`
+        : issue.kind === "external-sort"
+          ? `PostgreSQL EXPLAIN detected an External Disk Sort on ${targetLabel}${issue.sortKey ? ` (Sort Key: ${issue.sortKey.join(", ")})` : ""} (${issue.sortMethod ?? "Disk"}; est. rows=${String(issue.planRows)}, cost=${issue.totalCost.toFixed(2)}).`
+          : `PostgreSQL EXPLAIN detected a non-indexed explicit Sort on high-cardinality table ${targetLabel}${issue.sortKey ? ` (Sort Key: ${issue.sortKey.join(", ")})` : ""} (est. rows=${String(issue.planRows)}, cost=${issue.totalCost.toFixed(2)}).`;
+
+    out.push({
+      severity: input.strict ? "error" : "warn",
+      code: "linq-missing-composite-index",
+      errorCode: meta?.code ?? "SC4255",
+      ...(meta ? { docsUrl: meta.docsUrl } : {}),
+      file: input.file,
+      line: input.line,
+      message: detail,
+      suggestion:
+        issue.kind === "seq-scan"
+          ? `Add a covering B-tree composite index on ${targetLabel} matching the leading equality/filter columns in schema.zmodel (@@index([...])) or migrations/*.sql.`
+          : `Add a directional B-tree composite index on ${targetLabel} matching the equality prefix and ORDER BY / GROUP BY sort keys so PostgreSQL can stream tuples via Index Scan without an explicit Sort.`,
+      evidence: [
+        {
+          kind: "declaration",
+          source: targetLabel,
+          detail,
+        },
+      ],
+    });
+  }
+  return out;
+}
+
+function sentinelSqlLiteralForPgType(rawType: string): string {
+  const base = rawType.trim().toLowerCase().replace(/^pg_catalog\./, "");
+  if (base.endsWith("[]") || base.startsWith("_")) {
+    const elem = base.endsWith("[]") ? base.slice(0, -2) : base.slice(1);
+    return `ARRAY[${sentinelSqlLiteralForPgType(elem)}]`;
+  }
+  if (base === "uuid") return "'00000000-0000-0000-0000-000000000001'::uuid";
+  if (base === "bool" || base === "boolean") return "TRUE";
+  if (base.startsWith("int") || base === "smallint" || base === "bigint" || base === "oid") return "1";
+  if (base.startsWith("float") || base === "real" || base === "double precision" || base === "numeric" || base === "decimal") return "1";
+  if (base === "date") return "'2026-01-01'::date";
+  if (base.startsWith("timestamp")) return "'2026-01-01T00:00:00Z'::timestamptz";
+  if (base === "json" || base === "jsonb") return "'{}'::jsonb";
+  return "'sample'";
+}
+
+/**
+ * Creates a live `SqlPrepareExecutor` (implementing both `prepare` and `explain`)
+ * backed by an embedded `PGlite` engine or PostgreSQL client.
+ */
+export function createPgQueryExplainExecutor(
+  client: PgExplainQueryableClient,
+  options: CreatePgQueryExplainExecutorOptions = {},
+): SqlPrepareExecutor {
+  let seq = 0;
+  return {
+    async prepare(rawSql: string): Promise<SqlPrepareResult> {
+      const sql = normalizeNamedSqlParametersForAst(rawSql).trim().replace(/;+\s*$/, "");
+      const stmtName = `__sc_prep_${String(++seq)}`;
+      try {
+        await client.query(`PREPARE ${stmtName} AS ${sql}`);
+        try {
+          const meta = await client.query<{ param_types?: string[] }>(
+            `SELECT parameter_types::text[] AS param_types FROM pg_prepared_statements WHERE name = $1`,
+            [stmtName],
+          );
+          const paramTypes = Array.isArray(meta.rows[0]?.param_types) ? meta.rows[0]!.param_types! : [];
+          return { ok: true, paramTypes, columns: [] };
+        } finally {
+          await client.query(`DEALLOCATE ${stmtName}`).catch(() => {});
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const code = typeof (err as { code?: unknown })?.code === "string" ? (err as { code: string }).code : undefined;
+        return { ok: false, error: msg, ...(code ? { code } : {}) };
+      }
+    },
+
+    async explain(rawSql: string, knownParamTypes?: readonly string[]): Promise<SqlExplainResult> {
+      const sql = normalizeNamedSqlParametersForAst(rawSql).trim().replace(/;+\s*$/, "");
+      if (!READ_ONLY_EXPLAIN_START_RE.test(sql)) {
+        return { ok: false, error: "EXPLAIN plan verification applies only to SELECT / WITH queries." };
+      }
+      const runExplainWithRunner = async (
+        q: <T = Record<string, unknown>>(s: string, p?: readonly unknown[]) => Promise<{ readonly rows: readonly T[] }>,
+      ): Promise<SqlExplainResult> => {
+        if (options.preflightIndexProbe) {
+          await q("SET LOCAL enable_seqscan = off");
+        }
+        try {
+          const genericRes = await q<Record<string, unknown>>(`EXPLAIN (FORMAT JSON, GENERIC_PLAN) ${sql}`);
+          const payload = genericRes.rows[0]?.["QUERY PLAN"] ?? genericRes.rows[0];
+          return { ok: true, planJson: payload };
+        } catch {
+          // Fallback for engines or untyped placeholders requiring PREPARE + EXECUTE
+          const stmtName = `__sc_exp_${String(++seq)}`;
+          await q(`PREPARE ${stmtName} AS ${sql}`);
+          try {
+            let pTypes = knownParamTypes;
+            if (!pTypes) {
+              const meta = await q<{ param_types?: string[] }>(
+                `SELECT parameter_types::text[] AS param_types FROM pg_prepared_statements WHERE name = $1`,
+                [stmtName],
+              );
+              pTypes = meta.rows[0]?.param_types ?? [];
+            }
+            const maxSlot = highestExistingPlaceholder(sql);
+            const argCount = Math.max(pTypes.length, maxSlot);
+            const argsSql =
+              argCount === 0
+                ? ""
+                : `(${Array.from({ length: argCount }, (_, idx) => sentinelSqlLiteralForPgType(pTypes?.[idx] ?? "text")).join(", ")})`;
+            const expRes = await q<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) EXECUTE ${stmtName}${argsSql}`);
+            const payload = expRes.rows[0]?.["QUERY PLAN"] ?? expRes.rows[0];
+            return { ok: true, planJson: payload };
+          } finally {
+            await q(`DEALLOCATE ${stmtName}`).catch(() => {});
+          }
+        }
+      };
+
+      try {
+        if (options.preflightIndexProbe && typeof client.transaction === "function") {
+          return await client.transaction((tx) => runExplainWithRunner((s, p) => tx.query(s, p)));
+        }
+        return await runExplainWithRunner((s, p) => client.query(s, p));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const code = typeof (err as { code?: unknown })?.code === "string" ? (err as { code: string }).code : undefined;
+        return { ok: false, error: msg, ...(code ? { code } : {}) };
+      }
+    },
+  };
+}
+
+/**
+ * Verifies extracted SQL statements either live against PostgreSQL / PGlite (`PREPARE` +
+ * optional `EXPLAIN (FORMAT JSON)` `SC4255` plan verification) or offline against
+ * `.supacloud/sql-prepare-cache.json` (CI mode with zero DB).
+ */
 export async function verifySqlQueriesAgainstPostgres(options: {
   readonly queries: readonly SqlPrepareQuerySpec[];
   readonly executor?: SqlPrepareExecutor;
   readonly cache?: SqlPrepareCacheDocument;
   readonly offline?: boolean;
   readonly schemaHash?: string;
+  readonly verifyExplainPlans?: boolean | SqlExplainAnalysisOptions;
 }): Promise<{
   readonly ok: boolean;
   readonly mode: "live" | "offline";
@@ -314,6 +737,12 @@ export async function verifySqlQueriesAgainstPostgres(options: {
   readonly verifiedCount: number;
 }> {
   const mode: "live" | "offline" = options.offline || !options.executor ? "offline" : "live";
+  const explainOpts: SqlExplainAnalysisOptions | undefined =
+    options.verifyExplainPlans === true
+      ? {}
+      : typeof options.verifyExplainPlans === "object"
+        ? options.verifyExplainPlans
+        : undefined;
   const diagnostics: Diagnostic[] = [];
   const nextQueries: Record<string, SqlPrepareCacheEntry> = {};
   let verifiedCount = 0;
@@ -333,7 +762,7 @@ export async function verifySqlQueriesAgainstPostgres(options: {
         });
       }
       return {
-        ok: diagnostics.length === 0,
+        ok: diagnostics.filter((d) => d.severity === "error").length === 0,
         mode,
         diagnostics,
         cache: {
@@ -371,12 +800,22 @@ export async function verifySqlQueriesAgainstPostgres(options: {
         });
         continue;
       }
+      if (explainOpts && cached.explainPlan) {
+        diagnostics.push(
+          ...explainPlanDegradationsToDiagnostics({
+            file: spec.file,
+            line: spec.line,
+            summary: cached.explainPlan,
+            ...(explainOpts.strict !== undefined ? { strict: explainOpts.strict } : {}),
+          }),
+        );
+      }
       nextQueries[hash] = cached;
       verifiedCount += 1;
     }
 
     return {
-      ok: diagnostics.length === 0,
+      ok: diagnostics.filter((d) => d.severity === "error").length === 0,
       mode,
       diagnostics,
       cache: {
@@ -410,20 +849,39 @@ export async function verifySqlQueriesAgainstPostgres(options: {
       });
       continue;
     }
-    const existingPlaceholderCount = highestExistingPlaceholder(spec.sql);
-    void existingPlaceholderCount;
+
+    let explainPlan: SqlExplainPlanSummary | undefined;
+    if (explainOpts && typeof executor.explain === "function" && READ_ONLY_EXPLAIN_START_RE.test(spec.sql)) {
+      const expRes = await executor.explain(spec.sql, res.paramTypes);
+      if (expRes.ok) {
+        const analyzed = analyzePostgresExplainJson(expRes.planJson, explainOpts);
+        if (analyzed) {
+          explainPlan = analyzed;
+          diagnostics.push(
+            ...explainPlanDegradationsToDiagnostics({
+              file: spec.file,
+              line: spec.line,
+              summary: analyzed,
+              ...(explainOpts.strict !== undefined ? { strict: explainOpts.strict } : {}),
+            }),
+          );
+        }
+      }
+    }
+
     nextQueries[hash] = {
       hash,
       sql: normalized,
       paramTypes: [...res.paramTypes],
       columns: [...res.columns],
       verifiedAt: nowIso,
+      ...(explainPlan ? { explainPlan } : {}),
     };
     verifiedCount += 1;
   }
 
   return {
-    ok: diagnostics.length === 0,
+    ok: diagnostics.filter((d) => d.severity === "error").length === 0,
     mode,
     diagnostics,
     cache: {

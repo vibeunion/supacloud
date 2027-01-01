@@ -15,6 +15,7 @@
 pub mod aot_shapes;
 pub mod arch_summary;
 pub mod batch;
+mod linq_expr;
 pub mod linq_sql;
 pub mod metrics;
 pub mod ratchet_ast;
