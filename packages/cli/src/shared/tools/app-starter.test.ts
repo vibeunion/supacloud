@@ -157,7 +157,7 @@ test("the reference PostgreSQL host is shipped separately from synthetic test id
     const host = requireValue(files["src/delivery-host.ts"]);
     const adapter = requireValue(files["src/host/review-postgres.ts"]);
     const schema = requireValue(files["migrations/001-review.sql"]);
-    expect(host).toContain("createBunCommandDatabase(pool)");
+    expect(host).toContain("createBunCommandDatabase(host.pool)");
     expect(host).toContain("createBunSqlHost");
     expect(host).not.toContain("new URL(required(\"DATABASE_URL\"))");
     expect(host).toContain('required("SUPAUTH_JWKS_URL")');
