@@ -30,6 +30,31 @@ It does **not** replace [`@supabase/supabase-js`](https://www.npmjs.com/package/
 npm install @supacloud/js @supabase/supabase-js
 ```
 
+## Mini-Program Out-of-the-Box (`@supacloud/js/miniprogram`)
+
+WeChat Mini-Programs (`wx`), Mpx, UniApp (`uni`), Taro (`Taro`), Alipay (`my`),
+and Douyin (`tt`) use the dedicated `@supacloud/js/miniprogram` subpath inside
+`@supacloud/js` — no separate npm package is needed. With `"sideEffects": false`
+and a standalone entrypoint bundle (zero `rxjs`, zero `@tanstack/query-core`,
+zero `node:*`), Mini-Program bundlers tree-shake server management clients out
+automatically.
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+import { createMiniProgramSupaCloudClient } from "@supacloud/js/miniprogram";
+
+export const mp = createMiniProgramSupaCloudClient({
+  projectUrl: "https://project.example.com",
+  projectRef: "proj_ref",
+  publishableKey: "sb_publishable_key",
+  // Inject createClient<Database> so Postrust queries preserve full table/RPC types
+  createSupabaseClient: createClient,
+});
+
+// Singleflight wx.login() -> Zero-Fork FerrisKey RFC 8693 ES256 session persisted in wx storage
+await mp.miniAuth.ensureSession();
+```
+
 ## Browser Command Contracts
 
 Applications that already use this SDK can import the existing framework-neutral

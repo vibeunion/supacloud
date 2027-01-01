@@ -299,3 +299,21 @@ async function consumeClaim(result: SupaCloudWorkflowClaimResult): Promise<void>
   }
 }
 void consumeClaim;
+
+import {
+  createMiniProgramSupaCloudClient,
+  type MiniProgramHostLike,
+} from "@supacloud/js/miniprogram";
+
+const mockMiniHost: MiniProgramHostLike = {
+  request() {},
+};
+const mpClient = createMiniProgramSupaCloudClient({
+  projectUrl: "https://project.example.com",
+  projectRef: "proj_1",
+  publishableKey: "sb_publishable_test",
+  host: mockMiniHost,
+  createSupabaseClient: createClient,
+});
+type MiniClientSupabasePreserved = Assert<Equal<typeof mpClient.supabase, typeof supabase>>;
+void mpClient;

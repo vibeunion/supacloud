@@ -1,3 +1,4 @@
+import { resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 
@@ -217,8 +218,8 @@ export class SupaCloudImagesClient {
     path: string,
     options: SupaCloudImageObjectRenderOptions = {},
   ): Promise<SupaCloudImageRenderResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = this.getObjectRenderUrl(bucket, path, options);
     const headers = await this.resolveAuthHeaders(access === "authenticated");
@@ -251,8 +252,8 @@ export class SupaCloudImagesClient {
     path: string,
     options: SupaCloudImageObjectInfoOptions = {},
   ): Promise<SupaCloudImageInfoResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = this.getObjectInfoUrl(bucket, path, { access });
     const headers = await this.resolveAuthHeaders(access === "authenticated");
@@ -274,8 +275,8 @@ export class SupaCloudImagesClient {
     contentType: string,
     options: Omit<SupaCloudImageBytesTransformOptions, "contentType"> = {},
   ): Promise<SupaCloudImageRenderResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = contentType;
     const qs = buildImageTransformQuery(options).toString();
@@ -308,8 +309,8 @@ export class SupaCloudImagesClient {
     expiresIn: number,
     options: Omit<SupaCloudImageTransformOptions, "signal"> & SupaCloudImageRequestOptions = {},
   ): Promise<{ signedUrl: string; expiresAt: number }> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/json";
     const { signal, transport: _t, ...transformOptions } = options;

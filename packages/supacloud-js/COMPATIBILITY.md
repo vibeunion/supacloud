@@ -3,7 +3,8 @@
 ## Supported loading contract
 
 `@supacloud/js` publishes native ESM (`.mjs`) and CommonJS (`.cjs`) builds for
-its root, `/task-events`, `/contracts` and `/reactive` entrypoints.
+its eight public entrypoints: root (`.`), `/task-events`, `/contracts`,
+`/reactive`, `/realtime`, `/query`, `/miniprogram` and `/office`.
 `@supacloud/contracts` publishes both formats for its root, `/client` and
 `/browser` entrypoints. Both builds come from the same TypeScript source.
 
@@ -81,9 +82,12 @@ node .github/scripts/esm-package.acceptance.mjs --sdk-only
 
 Acceptance installs actual candidate tarballs outside the checkout, with no
 workspace links. It checks cold require-first/import-first processes under
-Node and Bun, all seven public entries, API parity, per-format identity,
+Node and Bun, all eight public entries, API parity, per-format identity,
 Supabase HTTP error/Response preservation and one-attempt transport behavior.
-The minimum peer is installed with strict engine enforcement. TypeScript runs
-against the installed declarations, and a browser-target bundle includes all
-SDK public entries. The full acceptance job additionally checks app/compiler
-integration. CI must pass on the candidate commit before merging.
+The `/miniprogram` entrypoint is bundled for browser/Mini-Program targets with
+zero `node:*`, zero `rxjs` and zero `@tanstack/query-core` imports so WeChat,
+Mpx, UniApp and Taro builds do not need a separate npm package. The minimum
+peer is installed with strict engine enforcement. TypeScript runs against the
+installed declarations, and a browser-target bundle includes all SDK public
+entries. The full acceptance job additionally checks app/compiler integration.
+CI must pass on the candidate commit before merging.

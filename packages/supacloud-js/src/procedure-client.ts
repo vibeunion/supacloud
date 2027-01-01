@@ -17,6 +17,7 @@ import {
   type SupaCloudProcedureExecution,
   type SupaCloudProcedureMetadata,
 } from "./procedure-runtime.js";
+import { decodeUtf8Bytes, encodeUtf8String } from "./runtime-compat.js";
 
 export {
   SupaCloudProcedureError,
@@ -77,18 +78,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isResponseLike(value: unknown): value is Response {
+  if (typeof Response === "function" && value instanceof Response) return true;
+  if (!isRecord(value)) return false;
+  return typeof value.status === "number"
+    && typeof value.ok === "boolean"
+    && isRecord(value.headers)
+    && typeof (value.headers as { get?: unknown }).get === "function";
+}
+
 function asGeneratedError(value: unknown): GeneratedError | undefined {
   if (!isRecord(value) || !(value instanceof Error)) return undefined;
   if (value.name !== "ApiClientError"
     || typeof value.code !== "string" || typeof value.status !== "number"
     || !Number.isInteger(value.status) || value.status < 0 || value.status > 599
     || typeof value.method !== "string" || typeof value.path !== "string"
-    || !("response" in value) || (value.response !== undefined && !(value.response instanceof Response))) return undefined;
+    || !("response" in value) || (value.response !== undefined && !isResponseLike(value.response))) return undefined;
   return { code: value.code, status: value.status, requestId: value.requestId, response: value.response };
 }
 
 async function readErrorBody(response: Response | undefined): Promise<Record<string, unknown> | undefined> {
-  if (response === undefined || response.ok || response.bodyUsed || !response.body) return undefined;
+  if (response === undefined || response.ok || response.bodyUsed) return undefined;
   const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (type !== "application/json" && !type?.endsWith("+json")) return undefined;
   const maxBytes = 64 * 1024;
@@ -97,28 +107,51 @@ async function readErrorBody(response: Response | undefined): Promise<Record<str
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    reader = response.clone().body?.getReader();
-    if (!reader) return undefined;
-    const current = reader;
-    const read = async () => {
-      const decoder = new TextDecoder("utf-8", { fatal: true });
-      let bytes = 0;
-      let text = "";
-      while (true) {
-        const chunk = await current.read();
-        if (chunk.done) {
-          const body: unknown = JSON.parse(text + decoder.decode());
-          return isRecord(body) ? body : undefined;
+    const cloned = typeof response.clone === "function" ? response.clone() : response;
+    if (cloned.body && typeof cloned.body.getReader === "function") {
+      reader = cloned.body.getReader();
+      const current = reader;
+      const read = async () => {
+        const chunks: Uint8Array[] = [];
+        let bytes = 0;
+        while (true) {
+          const chunk = await current.read();
+          if (chunk.done) {
+            const merged = new Uint8Array(bytes);
+            let offset = 0;
+            for (const c of chunks) {
+              merged.set(c, offset);
+              offset += c.byteLength;
+            }
+            const text = decodeUtf8Bytes(merged, { fatal: true });
+            const body: unknown = JSON.parse(text);
+            return isRecord(body) ? body : undefined;
+          }
+          bytes += chunk.value.byteLength;
+          if (bytes > maxBytes) return undefined;
+          chunks.push(chunk.value);
         }
-        bytes += chunk.value.byteLength;
-        if (bytes > maxBytes) return undefined;
-        text += decoder.decode(chunk.value, { stream: true });
-      }
-    };
-    return await Promise.race([
-      read(),
-      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 250); }),
-    ]);
+      };
+      return await Promise.race([
+        read(),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 250); }),
+      ]);
+    }
+
+    // Non-ReadableStream synthetic Response fallback (Mini-Program wx.request)
+    if (typeof cloned.text === "function") {
+      const readNonStream = async () => {
+        const text = await cloned.text();
+        if (encodeUtf8String(text).byteLength > maxBytes) return undefined;
+        const parsed: unknown = JSON.parse(text);
+        return isRecord(parsed) ? parsed : undefined;
+      };
+      return await Promise.race([
+        readNonStream(),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 250); }),
+      ]);
+    }
+    return undefined;
   } catch {
     return undefined;
   } finally {
@@ -144,9 +177,9 @@ async function normalizeProcedureError(error: unknown, transport = false): Promi
     && errorName(error.context) === "AbortError") return error.context;
 
   const responseDecodeFailure = transport && error instanceof SyntaxError;
-  const response = generated?.response instanceof Response
+  const response = isResponseLike(generated?.response)
     ? generated.response
-    : isRecord(error) && error.context instanceof Response ? error.context : undefined;
+    : isRecord(error) && isResponseLike(error.context) ? error.context : undefined;
   const original = response === undefined ? undefined : getSupaCloudApiFetchError(response);
   const cause = original ?? error;
   const responseBody = await readErrorBody(response);

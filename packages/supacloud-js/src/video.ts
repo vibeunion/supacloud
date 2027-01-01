@@ -1,3 +1,4 @@
+import { decodeBase64, resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 
@@ -93,24 +94,6 @@ function encodeObjectPath(path: string): string {
     .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-}
-
-function decodeBase64(base64: string): Uint8Array {
-  if (typeof globalThis.atob === "function") {
-    const binary = globalThis.atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  }
-  const maybeBuffer = (
-    globalThis as { Buffer?: { from(input: string, encoding: string): Uint8Array } }
-  ).Buffer;
-  if (maybeBuffer) {
-    return new Uint8Array(maybeBuffer.from(base64, "base64"));
-  }
-  throw new Error("Base64 decoding is unavailable in this runtime");
 }
 
 function parsePositiveHeaderInt(raw: string | null): number | null {
@@ -234,8 +217,8 @@ export class SupaCloudVideoClient {
     path: string,
     options: SupaCloudVideoObjectMetaOptions = {},
   ): Promise<SupaCloudVideoMetaResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = this.getObjectMetaUrl(bucket, path, { access });
     const headers = await this.resolveAuthHeaders(access === "authenticated");
@@ -257,8 +240,8 @@ export class SupaCloudVideoClient {
     path: string,
     options: SupaCloudVideoObjectFrameOptions = {},
   ): Promise<SupaCloudVideoFrameResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = this.getObjectFrameUrl(bucket, path, options);
     const headers = await this.resolveAuthHeaders(access === "authenticated");
@@ -293,8 +276,8 @@ export class SupaCloudVideoClient {
     videoBytes: Uint8Array | ArrayBuffer,
     options: SupaCloudVideoBytesOptions = {},
   ): Promise<SupaCloudVideoMetaResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = options.contentType ?? "video/mp4";
 
@@ -317,8 +300,8 @@ export class SupaCloudVideoClient {
     videoBytes: Uint8Array | ArrayBuffer,
     options: SupaCloudVideoBytesFrameOptions = {},
   ): Promise<SupaCloudVideoFrameResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = options.contentType ?? "video/mp4";
     const qs = buildVideoFrameQuery(options).toString();
@@ -353,8 +336,8 @@ export class SupaCloudVideoClient {
     seconds: string | readonly number[],
     options: Omit<SupaCloudVideoBytesFrameOptions, "second"> = {},
   ): Promise<SupaCloudVideoBatchResult> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = options.contentType ?? "video/mp4";
     const params = buildVideoFrameQuery({ ...options, second: undefined });
@@ -403,8 +386,8 @@ export class SupaCloudVideoClient {
     expiresIn: number,
     options: SupaCloudVideoFrameOptions & SupaCloudVideoRequestOptions = {},
   ): Promise<{ signedUrl: string; expiresAt: number }> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/json";
     const { signal, transport: _t, ...frameOptions } = options;
@@ -446,8 +429,8 @@ export class SupaCloudVideoClient {
     getFrameUrl: (second: number) => string;
     getMetaUrl: () => string;
   }> {
-    options.signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(options.signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/json";
     const { signal, transport: _t, ...frameOptions } = options;

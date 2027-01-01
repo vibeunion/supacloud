@@ -591,7 +591,7 @@ async fn miniprogram_and_mp_logins_match_migrated_legacy_pseudo_email_users_and_
         "/wechat/miniprogram",
         None,
         &HeaderMap::new(),
-        Bytes::from(serde_json::to_vec(&json!({ "code": "new_user_code" })).unwrap()),
+        Bytes::from(serde_json::to_vec(&json!({ "code": "new_user_code", "nickname": "小程序新用户", "avatar_url": "/avatars/a.png" })).unwrap()),
     )
     .await;
     assert_eq!(new_resp.status(), StatusCode::OK);
@@ -602,6 +602,8 @@ async fn miniprogram_and_mp_logins_match_migrated_legacy_pseudo_email_users_and_
         "obrandnewminiuser999@wechat.supacloud.local"
     );
     assert_eq!(new_val["wechat"]["legacy_user_matched"], false);
+    assert_eq!(new_val["user"]["user_metadata"]["nickname"], "小程序新用户");
+    assert_eq!(new_val["user"]["user_metadata"]["avatar_url"], "/avatars/a.png");
     assert_eq!(mock_state.lock().create_calls, 1);
 }
 

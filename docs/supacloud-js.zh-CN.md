@@ -10,6 +10,7 @@ SupaCloud 官方客户端库以无侵入分层方式构建在 `@supabase/supabas
 | --- | --- |
 | `@supabase/supabase-js` | Supabase / FerrisKey OIDC 会话、Postrust REST、Storage 上传与 Realtime WebSocket 标准客户端 |
 | `@supacloud/js`（根入口） | `createSupaCloudClient({ supabase })` 与 `SupaCloudFerrisKeyOidcClient`：多 Realm FerrisKey OIDC PKCE/RFC 8693 客户端、后台异步任务（`tasks`）、PGMQ 队列（`queues`）、生命周期 Webhook、国内 OAuth 辅助方法、`pgvector` 编解码器以及带签名的图片/PDF 渲染 URL 构造器（`storage.pdf`） |
+| `@supacloud/js/miniprogram` | 零 `rxjs`、零 `node:*`、零 `@tanstack/query-core` 的小程序开箱即用独立子路径套件，支持微信（`wx`）、Mpx、UniApp（`uni`）、Taro（`Taro`）、支付宝（`my`）与抖音（`tt`）小程序（无需单独安装独立 npm 包） |
 | `@supacloud/js/task-events` | WebSocket `/ws/tasks` 任务进度流客户端（内置有界自动重连） |
 | `@supacloud/js/contracts` & `./query` | 生成客户端共享响应信封、`Idempotency-Key` 辅助类型与缓存标签描述符 |
 | `@supacloud/js/realtime` & `./reactive` | 强类型 Realtime 频道辅助工具与响应式流适配器 |
@@ -95,4 +96,47 @@ const { data } = await supacloud.supabase.rpc("search_similar", {
 
 // Postrust 读取向量列返回文本字面量（"[0.1,0.2,0.3]"）
 const vector = parsePgVectorFloat32(data[0].embedding, 3);
+```
+
+## 6. 小程序端开箱即用集成（`@supacloud/js/miniprogram`）
+
+微信小程序（`wx`）、Mpx、UniApp（`uni`）、Taro（`Taro`）、支付宝（`my`）与抖音（`tt`）**无需单独拆发独立 npm 包**。直接从 `@supacloud/js/miniprogram` 导入即可加载独立构建产物（`"sideEffects": false`，零 `rxjs`、零 `@tanstack/query-core`、零 `node:*` 依赖），自动按需非侵入补齐小程序 JSCore 缺失的 Web 标准原语（`Headers`、`AbortController`、`TextEncoder`、`TextDecoder`、`atob`、`btoa`），内置 5 WebSocket 并发池管控与单连接多频道复用、读写因果一致性 `x-supacloud-min-lsn` 追踪，以及纯 Zero-Fork FerrisKey OIDC 会话自动续期：
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+import { createMiniProgramSupaCloudClient } from "@supacloud/js/miniprogram";
+import { createCanteenApiClient } from "./generated/client";
+
+export const mp = createMiniProgramSupaCloudClient({
+  projectUrl: import.meta.env.VITE_SUPABASE_URL,
+  projectRef: import.meta.env.VITE_SUPACLOUD_PROJECT_REF,
+  publishableKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+  // 标准挂载：注入 createClient<Database> 使 Postrust 表/RPC 强类型查询与 FerrisKey OIDC 共享唯一会话
+  createSupabaseClient: createClient,
+  apiClient: createCanteenApiClient({
+    baseUrl: `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/canteen-api`,
+  }),
+});
+
+// 1. 单飞防并发 wx.login() -> FerrisKey RFC 8693 ES256 会话落盘与自动 OIDC 续期
+await mp.miniAuth.ensureSession();
+
+// 2. 微信 <button open-type="getPhoneNumber"> 手机号一键绑定与老用户换绑
+async function onGetPhoneNumber(e: { detail: { code?: string; errMsg?: string } }) {
+  await mp.miniAuth.bindPhoneNumber(e.detail);
+}
+
+// 3. 原生 wx.uploadFile / wx.downloadFile 直传直下（自动携带 Bearer JWT 与进度回调）
+await mp.miniStorage.upload({
+  bucket: "receipts",
+  path: "2027/01/order-01.jpg",
+  filePath: tempFilePath,
+  upsert: true,
+  onProgress: ({ progress }) => console.log(progress),
+});
+
+// 4. 单 Socket 多路复用 Realtime + 基于 wx.getStorageSync 的 Shapes 快照与离线 Outbox（零 IndexedDB）
+mp.channel("orders").onTableInvalidated({ schema: "public", table: "orders" }, (tick) => {
+  console.log("Updated LSN:", tick.lsn);
+}).subscribe();
 ```

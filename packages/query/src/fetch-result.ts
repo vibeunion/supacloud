@@ -17,13 +17,31 @@ export interface FetchQueryResultOptions<Raw, Result> {
  * Each pending caller owns a native observer so cancellation remains local
  * until the last observer leaves.
  */
+function createQueryAbortError(): Error {
+  if (typeof DOMException === "function") return new DOMException("Query cancelled", "AbortError");
+  const err = new Error("Query cancelled");
+  err.name = "AbortError";
+  return err;
+}
+
+function throwIfQuerySignalAborted(signal?: AbortSignal): void {
+  if (!signal) return;
+  if (typeof signal.throwIfAborted === "function") {
+    signal.throwIfAborted();
+    return;
+  }
+  if (signal.aborted) {
+    throw signal.reason ?? createQueryAbortError();
+  }
+}
+
 export async function fetchQueryResult<Raw, Result>(
   client: QueryClient,
   query: QueryOptionsResult<Raw>,
   options: FetchQueryResultOptions<NoInfer<Raw>, Result>,
 ): Promise<Result> {
   const { decode, signal, staleTime = 0, cache = "shared", refresh = false } = options;
-  signal?.throwIfAborted();
+  throwIfQuerySignalAborted(signal);
   if (typeof decode !== "function") throw new TypeError("A query result decoder is required");
   if (typeof staleTime !== "number" || staleTime < 0 || Number.isNaN(staleTime)) throw new TypeError("Invalid staleTime");
   if (cache !== "shared" && cache !== "none") throw new TypeError("Invalid cache policy");
@@ -39,9 +57,9 @@ export async function fetchQueryResult<Raw, Result>(
       if (settled) return;
       settled = true;
       cleanup();
-      reject(isCancelledError(cause) ? new DOMException("Query cancelled", "AbortError") : cause);
+      reject(isCancelledError(cause) ? createQueryAbortError() : cause);
     };
-    const abort = () => fail(signal?.reason ?? new DOMException("Query cancelled", "AbortError"));
+    const abort = () => fail(signal?.reason ?? createQueryAbortError());
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) {
       abort();
@@ -79,7 +97,7 @@ export async function fetchQueryResult<Raw, Result>(
       if (settled) return;
       const result = await decode(raw);
       if (settled) return;
-      signal?.throwIfAborted();
+      throwIfQuerySignalAborted(signal);
       settled = true;
       cleanup();
       resolve(result);

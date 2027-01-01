@@ -718,3 +718,189 @@ export class IndexedDbShapePersistenceAdapter<
     db?.close();
   }
 }
+
+
+export interface KeyValueShapeStorageDriver {
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
+  removeItem(key: string): void | Promise<void>;
+}
+
+export interface StorageShapePersistenceOptions {
+  /** Key prefix in key-value storage. Defaults to `"supacloud:shape:"`. */
+  keyPrefix?: string;
+}
+
+interface StoredShapeBundle<TRecord extends Record<string, unknown>> {
+  version: 1;
+  shapeKey: string;
+  offset: number;
+  lsn: string | null;
+  rlsRole: string | null;
+  rows: Array<ShapeSnapshotRow<TRecord>>;
+  updatedAt: number;
+}
+
+/**
+ * Key-value storage persistence adapter for {@link SupaCloudShapeStore}, designed
+ * for WeChat / Mpx / UniApp / Taro Mini-Programs (`createMiniProgramStorage()`),
+ * React Native `AsyncStorage`, and lightweight non-IndexedDB runtimes.
+ */
+export class StorageShapePersistenceAdapter<
+  TRecord extends Record<string, unknown> = Record<string, unknown>,
+> implements ShapePersistenceAdapter<TRecord>
+{
+  private readonly keyPrefix: string;
+  private queueTail: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly storage: KeyValueShapeStorageDriver,
+    options: StorageShapePersistenceOptions = {},
+  ) {
+    this.keyPrefix = options.keyPrefix ?? "supacloud:shape:";
+  }
+
+  private storageKeyFor(shapeKey: string): string {
+    return `${this.keyPrefix}${encodeURIComponent(shapeKey)}`;
+  }
+
+  private runSerialized<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queueTail.then(work, work);
+    this.queueTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async readBundle(shapeKey: string): Promise<StoredShapeBundle<TRecord> | null> {
+    const raw = await this.storage.getItem(this.storageKeyFor(shapeKey));
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        (parsed as { shapeKey?: unknown }).shapeKey !== shapeKey ||
+        !Array.isArray((parsed as { rows?: unknown }).rows)
+      ) {
+        return null;
+      }
+      const rec = parsed as StoredShapeBundle<TRecord>;
+      return {
+        version: 1,
+        shapeKey,
+        offset: Math.max(0, Math.trunc(Number(rec.offset) || 0)),
+        lsn: typeof rec.lsn === "string" ? rec.lsn : null,
+        rlsRole: typeof rec.rlsRole === "string" ? rec.rlsRole : null,
+        rows: rec.rows.filter(
+          (item): item is ShapeSnapshotRow<TRecord> =>
+            Boolean(item) && typeof item === "object" && typeof item.key === "string",
+        ),
+        updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeBundle(bundle: StoredShapeBundle<TRecord>): Promise<void> {
+    await this.storage.setItem(this.storageKeyFor(bundle.shapeKey), JSON.stringify(bundle));
+  }
+
+  async load(shapeKey: string): Promise<PersistedShapeCacheState<TRecord> | null> {
+    return this.runSerialized(async () => {
+      const bundle = await this.readBundle(shapeKey);
+      if (!bundle) return null;
+      return {
+        shapeKey,
+        offset: bundle.offset,
+        lsn: bundle.lsn,
+        rlsRole: bundle.rlsRole,
+        rows: bundle.rows,
+      };
+    });
+  }
+
+  async replaceSnapshot(state: PersistedShapeCacheState<TRecord>): Promise<void> {
+    return this.runSerialized(async () => {
+      await this.writeBundle({
+        version: 1,
+        shapeKey: state.shapeKey,
+        offset: Math.max(0, Math.trunc(state.offset)),
+        lsn: state.lsn,
+        rlsRole: state.rlsRole,
+        rows: state.rows.filter((r) => Boolean(r.key)),
+        updatedAt: Date.now(),
+      });
+    });
+  }
+
+  async applyDelta(input: {
+    shapeKey: string;
+    change: ShapeChangeEvent<TRecord>;
+    offset: number;
+    lsn: string | null;
+    rlsRole: string | null;
+  }): Promise<void> {
+    const targetOffset = Math.max(0, Math.trunc(input.offset));
+    return this.runSerialized(async () => {
+      const prior = await this.readBundle(input.shapeKey);
+      if (prior && prior.offset >= targetOffset) return;
+
+      const rowMap = new Map<string, TRecord>();
+      if (prior) {
+        for (const r of prior.rows) {
+          if (r.key) rowMap.set(r.key, r.record);
+        }
+      }
+      const op = input.change.op.toLowerCase();
+      if (op === "delete") {
+        rowMap.delete(input.change.key);
+      } else if (input.change.key) {
+        rowMap.set(input.change.key, input.change.record);
+      }
+      const rows: Array<ShapeSnapshotRow<TRecord>> = [];
+      for (const [key, record] of rowMap.entries()) {
+        rows.push({ key, record });
+      }
+      await this.writeBundle({
+        version: 1,
+        shapeKey: input.shapeKey,
+        offset: prior ? Math.max(prior.offset, targetOffset) : targetOffset,
+        lsn: input.lsn ?? prior?.lsn ?? null,
+        rlsRole: input.rlsRole ?? prior?.rlsRole ?? null,
+        rows,
+        updatedAt: Date.now(),
+      });
+    });
+  }
+
+  async saveCheckpoint(input: {
+    shapeKey: string;
+    offset: number;
+    lsn: string | null;
+    rlsRole: string | null;
+  }): Promise<void> {
+    const targetOffset = Math.max(0, Math.trunc(input.offset));
+    return this.runSerialized(async () => {
+      const prior = await this.readBundle(input.shapeKey);
+      await this.writeBundle({
+        version: 1,
+        shapeKey: input.shapeKey,
+        offset: prior ? Math.max(prior.offset, targetOffset) : targetOffset,
+        lsn: input.lsn ?? prior?.lsn ?? null,
+        rlsRole: input.rlsRole ?? prior?.rlsRole ?? null,
+        rows: prior ? prior.rows : [],
+        updatedAt: Date.now(),
+      });
+    });
+  }
+
+  async clear(shapeKey: string): Promise<void> {
+    return this.runSerialized(async () => {
+      await this.storage.removeItem(this.storageKeyFor(shapeKey));
+    });
+  }
+}
