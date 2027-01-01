@@ -405,19 +405,29 @@ export { parseDatabaseContractManifest } from "./database-contract-manifest";
 export type { DatabaseContractManifest } from "./database-contract-manifest";
 export {
   SPLINTER_DIAGNOSTIC_CODES,
+  evaluateLinqAccessPlanIndexes,
   extractPredicateColumnsFromRlsExpr,
   findUnwrappedRlsAuthCalls,
+  lintLinqQueryIndexes,
   lintRlsIndexes,
   lintSplinterRules,
 } from "./rls-index-lint";
 export type {
+  EvaluateLinqAccessPlanIndexesInput,
+  LinqSourceFileInput,
+  LintLinqQueryIndexesInput,
   LintRlsIndexesInput,
+  PrecompiledLinqAccessPlanInput,
   RlsIndexLintCatalogModelLike,
   RlsIndexLintForeignKeyInput,
   RlsIndexLintIndexInput,
   RlsIndexLintPolicyInput,
   RlsPolicySqlCommand,
 } from "./rls-index-lint";
+export type {
+  RustLinqOrderByColumnDto,
+  RustLinqTableAccessPathDto,
+} from "./rust-ast-engine";
 export { renderAsyncApi, diffAsyncApiDocuments, formatAsyncApiDiff } from "./asyncapi";
 export type {
   AsyncApiChannel,
@@ -644,6 +654,9 @@ export type {
 } from "./aot-compat-lint";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
+  analyzePostgresExplainJson,
+  createPgQueryExplainExecutor,
+  explainPlanDegradationsToDiagnostics,
   extractStaticSqlQueriesFromSource,
   hashSqlQuery,
   normalizeSqlForPrepareHash,
@@ -653,7 +666,13 @@ export {
   verifySqlQueriesAgainstPostgres,
 } from "./sql-prepare-verify";
 export type {
+  CreatePgQueryExplainExecutorOptions,
+  PgExplainQueryableClient,
   RenderTypedSqlQueriesOptions,
+  SqlExplainAnalysisOptions,
+  SqlExplainIssueSummary,
+  SqlExplainPlanSummary,
+  SqlExplainResult,
   SqlPrepareCacheDocument,
   SqlPrepareCacheEntry,
   SqlPrepareColumnMeta,
@@ -1023,3 +1042,17 @@ export type {
   CanonicalObjectMaterializerOptions,
   CompiledCanonicalObjectMaterializer,
 } from "./typebox-aot";
+export {
+  compileLinqMappedModule,
+  compileStructuredTelemetryModule,
+} from "./structured-telemetry-aot";
+export type {
+  CompiledStructuredTelemetryArtifact,
+  LinqCatalogLike,
+  StructuredLogEventSpec,
+  StructuredLogManifest,
+  StructuredTelemetryRecord,
+  StructuredTelemetrySink,
+  TelemetryDisposableScope,
+  TelemetryLogLevel,
+} from "./structured-telemetry-aot";

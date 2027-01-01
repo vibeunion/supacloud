@@ -364,7 +364,7 @@ mod tests {
             "production readiness violations: {:?}",
             report.violations
         );
-        assert_eq!(report.crates_classified, 29);
+        assert_eq!(report.crates_classified, 30);
         assert_eq!(report.packages_classified, 22);
         assert!(report.alerts_checked >= 10);
         assert!(report.metrics_checked >= 10);

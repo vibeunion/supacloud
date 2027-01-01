@@ -1,10 +1,12 @@
-# SupaCloud vs Supabase
+# SupaCloud vs. Supabase & Mainstream BaaS Competitors
 
 [English](supacloud-vs-supabase.md) | [简体中文](supacloud-vs-supabase.zh-CN.md)
 
-SupaCloud targets **project-level protocol and developer-workflow compatibility** with `@supabase/supabase-js` while solving a different operational problem: running **many isolated projects on self-hosted infrastructure** with first-class release orchestration, static Pages hosting, background execution, and optional compile-time application governance.
+SupaCloud maintains **project-level protocol and developer-workflow compatibility** with `@supabase/supabase-js` while solving a different engineering problem: operating **many hard-isolated projects on self-hosted infrastructure with zero external middleware**, first-class atomic release orchestration, static Pages hosting, background execution, and optional compile-time application governance.
 
-## 1. Operational Model Comparison
+For a mechanism-level comparison of SupaCloud's application engineering stack against **NestJS, AdonisJS v6, Elysia, and Fastify**, see [SupaCloud vs. Mainstream TypeScript Backend Frameworks](framework-comparison.md).
+
+## 1. Operational Model Comparison vs. Supabase (Cloud & Docker Self-Hosted)
 
 | Capability | SupaCloud Full Platform | SupaCloud Standalone (`crates/standalone`) | Supabase Cloud | Official Supabase Self-Hosted (Docker) |
 | --- | --- | --- | --- | --- |
@@ -17,9 +19,21 @@ SupaCloud targets **project-level protocol and developer-workflow compatibility*
 | Async tasks, schedules & caches | Consolidated Rust `worker-supervisor` (async tasks, DLQ, cron, webhook outbox), PGMQ, and `data-gateway` `pgredis` L1 + `LISTEN/NOTIFY` cache | In-process PGMQ / async task queue and `SCR1` Bun worker | `pg_cron`, `pg_net`, Supabase Queues, Edge Function background `waitUntil` | Requires manual extension wiring |
 | Media & document processing | Pure-Rust `image-gateway` (`candle` safetensors vision models + imgproxy URLs) and optional `pdf-helper` / `office-converter` | Shared `dataplane-core` storage and image transformations | Hosted imgproxy image transformations | Optional separate imgproxy container |
 | Air-gap & China enterprise readiness | Ed25519-signed Linux `amd64`/`arm64` offline `.run` bundles; built-in WeChat, Alipay, DingTalk OAuth, Tencent SMS, and SupAuth shared JWKS | Single portable binary without Docker or system `bun` | Cloud-only; global public internet required | Requires manual offline image mirroring and custom auth proxies |
-| Optional compile-time app framework | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel (`FORCE ROW LEVEL SECURITY` reconciliation & 200+ `SCxxxx` diagnostics) | Same compiler/framework output runs locally in `SCR1` or `bun run dev` | Bring your own backend framework | Bring your own backend framework |
+| Optional compile-time app framework | `@supacloud/app` + `@supacloud/compiler` + `crates/app-compiler` + `@supacloud/host` + ZModel (`FORCE RLS`, `SC4255` index & `EXPLAIN` gates, & 240 `SCxxxx` diagnostics) | Same compiler/framework output runs locally in `SCR1` or `bun run dev` | Bring your own backend framework | Bring your own backend framework |
 
-## 2. Protocol Compatibility Boundaries
+## 2. Broader BaaS Competitor Matrix (Appwrite, PocketBase, Convex / Firebase)
+
+Beyond Supabase, teams evaluating integrated backend platforms frequently compare **Appwrite**, **PocketBase**, and **Convex / Firebase**:
+
+| Dimension | SupaCloud | Appwrite | PocketBase | Convex / Firebase |
+| --- | --- | --- | --- | --- |
+| **Database Substrate & Ecosystem** | Native **PostgreSQL 19** (full relational SQL, window functions, `pgvector`, logical replication, and standard backup tooling) | MariaDB wrapped behind a document-collection abstraction (hiding raw relational SQL and kernel RLS) | Embedded single-file **SQLite** (fast reads, bounded by single-writer concurrency and vertical node ceiling) | Proprietary closed-cloud storage engine (no raw PostgreSQL compatibility or zero-rewrite SQL portability) |
+| **Runtime & Middleware Footprint** | **Zero external middleware**: static musl Rust daemons + PostgreSQL 19 + Bun (no Redis, no Kong, no external broker) | Multi-container PHP/Swoole + MariaDB + Redis + Traefik + worker containers with higher baseline RAM | Single Go binary with zero external middleware (SupaCloud `Standalone` offers single-binary simplicity backed by real PostgreSQL) | Managed public cloud only; no self-hosted multi-tenant enterprise control plane |
+| **Tenant & Row Isolation Enforcement** | Database-engine **`FORCE ROW LEVEL SECURITY`** + compile-time `SC4235` InitPlan wrapping & live catalog reconciliation | Application-layer collection/document ACL checks enforced in PHP gateway processes | Application-layer filter rules evaluated in Go (SQLite lacks native multi-role RLS) | Application-layer security rules or proprietary query sandbox |
+| **Domain Logic & Slow-Query Protection** | Rust Oxc + TS 7.1 `contentMapper` lowers `.linq` / `.read.sql` / `@Command` ahead of time and blocks unindexed `Seq Scan` / external `Sort` at **compile time** (`SC4255` + PGlite `EXPLAIN`) | Loosely coupled function containers without cross-stack compile-time schema or SQL index verification | Go hooks or embedded JS VM without static modular DI or compile-time SQL plan gates | Convex offers typed TS functions, but binds queries to proprietary index APIs without relational SQL joins or aggregations |
+| **Air-Gap Delivery & Regional Auth** | Ed25519-signed Linux `amd64`/`arm64` offline installers, built-in WeChat/Alipay/DingTalk/SMS auth, and shared SupAuth JWKS | Requires Docker image mirroring; regional enterprise auth requires custom adapters | Ideal for small single-project tools; lacks multi-project enterprise control plane and backup orchestration | Cannot run in air-gapped or sovereign on-premise networks |
+
+## 3. Protocol Compatibility Boundaries
 
 SupaCloud maintains tested compatibility with standard `@supabase/supabase-js` workflows:
 
@@ -32,11 +46,12 @@ SupaCloud maintains tested compatibility with standard `@supabase/supabase-js` w
 
 SupaCloud explicitly **does not** claim parity with proprietary Supabase Cloud commercial features such as hosted billing/organization marketplaces, global multi-region managed read replicas, Logflare/BigQuery analytics pipelines, or S3 Iceberg analytics buckets.
 
-## 3. When to Choose Each Option
+## 4. When to Choose Each Option
 
-- Choose **Supabase Cloud** when you want a fully managed SaaS with vendor-operated infrastructure, global PoPs, and zero host/PostgreSQL administration.
-- Choose **Official Supabase Self-Hosted** when you run a single project in Docker and want upstream container images with minimal custom control-plane surface.
-- Choose **SupaCloud Full Platform** when you need data sovereignty, air-gapped or private-cloud Linux deployment, multi-project isolation on shared hardware, unified Pages + Functions + DB Release Sagas, China OAuth/enterprise identity integration, and VictoriaLogs/pgBackRest Day-2 operations.
-- Choose **SupaCloud Standalone** when you want a zero-Docker single-file binary for local AI-assisted Vibecoding, per-worktree automated testing, or a compact single-project edge server.
+- Choose **Supabase Cloud / Convex / Firebase** when you want a fully managed public-cloud SaaS with vendor-operated infrastructure, global PoPs, no on-premise sovereignty constraint, and zero host/PostgreSQL administration.
+- Choose **Official Supabase Self-Hosted or Appwrite** when you run a single small-to-medium project in Docker Compose and prefer upstream multi-container templates.
+- Choose **PocketBase** when building a lightweight single-node utility or prototype whose write concurrency fits comfortably within an embedded SQLite file.
+- Choose **SupaCloud Full Platform** when you need data sovereignty, air-gapped or private-cloud Linux deployment, zero-middleware multi-project PostgreSQL 19 isolation on shared hardware, unified Pages + Functions + DB Release Sagas, enterprise/regional OAuth integration, and compile-time architecture & query governance for teams and AI Vibecoding.
+- Choose **SupaCloud Standalone** when you want PocketBase-grade zero-Docker single-binary ergonomics backed by a real PostgreSQL engine, full RLS parity, and seamless promotion to the multi-tenant production platform.
 
-See [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) and [Multi-Tenant Architecture](./architecture-multi-tenant.md) for the exact operational contracts.
+See [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md), [Multi-Tenant Architecture](./architecture-multi-tenant.md), and [Framework Architecture Comparison](./framework-comparison.md) for the exact operational and compile-time contracts.

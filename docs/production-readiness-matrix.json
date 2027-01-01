@@ -14,6 +14,7 @@
   "crateTiers": {
     "admin-cli": "ga_core",
     "ai-gateway": "optional_layer",
+    "app-compiler": "ga_core",
     "auth-broker": "ga_core",
     "cli": "ga_core",
     "contracts": "ga_core",

@@ -52,7 +52,7 @@ describe("admin auth tools", () => {
                             username: "ops-admin",
                             scope: "admin",
                             project_ref: null,
-                            expires_at: "2027-01-01T00:00:00.000Z",
+                            expires_at: "2099-01-01T00:00:00.000Z",
                         });
                     }
                     return Response.json({ ok: false, message: "invalid" }, { status: 401 });
@@ -66,7 +66,7 @@ describe("admin auth tools", () => {
                             username: "ops-admin",
                             scope: "admin",
                             project_ref: null,
-                            expires_at: "2027-01-01T00:00:00.000Z",
+                            expires_at: "2099-01-01T00:00:00.000Z",
                         });
                     }
                     return Response.json({ authenticated: false }, { status: 401 });

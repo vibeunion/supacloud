@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Writable } from "node:stream";
-import { emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
+import { emitPolicyRls, emitSoftDeleteProjection, extractSqlSelectAccessPathsAst, PolicyRlsError } from "@supacloud/db";
 import {
   buildClientSchema,
   buildSchema,
@@ -48,15 +48,12 @@ import {
   type SelectionSetNode,
   type TypeNode,
 } from "graphql";
-import {
-  compileDataCatalog,
-  DataCatalogError,
-  parseDataCatalogDocument,
-  type DataCatalogDocument,
-} from "./data-catalog";
+import { compileDataCatalog, DataCatalogError, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { connectStdioJsonRpcSession, type JsonRpcRequest, type JsonRpcResponse } from "./lsp";
 import { lintRlsIndexes } from "./rls-index-lint";
 import { hashSqlQuery, normalizeSqlForPrepareHash } from "./sql-prepare-verify";
+import type { RustLinqTableAccessPathDto } from "./rust-ast-engine";
+import { compileLinqMappedModule, compileStructuredTelemetryModule } from "./structured-telemetry-aot";
 
 export type ContentMapperPositionEncoding = "utf-8" | "utf-16";
 
@@ -152,7 +149,7 @@ export interface ContentMapperTransformResult {
   readonly diagnostics: readonly ContentMapperDiagnostic[];
 }
 
-export type SupaCloudMappedArtifactKind = "zmodel" | "graphql" | "sql";
+export type SupaCloudMappedArtifactKind = "zmodel" | "graphql" | "sql" | "linq" | "logdef";
 
 export interface CompiledSupaCloudMappedArtifact {
   readonly kind: SupaCloudMappedArtifactKind;
@@ -160,6 +157,8 @@ export interface CompiledSupaCloudMappedArtifact {
   readonly runtimeJavaScript: string;
   readonly mappings: readonly SpanMapSegment[];
   readonly diagnostics: readonly ContentMapperDiagnostic[];
+  readonly compiledSql?: string;
+  readonly queryAccessPlan?: readonly RustLinqTableAccessPathDto[];
 }
 
 export interface CompileSupaCloudMappedArtifactInput {
@@ -1684,12 +1683,26 @@ async function compileSqlMappedArtifact(
     "",
   ].join("\n");
 
+  const sqlAccessPlan = catalog && diagnostics.length === 0
+    ? extractSqlSelectAccessPathsAst({
+        sql: content,
+        models: catalog.models.filter((m) => !m.ignored).map((m) => ({
+          modelName: m.name,
+          schema: m.schema,
+          table: m.table,
+          columns: m.fields.filter((f) => !f.ignored && f.kind !== "relation").map((f) => f.column),
+          arrayColumns: m.fields.filter((f) => !f.ignored && f.kind !== "relation" && Boolean(f.array)).map((f) => f.column),
+        })),
+      })
+    : undefined;
+
   return {
     kind: "sql",
     virtualTypeScript,
     runtimeJavaScript,
     mappings: buildOrderedVerbatimMappings(virtualTypeScript, content, candidates, encoding),
     diagnostics,
+    ...(sqlAccessPlan && sqlAccessPlan.length > 0 ? { queryAccessPlan: sqlAccessPlan } : {}),
   };
 }
 
@@ -1706,14 +1719,30 @@ export async function compileSupaCloudMappedArtifact(
   const encoding = input.positionEncoding ?? "utf-16";
   const lower = input.fileName.toLowerCase();
 
-  if (lower.endsWith(".zmodel")) {
-    return compileZModelMappedArtifact(input.fileName, input.content, projectRoot, encoding);
+  if (lower.endsWith(".zmodel")) return compileZModelMappedArtifact(input.fileName, input.content, projectRoot, encoding);
+  if (lower.endsWith(".graphql") || lower.endsWith(".gql")) return compileGraphqlMappedArtifact(input.fileName, input.content, projectRoot, options, encoding);
+  if (lower.endsWith(".sql")) return compileSqlMappedArtifact(input.fileName, input.content, projectRoot, options, encoding);
+  if (lower.endsWith(".linq")) {
+    const loaded = await loadOfflineDataCatalog(projectRoot, options);
+    const out = await compileLinqMappedModule({
+      fileName: input.fileName,
+      content: input.content,
+      ...(loaded.catalog ? { catalog: loaded.catalog } : {}),
+      ...(loaded.error !== undefined ? { catalogError: loaded.error } : {}),
+      positionEncoding: encoding,
+    });
+    return {
+      kind: "linq",
+      virtualTypeScript: out.virtualTypeScript,
+      runtimeJavaScript: out.runtimeJavaScript,
+      mappings: out.spanSegments,
+      diagnostics: out.diagnostics,
+      ...(out.compiledSql !== undefined ? { compiledSql: out.compiledSql } : {}),
+      ...(out.queryAccessPlan !== undefined ? { queryAccessPlan: out.queryAccessPlan } : {}),
+    };
   }
-  if (lower.endsWith(".graphql") || lower.endsWith(".gql")) {
-    return compileGraphqlMappedArtifact(input.fileName, input.content, projectRoot, options, encoding);
-  }
-  if (lower.endsWith(".sql")) {
-    return compileSqlMappedArtifact(input.fileName, input.content, projectRoot, options, encoding);
+  if (lower.endsWith(".logdef")) {
+    return { kind: "logdef", ...compileStructuredTelemetryModule(input.content, encoding) };
   }
 
   const diag = encodeDiagnostic(
@@ -1757,8 +1786,8 @@ export function createSupaCloudContentLoaderPlugin(
   options: SupaCloudContentLoaderPluginOptions = {},
 ): SupaCloudBundlerPlugin {
   const filter = options.includePlainSql
-    ? /\.(?:zmodel|graphql|gql|sql)$/i
-    : /\.(?:zmodel|graphql|gql|read\.sql)$/i;
+    ? /\.(?:zmodel|graphql|gql|sql|linq|logdef)$/i
+    : /\.(?:zmodel|graphql|gql|read\.sql|linq|logdef)$/i;
 
   return {
     name: "supacloud-content-mapper-loader",

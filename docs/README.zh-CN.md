@@ -2,18 +2,19 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 36 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
+本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 37 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
 
 ## 1. 产品总览与边界定位
 
-- [项目全景介绍](./project-introduction.zh-CN.md) — 基于 29 个纯 Rust Crates 与 22 个 TypeScript Packages 的总体架构、核心子系统、关键工作流、部署形态与能力边界 ([English](./project-introduction.md))
+- [项目全景介绍](./project-introduction.zh-CN.md) — 基于 30 个纯 Rust Crates 与 22 个 TypeScript Packages 的总体架构、核心子系统、关键工作流、部署形态与能力边界 ([English](./project-introduction.md))
 - [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) — 首要支持组合（Ubuntu 24.04 LTS `amd64`、Pigsty `v4.7.0` / PostgreSQL 19）、四道验收门、证据状态与租户隔离核查表 ([English](./self-hosted-stable-baseline.md))
-- [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版、Supabase Cloud 与官方自托管栈在多租户控制面、交付与运维责任上的差异 ([English](./supacloud-vs-supabase.md))
+- [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版与 Supabase（Cloud / Docker 自托管）、Appwrite、PocketBase、Convex / Firebase 在多租户隔离、零外部中间件、原子发布与离线政企能力上的对比 ([English](./supacloud-vs-supabase.md))
+- [SupaCloud 与 NestJS / AdonisJS / Elysia / Fastify 架构对比与选型指南](./framework-comparison.zh-CN.md) — 静态零容器 DI、8 层 Metalama Fabric、零 `eval` Native AOT、`.linq`/`.logdef` 语言拓展、`SC4255` 复合索引与 `EXPLAIN` 门禁的十维机制对比与客观选型边界 ([English](./framework-comparison.md))
 - [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md) — 两阶段标准迁移操作单：第一阶段原样导入 `JWT_SECRET` 与跨 `ref` 旧密钥（`legacy_jwt_ref`）、完整保留 `auth.users` UUID、`/rest/v1/rpc/*` 及 `1883` 现场硬件 MQTT；第二阶段双轨平滑升级至纯 Rust `/auth/v1/wechat/*` 与 `sb_publishable_*` ([English](./supabase-migration.md))
 
 ## 2. 平台架构与编译期规范
 
-- [Rust 工作区与 29 个 Crates 参考手册](../crates/README.md) — 全部 29 个纯 Rust Crate 职责、端口、`supacloud-platformd` 多角色特性门控、静态 musl 构建约束与聚焦 Cargo 测试命令
+- [Rust 工作区与 30 个 Crates 参考手册](../crates/README.md) — 全部 30 个纯 Rust Crate（含 `crates/app-compiler` Oxc AST 引擎）职责、端口、`supacloud-platformd` 多角色特性门控、静态 musl 构建约束与聚焦 Cargo 测试命令
 - [TypeScript 工作区与 22 个 Packages 参考手册](../packages/README.md) — 全部 22 个 TypeScript 包分层边界、依赖铁律、已退役包替代映射与单包校验命令
 - [多租户控制与数据面架构](./architecture-multi-tenant.zh-CN.md) — `platformd` / `control-bff`、`opsd`（`:9110`）、`data-gateway`（`:9112`）、`worker-supervisor`（`:9114`）、Rust AI 网关与 JIT 数据库代理、Pingap 网关 Admin API、每租户 Postrust（`:310x`）/ GoTrue（`:410x`）、`enc:v2:` 密钥信封与 `pg_hba.conf` `samerole` 隔离机制 ([English](./architecture-multi-tenant.md))
 - [Rust 自治运维与 Release Saga（`supacloud.release-control.v2`）](./rust-ops-cutover.zh-CN.md) — 统一发布状态机、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、静态 musl 构建产物与停机切流操作单 ([English](./rust-ops-cutover.md))
@@ -46,11 +47,11 @@
 
 ## 5. 应用工程、Vibecoding 与数据库治理
 
-- [应用开发框架与原生宿主手册](./application-framework.zh-CN.md) — `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、`production: true` 启动门禁与 `doctor --production`、Effect 错误契约、`app init` 四类模板与治理档位、三档渐进式 AOT 及 `@supacloud/testing` ([English](./application-framework.md))
+- [应用开发框架与原生宿主手册](./application-framework.zh-CN.md) — `crates/app-compiler`（Rust Oxc 数据面）、`@supacloud/app`、`@supacloud/compiler`（TS 7.1 `contentMapper` `.linq`/`.logdef`）、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、`production: true` 启动门禁、Effect 错误契约、三档渐进式 AOT 及 `@supacloud/testing` ([English](./application-framework.md))
 - [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、`app context / verify --changed / doctor / fix / explain`、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
-- [数据库治理、ZModel RLS 与环境晋级](./database-governance.zh-CN.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`.supacloud/db-governance.lock.json`、`FORCE ROW LEVEL SECURITY` 在线对账及本地至生产迁移晋级流 ([English](./database-governance.md))
+- [数据库治理、ZModel RLS 与环境晋级](./database-governance.zh-CN.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`FORCE ROW LEVEL SECURITY`、`SC4255` B-tree 复合索引 QuickFix 与 PGlite/PG `EXPLAIN` 退化检测及迁移晋级流 ([English](./database-governance.md))
 - [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.zh-CN.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime `compat_epoch >= 2` 窗口、`enc:v2:` 密钥重封装及网关零流量切换门禁 ([English](./compatibility-and-deprecation-policy.md))
-- [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 239 项现行编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引
+- [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 240 项现行编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引
 
 ## 6. 身份鉴权、私有缓存、存储媒体与客户端 SDK
 

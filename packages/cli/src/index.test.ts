@@ -3907,7 +3907,7 @@ describe("supacloud process contract", () => {
                         scope: "project",
                         project_ref: "proj_ux",
                         label: "dev",
-                        expires_at: "2027-01-01T00:00:00.000Z",
+                        expires_at: "2099-01-01T00:00:00.000Z",
                     });
                 }
                 if (url.pathname === "/v1/projects/proj_ux/health") {

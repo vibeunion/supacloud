@@ -8666,6 +8666,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-app-compiler"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_syntax",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "supacloud-auth-broker"
 version = "0.1.0"
 dependencies = [
@@ -8709,6 +8726,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supacloud-app-compiler",
  "supacloud-contracts",
  "supacloud-db-governance",
  "tempfile",
@@ -9123,11 +9141,6 @@ dependencies = [
  "jiff",
  "jsonwebtoken 12.0.0",
  "libc",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_parser",
- "oxc_span",
  "parking_lot",
  "percent-encoding",
  "regex",
@@ -9136,6 +9149,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supacloud-app-compiler",
  "supacloud-auth-broker",
  "supacloud-contracts",
  "supacloud-fs-authority",
@@ -9241,6 +9255,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "supacloud-admin-cli",
+ "supacloud-app-compiler",
  "supacloud-cli",
  "supacloud-contracts",
  "supacloud-control-bff",
@@ -9398,11 +9413,6 @@ dependencies = [
  "libc",
  "moka",
  "multer",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_parser",
- "oxc_span",
  "parking_lot",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -9414,6 +9424,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlparser",
  "subtle",
+ "supacloud-app-compiler",
  "supacloud-contracts",
  "supacloud-dataplane-core",
  "supacloud-db-governance",

@@ -37,6 +37,7 @@ role-standalone = ["dep:supacloud-standalone"]
 role-ops-tooling = ["dep:supacloud-ops-tooling"]
 role-clis = [
     "dep:supacloud-admin-cli",
+    "dep:supacloud-app-compiler",
     "dep:supacloud-cli",
     "dep:supacloud-db-governance",
     "dep:supacloud-installer",
@@ -56,6 +57,7 @@ supacloud-control-bff = { workspace = true, optional = true }
 supacloud-studio-host = { workspace = true, optional = true }
 supacloud-admin-cli = { workspace = true, optional = true }
 supacloud-edge-supervisor = { workspace = true, optional = true }
+supacloud-app-compiler = { workspace = true, optional = true }
 supacloud-db-governance = { workspace = true, optional = true }
 supacloud-cli = { workspace = true, optional = true }
 supacloud-installer = { workspace = true, optional = true }

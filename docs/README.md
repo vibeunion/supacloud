@@ -6,14 +6,15 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 
 ## 1. Product Overview & Positioning
 
-- [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 29 pure-Rust crates and 22 TypeScript packages, core workflows, deployment shapes, and explicit non-goals ([简体中文](./project-introduction.zh-CN.md))
+- [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 30 pure-Rust crates and 22 TypeScript packages, core workflows, deployment shapes, and explicit non-goals ([简体中文](./project-introduction.zh-CN.md))
 - [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) — Primary supported profile (Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19), four acceptance gates, evidence states, and security isolation checklist ([简体中文](./self-hosted-stable-baseline.zh-CN.md))
-- [SupaCloud vs Supabase](./supacloud-vs-supabase.md) — Capability and operational boundary comparison across SupaCloud Full Platform, SupaCloud Standalone, Supabase Cloud, and official self-hosted Supabase ([简体中文](./supacloud-vs-supabase.zh-CN.md))
+- [SupaCloud vs. Supabase & Mainstream BaaS Competitors](./supacloud-vs-supabase.md) — Operational, multi-tenant isolation, zero-middleware, release orchestration, and air-gap comparison across SupaCloud (Full Platform & Standalone), Supabase (Cloud & Self-Hosted), Appwrite, PocketBase, and Convex / Firebase ([简体中文](./supacloud-vs-supabase.zh-CN.md))
+- [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify Architecture Comparison](./framework-comparison.md) — 10-dimension mechanism comparison across zero-container static DI, 8-tier Metalama Fabrics, zero-eval Native AOT, `.linq`/`.logdef` language extensions, `SC4255` B-tree index & `EXPLAIN` gates, and selection boundaries ([简体中文](./framework-comparison.zh-CN.md))
 - [Supabase Zero-Downtime Migration & Native WeChat Upgrade Guide](./supabase-migration.md) — Two-phase migration runbook preserving `JWT_SECRET`, cross-`ref` legacy keys (`legacy_jwt_ref`), `auth.users` UUIDs, `/rest/v1/rpc/*`, and `1883` MQTT hardware in Phase 1, followed by dual-track cutover to pure-Rust `/auth/v1/wechat/*` and `sb_publishable_*` keys in Phase 2 ([简体中文](./supabase-migration.zh-CN.md))
 
 ## 2. Platform Architecture & Compile-Time Specifications
 
-- [Rust Workspace Reference (`crates/*`)](../crates/README.md) — Inventory of all 29 pure-Rust crates, `supacloud-platformd` multicall personalities, static musl build invariants, and focused Cargo test commands
+- [Rust Workspace Reference (`crates/*`)](../crates/README.md) — Inventory of all 30 pure-Rust crates (including `crates/app-compiler` Oxc AST engine), `supacloud-platformd` multicall personalities, static musl build invariants, and focused Cargo test commands
 - [TypeScript Workspace Reference (`packages/*`)](../packages/README.md) — Inventory of all 22 TypeScript packages, layer-dependency rules, retired package replacements, and package-level verification commands
 - [Multi-Tenant Control & Data Plane Architecture](./architecture-multi-tenant.md) — `platformd` / `control-bff`, `opsd` (`:9110`), `data-gateway` (`:9112`), `worker-supervisor` (`:9114`), Rust AI & JIT Gateways, Pingap Edge Gateway Admin API, per-project Postrust (`:310x`) & GoTrue (`:410x`), `enc:v2:` secret envelopes, and `pg_hba.conf` `samerole` isolation ([简体中文](./architecture-multi-tenant.zh-CN.md))
 - [Rust Autonomous Operations & Release Saga (`supacloud.release-control.v2`)](./rust-ops-cutover.md) — Unified Release Saga state machine, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, static musl CI delivery, and planned-downtime cutover runbook ([简体中文](./rust-ops-cutover.zh-CN.md))
@@ -46,11 +47,11 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 
 ## 5. Application Engineering, Vibecoding & Database Governance
 
-- [Application Framework & Native Host Guide](./application-framework.md) — `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host` (`Bun.serve`), `production: true` startup gate & `doctor --production`, Effect error contracts, `app init` templates, governance tiers, 3-tier AOT profiles, and `@supacloud/testing` ([简体中文](./application-framework.zh-CN.md))
+- [Application Framework & Native Host Guide](./application-framework.md) — `crates/app-compiler` (Rust Oxc data-plane), `@supacloud/app`, `@supacloud/compiler` (TS 7.1 `contentMapper` `.linq`/`.logdef`), `@supacloud/host` (`Bun.serve`), `production: true` startup gate, Effect error contracts, 3-tier AOT profiles, and `@supacloud/testing` ([简体中文](./application-framework.zh-CN.md))
 - [Vibecoding Golden Paths & Agent Workflow](./vibecoding-golden-paths.md) — `< 4 KB` `.supacloud/ai-digest.md`, `app context` / `verify --changed` / `doctor` / `fix` / `explain`, ZModel full-stack codegen, and per-worktree Standalone agent loops ([简体中文](./vibecoding-golden-paths.zh-CN.md))
-- [Database Governance, ZModel RLS & Environment Promotion](./database-governance.md) — `@supacloud/db` runtime/governance split, declarative `db/modules.ts`, `.supacloud/db-governance.lock.json`, `FORCE ROW LEVEL SECURITY` catalog reconciliation, and local-to-production migration promotion ([简体中文](./database-governance.zh-CN.md))
+- [Database Governance, ZModel RLS & Environment Promotion](./database-governance.md) — `@supacloud/db` runtime/governance split, declarative `db/modules.ts`, `FORCE ROW LEVEL SECURITY`, `SC4255` B-tree composite-index QuickFix & PGlite/PG `EXPLAIN` plan gate, and migration promotion ([简体中文](./database-governance.zh-CN.md))
 - [Compatibility, Deprecation & Auto-Retirement Policy](./compatibility-and-deprecation-policy.md) — Layer-specific retirement rules, physically retired `SC9001`–`SC9009` shims and permanent `supacloud-compiler migrate --write` codemods, Edge Runtime `compat_epoch >= 2` window, `enc:v2:` secret migration, and zero-usage gateway switches ([简体中文](./compatibility-and-deprecation-policy.zh-CN.md))
-- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 239 active compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
+- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 240 active compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
 
 ## 6. Security, Private Cache, Media & Client SDKs
 

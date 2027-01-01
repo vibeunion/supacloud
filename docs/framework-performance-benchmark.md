@@ -9,7 +9,7 @@ After every core SupaCloud package release or benchmark suite change, a pinned C
 1. Quantify the overhead convergence of `@supacloud/host` (zero-Elysia native `Bun.serve` route dispatch + `@supacloud/compiler` static TypeBox `Code()` AOT validators + `--compile --bytecode --trim` / `--compile --aot` standalone executables) relative to bare runtimes;
 2. Provide a reproducible horizontal comparison across SupaCloud, Hono, Elysia, Gin, Fastify, Express, and NestJS under identical request validation contracts, invalid-input boundary probes, and load drivers.
 
-Performance claims hold only under identical scenarios, identical runners, and repeated measurements. Single-runner CI figures represent a relative framework-overhead signal, not a production capacity claim or SLA.
+Performance claims hold only under identical scenarios, identical runners, and repeated measurements. Single-runner CI figures represent a relative framework-overhead signal, not a production capacity claim or SLA. For a full architectural comparison of SupaCloud against NestJS, AdonisJS v6, Elysia, and Fastify across compile-time DI/AOP, zero-eval Native AOT, `.linq`, and `SC4255` database index governance, see [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify Architecture Comparison](framework-comparison.md).
 
 ## Comparison Matrix (9 Same-Contract Paths)
 

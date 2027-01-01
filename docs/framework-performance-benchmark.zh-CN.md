@@ -9,7 +9,7 @@
 1. 量化 `@supacloud/host`（零 Elysia 原生 `Bun.serve` 路由表 + 编译器静态 TypeBox `Code()` AOT 校验器 + `--compile --bytecode --trim` 独立可执行文件）相对原生框架的开销收敛效果；
 2. 在相同请求契约、预检探针与受控客户端下，给出 SupaCloud 与 Hono、Elysia、Gin、Fastify、Express、NestJS 的可复现横向对比。
 
-“性能强”只能在同一场景、同一 runner、重复测量后成立。单次 CI 结果是相对框架开销信号，不是生产容量承诺。
+“性能强”只能在同一场景、同一 runner、重复测量后成立。单次 CI 结果是相对框架开销信号，不是生产容量承诺。关于 SupaCloud 与 NestJS、AdonisJS v6、Elysia、Fastify 在编译期 DI/AOP、零 `eval` AOT、`.linq` 与 `SC4255` 数据库索引治理上的完整架构机制对比，详见 [SupaCloud 与主流框架架构对比与选型指南](framework-comparison.zh-CN.md)。
 
 ## 对比矩阵（9 条同契约路径）
 

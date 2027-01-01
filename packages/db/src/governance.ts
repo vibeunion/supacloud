@@ -278,3 +278,11 @@ export {
   type HostedCompatMigrationSqlAnalysis,
   type HostedCompatStorageBucketSqlLimit,
 } from "./migration-compat-ast";
+
+export {
+  extractSqlSelectAccessPathsAst,
+  normalizeNamedSqlParametersForAst,
+  type SqlAccessPlanModelMeta,
+  type SqlOrderByColumnAst,
+  type SqlTableAccessPathAst,
+} from "./sql-access-plan-ast";

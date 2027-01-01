@@ -2,7 +2,7 @@
 
 [English](project-introduction.md) | [简体中文](project-introduction.zh-CN.md)
 
-This overview reflects the current `main` branch architecture across all 29 pure-Rust crates (`crates/*`) and 22 TypeScript workspace packages (`packages/*`). Published release artifacts and production host acceptance claims remain governed by `.release-please-manifest.json`, GitHub Releases, and dated Gate 2–4 host verification receipts.
+This overview reflects the current architecture across all 30 pure-Rust crates (`crates/*`) and 22 TypeScript workspace packages (`packages/*`). Published release artifacts and production host acceptance claims remain governed by `.release-please-manifest.json`, GitHub Releases, and dated Gate 2–4 host verification receipts.
 
 ## 1. Product Positioning
 
@@ -13,7 +13,7 @@ Whereas upstream self-hosted Supabase focuses on booting a single Compose projec
 - Every project gets its own PostgreSQL 19 database (`supa_<ref>`), dedicated database roles, isolated Postrust and GoTrue processes, `enc:v2:` HKDF-SHA256 + AAD cryptographic secret envelopes, and Pingap edge routes;
 - Pure-Rust control and data planes (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`) separate tenant lifecycle orchestration, atomic Release Sagas, zero-control-plane data routing, and background execution supervision into independent systemd cgroups;
 - Web Console (Svelte 5 + `@svadmin/*`) and Rust-by-default developer/operator CLIs (`supacloud`, `supacloud-admin`, `supacloudctl`) cover everyday delivery and four-plane SSH-free Day-2 operations;
-- An optional compile-time application engineering stack (`@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel) shifts architecture boundaries, static DI, Metalama-style compile-time Fabrics, 239 `SCxxxx` diagnostics, and `FORCE ROW LEVEL SECURITY` catalog reconciliation into build time;
+- An optional compile-time application engineering stack (`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel) shifts architecture boundaries, static DI, Metalama-style compile-time Fabrics, `.linq`/`.logdef` language extensions, 240 `SCxxxx` diagnostics (including `SC4255` B-tree index & `EXPLAIN` gates), and `FORCE ROW LEVEL SECURITY` catalog reconciliation into build time;
 - An independent pure-Rust single-file runtime (`supacloud-standalone`) embeds private Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and an `SCR1` Bun Worker inside a single portable executable for local development, per-worktree CI, and compact single-project edge hosts.
 
 ## 2. Complementary Product Layers
@@ -149,7 +149,7 @@ Platform provisioning receipts (`supacloud_commands.receipts` in `crates/meta-db
 
 | Topic | Recommended Manuals |
 | --- | --- |
-| Baseline & Product Comparison | [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) · [SupaCloud vs Supabase](./supacloud-vs-supabase.md) |
+| Baseline & Competitor Comparisons | [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) · [SupaCloud vs Supabase & BaaS](./supacloud-vs-supabase.md) · [Framework Comparison (NestJS / AdonisJS / Elysia / Fastify)](./framework-comparison.md) |
 | Multi-Tenant & Rust Ops Architecture | [Multi-Tenant Architecture](./architecture-multi-tenant.md) · [Rust Ops & Release Saga](./rust-ops-cutover.md) |
 | Install, Upgrades, Env & Monitoring | [Deployment Profiles](./deployment-profiles.md) · [Offline Air-Gap Delivery](./offline-airgap-delivery.md) · [Platform Operations](./platform-operations.md) · [Environment Reference](./environment-reference.md) · [PostgreSQL 19 Upgrade](./postgres-major-upgrade.md) · [Observability](./observability.md) |
 | App Engineering, AOP & Database | [Vibecoding Golden Paths](./vibecoding-golden-paths.md) · [Application Framework](./application-framework.md) · [Static AOP Spec](./architecture/static-aop.md) · [Tiered AOT Governance](./architecture/tiered-aot-governance.md) · [Metalama Alignment](./architecture/metalama-alignment.md) · [Database Governance](./database-governance.md) |

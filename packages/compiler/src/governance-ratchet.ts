@@ -4,12 +4,8 @@ import { join, resolve } from "node:path";
 import { parse as babelParse, type ParseResult, type ParserPlugin } from "@babel/parser";
 import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-parser/lib/esm/main.js";
 import type { DataCatalogDocument } from "./data-catalog";
-import {
-  expandNonRecursiveJsonRefs,
-  inspectAotCoverage,
-  routeSchemaGraphKey,
-  type AotCoverageReport,
-} from "./route-schema-aot";
+import { expandNonRecursiveJsonRefs, inspectAotCoverage, routeSchemaGraphKey, type AotCoverageReport } from "./route-schema-aot";
+import { countTestAssertionsWithRustSync, parseSupacloudConfigTreeWithRustSync, primeRustRatchetBatchSync } from "./rust-ast-engine";
 import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
 
@@ -54,23 +50,9 @@ export interface GovernanceRatchetInput {
   readonly currentTestSourcesByFile?: Readonly<Record<string, string>>;
 }
 
-const GOVERNANCE_RANK: Readonly<Record<GovernanceProfileName, number>> = {
-  starter: 1,
-  standard: 2,
-  enterprise: 3,
-};
-
-const DB_MODE_RANK: Readonly<Record<string, number>> = {
-  off: 0,
-  check: 1,
-  enforce: 2,
-};
-
-const DB_OWNERSHIP_RANK: Readonly<Record<string, number>> = {
-  off: 0,
-  assist: 1,
-  enforce: 2,
-};
+const GOVERNANCE_RANK: Readonly<Record<GovernanceProfileName, number>> = { starter: 1, standard: 2, enterprise: 3 };
+const DB_MODE_RANK: Readonly<Record<string, number>> = { off: 0, check: 1, enforce: 2 };
+const DB_OWNERSHIP_RANK: Readonly<Record<string, number>> = { off: 0, assist: 1, enforce: 2 };
 
 type ConfigAstNode =
   | { readonly kind: "object"; readonly props: ReadonlyMap<string, ConfigAstNode> }
@@ -272,6 +254,8 @@ function convertBabelExprToConfigNode(rawExpr: BabelAstRecord, source: string): 
 }
 
 function parseSupacloudConfigTree(source: string): ReadonlyMap<string, ConfigAstNode> | undefined {
+  const rust = parseSupacloudConfigTreeWithRustSync(source);
+  if (rust !== null) return rust.tree;
   const ast = parseTsSourceWithBabel(source);
   if (!ast || !isBabelAstNode(ast.program)) return undefined;
   const body = Array.isArray(ast.program["body"]) ? ast.program["body"] : [];
@@ -1288,14 +1272,12 @@ const TEST_ASSERTION_CALLEE_NAMES = new Set(["expect", "expectTypeOf", "assert"]
 const TEST_SUITE_CALLEE_NAMES = new Set(["test", "it", "describe"]);
 const TEST_SKIP_MODIFIER_NAMES = new Set(["skip", "todo", "only"]);
 
-function countTestAssertionsAndSkips(source: string): { assertions: number; skips: number } {
-  if (source.trim() === "") {
-    return { assertions: 0, skips: 0 };
-  }
+function countTestAssertionsAndSkips(source: string, fileHint?: string): { assertions: number; skips: number } {
+  if (source.trim() === "") return { assertions: 0, skips: 0 };
+  const rust = countTestAssertionsWithRustSync(source, fileHint);
+  if (rust !== null) return rust;
   const ast = parseTsSourceWithBabel(source);
-  if (!ast) {
-    return { assertions: 0, skips: 0 };
-  }
+  if (!ast) return { assertions: 0, skips: 0 };
 
   let assertions = 0;
   let skips = 0;
@@ -1370,6 +1352,7 @@ function countTestAssertionsAndSkips(source: string): { assertions: number; skip
  * `trusted-json` axioms (`SC4235`), or deleting/skipping test assertions (`SC4236`).
  */
 export function checkGovernanceRatchet(input: GovernanceRatchetInput): GovernanceRatchetResult {
+  primeRustRatchetBatchSync(input);
   const diagnostics: Diagnostic[] = [];
 
   if (input.baseConfigSource !== undefined && input.currentConfigSource !== undefined) {
@@ -2916,8 +2899,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
     let totalBaseAssertions = 0;
     let totalCurrAssertions = 0;
     for (const file of allTestFiles) {
-      const baseMetrics = countTestAssertionsAndSkips(baseTests[file] ?? "");
-      const currMetrics = countTestAssertionsAndSkips(currTests[file] ?? "");
+      const baseMetrics = countTestAssertionsAndSkips(baseTests[file] ?? "", file);
+      const currMetrics = countTestAssertionsAndSkips(currTests[file] ?? "", file);
       totalBaseAssertions += baseMetrics.assertions;
       totalCurrAssertions += currMetrics.assertions;
       if (currMetrics.skips > baseMetrics.skips) {
@@ -2933,7 +2916,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
     }
     if (totalCurrAssertions < totalBaseAssertions) {
       const droppedFrom = [...allTestFiles].find(
-        (f) => countTestAssertionsAndSkips(currTests[f] ?? "").assertions < countTestAssertionsAndSkips(baseTests[f] ?? "").assertions,
+        (f) => countTestAssertionsAndSkips(currTests[f] ?? "", f).assertions < countTestAssertionsAndSkips(baseTests[f] ?? "", f).assertions,
       );
       diagnostics.push({
         severity: "error",

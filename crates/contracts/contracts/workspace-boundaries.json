@@ -56,6 +56,7 @@
   "rustCrateBoundaries": {
     "foundationalCrates": [
       "supacloud-contracts",
+      "supacloud-app-compiler",
       "supacloud-runtime-core",
       "supacloud-dataplane-core",
       "supacloud-fs-authority",
@@ -171,6 +172,7 @@
       }
     ],
     "requiredContractFiles": [
+      "crates/contracts/contracts/app-compiler-ast.vectors.json",
       "crates/contracts/contracts/migration-rollback-safety.vectors.json",
       "crates/contracts/contracts/runtime-compat.vectors.json",
       "crates/contracts/contracts/workspace-boundaries.json",

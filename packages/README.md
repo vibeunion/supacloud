@@ -10,7 +10,7 @@ All 22 packages enforce strict TypeScript (`strict: true`, `noUncheckedIndexedAc
 | Package | npm Name / Binaries | `.aot.ts` Exports | Role |
 | --- | --- | --- | --- |
 | `packages/app` | `@supacloud/app` | 13 | Angular-free decorators (`@Module`, `@Injectable`, `@Controller`, `@Command`, `@Query`, `@Job`, `@Schedule`, `@InfraResource`), static AOP/Fabric primitives (`defineStaticAspect`, `defineModuleFabric`), and platform DI tokens |
-| `packages/compiler` | `@supacloud/compiler` (`supacloud-compiler`, `supacloud-content-mapper`) | — | Static AST dependency/Fabric verifier, `239` `SC1xxx`–`SC8xxx` diagnostics, monomorphic TypeBox/SQL AOT codegen, 3-step `publishAot` & Stage-1 `bundle/index.aot.ts` bundler, Stage-2 `derive-binary` (with `--pgo-auto`) & `explain-aot` analyzer, `doctor --production`, OpenAPI/GraphQL/polyglot SDK emitter, `migrate` codemods, and stdio LSP |
+| `packages/compiler` | `@supacloud/compiler` (`supacloud-compiler`, `supacloud-content-mapper`) | — | Paired with `crates/app-compiler` (Rust Oxc AST engine): TS 7.1 `contentMapper` (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`), static DI/Fabric verifier, `240` `SC1xxx`–`SC8xxx` diagnostics (`SC4255` B-tree index QuickFix + PGlite/PG `EXPLAIN` gate), monomorphic TypeBox `Code()` / `O(K)` response AOT codegen, 3-step `publishAot` & Stage-2 `derive-binary`, OpenAPI/GraphQL/polyglot SDK emitter, `migrate` codemods, and stdio LSP |
 | `packages/host` | `@supacloud/host` | 3 | Zero-Elysia native `Bun.serve` HTTP and Worker host (`bun-native`), `t.*` static HTTP coercion schemas, `createHttpPolicySuite`, `commandGovernance`, `production: true` startup readiness verification, and zero-Fiber Effect fast paths |
 | `packages/delivery` | `@supacloud/delivery` | — | Canonical TypeScript delivery manifests, Release Saga v2 wire contracts (`supacloud.release-control.v2`), `ReleaseTargetAotCapability`, compatibility epochs (`compat_epoch >= 2`), archive readers, and deployment evidence schemas |
 | `packages/testing` | `@supacloud/testing` | — | `createTestModule` DI overrides, `testRequest`/`testJson` HTTP helpers, `runAspectTestScenario` AOP snapshot runner, PGlite/PG18+ harnesses, and RLS matrix assertion helpers |
@@ -40,7 +40,18 @@ All 22 packages enforce strict TypeScript (`strict: true`, `noUncheckedIndexedAc
 | `packages/web-console` | `web-console` | — | Self-hosted multi-project control-plane UI built on Svelte 5, Tailwind CSS v4, and `@svadmin/*` |
 | `packages/vscode-extension` | `supacloud-vscode` | — | VS Code / Cursor / OpenVSX client wrapping `supacloud-compiler lsp` (live `SC` diagnostics, Fabric provenance hover/inlay hints, and `divorce` code actions) |
 
-## 2. Verification & Governance Gates
+## 2. Why `@supacloud/*` vs. NestJS, AdonisJS, Elysia & Fastify
+
+| Engineering Dimension | SupaCloud (`@supacloud/app` + `compiler` + `host` + `db`) | NestJS 12 / AdonisJS v6 | Elysia 2 / Fastify 5 |
+| --- | --- | --- | --- |
+| **DI & Cross-Cutting AOP** | Zero-container monomorphic factories & 8-tier Metalama Fabrics unrolled at build time (`SC1001`–`SC2015`, `SC4051`) | Runtime `reflect-metadata` / IoC lookups, dynamic Interceptor/Middleware chains | No modular DI container or architectural layer ratchets |
+| **Validation & Zero-Eval Native AOT** | Static TypeBox `Code()` validators + `O(K)` single-pass trusted-JSON serializers; 100% zero-eval & Stage-2 Native AOT ready | Reflection (`class-validator`) or Node-bound VineJS without single-binary Native AOT | Runtime `new Function` in Elysia `TypeCompiler` and Fastify `ajv` / `fast-json-stringify` fails closed under strict zero-eval |
+| **Domain Language Extensions** | Zero-disk TS 7.1 `contentMapper` + Rust Oxc direct imports for `.zmodel`, `.linq` (`groupBy`/`having`/keyset cursors), `.logdef`, `.read.sql`, & `.graphql` | Standard `.ts` only (external disk-writing CLI codegen required) | Standard `.ts` / `.js` only |
+| **PostgreSQL RLS, Index & Command Gates** | ZModel -> PG 19 `FORCE RLS` (`SC4235`), `SC4255` B-tree index QuickFix + PGlite `EXPLAIN` plan gate, single-RTT `@Command` CTE ledgers | External or runtime ActiveRecord ORMs with zero compile-time RLS or B-tree index proofs | Userland DB glue; HTTP transport layer only |
+
+See [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify](../docs/framework-comparison.md) for the complete 10-dimension comparison and Cloud CI PostgreSQL 18 + ES256 (`db-auth`) results.
+
+## 3. Verification & Governance Gates
 
 Run focused package tests and repository-wide boundary checks from the repository root (`bun@1.5.0`):
 
