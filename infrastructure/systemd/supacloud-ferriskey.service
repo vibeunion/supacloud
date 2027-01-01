@@ -1,0 +1,31 @@
+[Unit]
+Description=SupaCloud Shared Multi-Realm FerrisKey OIDC Service (Zero-Fork Rust)
+Documentation=https://github.com/ferriskey/ferriskey
+After=network.target patroni.service
+Wants=patroni.service
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+User=supacloud-ferriskey
+Group=supacloud-ferriskey
+Environment="SERVER_HOST=0.0.0.0"
+Environment="SERVER_PORT=3333"
+Environment="PORT=3333"
+Environment="WEBHOOK_ALLOW_PRIVATE_ENDPOINTS=true"
+EnvironmentFile=/etc/supabase/ferriskey.env
+ExecStart=/usr/local/bin/ferriskey-api
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=256M
+CPUWeight=100
+
+[Install]
+WantedBy=multi-user.target

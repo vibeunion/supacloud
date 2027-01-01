@@ -97,6 +97,17 @@ ensure_ferriskey_iam_and_service() {
         fi
         PGPASSWORD="$pg_password" psql -h "$pg_host" -p "$pg_port" -U "$pg_user" -d postgres -c             "REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;" 2>/dev/null || true
 
+        if ! getent group supacloud-ferriskey >/dev/null 2>&1; then
+            groupadd --system supacloud-ferriskey 2>/dev/null || true
+        fi
+        if ! id supacloud-ferriskey >/dev/null 2>&1; then
+            useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid supacloud-ferriskey supacloud-ferriskey 2>/dev/null || true
+        fi
+        if [[ -f /etc/supabase/ferriskey.env && ! -L /etc/supabase/ferriskey.env ]]; then
+            chown root:supacloud-ferriskey /etc/supabase/ferriskey.env 2>/dev/null || true
+            chmod 0640 /etc/supabase/ferriskey.env 2>/dev/null || true
+        fi
+
         if systemctl list-unit-files "supacloud-ferriskey.service" 2>/dev/null | grep -q "supacloud-ferriskey.service"; then
             if ! systemctl is-active --quiet "supacloud-ferriskey.service" 2>/dev/null; then
                 log_warn "supacloud-ferriskey.service not active, resetting and starting..."

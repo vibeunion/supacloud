@@ -10,7 +10,7 @@ set -euo pipefail
 
 if [[ "${SUPACLOUD_PREFER_RUST_OPS:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" && "${SUPACLOUD_FROM_RUST_CTL:-0}" != "1" ]]; then
   case "${1:-}" in
-    install|upgrade) ;;
+    install|upgrade|restore-db) ;;
     *)
       for _sc_bin in "${SUPACLOUD_PLATFORMD_BIN:-}" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
         if [[ -n "$_sc_bin" && -x "$_sc_bin" ]]; then
@@ -78,6 +78,7 @@ Commands:
   test-db [--database-url <url>]      Verify reachability & credentials of an existing PostgreSQL cluster
           [--db-host <host>] [--db-port <5432>] [--db-name <postgres>]
           [--db-user <postgres>] [--db-password <secret>] [--db-sslmode <prefer>]
+  restore-db --from <snapshot-dir>    Verify SHA-256 digests and restore control-plane & supacloud_iam dumps
   addon list                          List optional offline add-on packages and enablement state
   addon install <addon.tar.{xz,gz}>   Offline install an optional add-on archive
   addon enable <addon-id>             Enable an installed optional add-on service
@@ -753,6 +754,20 @@ activate_release_runtime() {
         --functions-root "$data_root/functions" \
         --snapshot-dir "$data_root/runtime" >/dev/null 2>&1 || true
     fi
+    for unit in "${units[@]}"; do
+      if [[ "$unit" == "supacloud-ferriskey.service" ]]; then
+        if ! getent group supacloud-ferriskey >/dev/null 2>&1; then
+          groupadd --system supacloud-ferriskey || { log_error "Failed to create group supacloud-ferriskey"; return 1; }
+        fi
+        if ! id supacloud-ferriskey >/dev/null 2>&1; then
+          useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid supacloud-ferriskey supacloud-ferriskey || { log_error "Failed to create user supacloud-ferriskey"; return 1; }
+        fi
+        if [[ -f "$SC_CONFIG_DIR/ferriskey.env" && ! -L "$SC_CONFIG_DIR/ferriskey.env" ]]; then
+          chown root:supacloud-ferriskey "$SC_CONFIG_DIR/ferriskey.env" || return 1
+          chmod 0640 "$SC_CONFIG_DIR/ferriskey.env" || return 1
+        fi
+      fi
+    done
     systemctl daemon-reload || { log_error "systemctl daemon-reload failed"; return 1; }
     for unit in "${units[@]}"; do
       systemctl enable "$unit" >/dev/null 2>&1 || { log_error "Failed to enable $unit"; return 1; }
@@ -1429,6 +1444,141 @@ cmd_doctor() {
   fi
 }
 
+compute_file_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}' | tr '[:upper:]' '[:lower:]'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print $1}' | tr '[:upper:]' '[:lower:]'
+  else
+    log_error "No SHA-256 verifier (sha256sum or shasum) is available"
+    return 1
+  fi
+}
+
+cmd_restore_db() {
+  local snap_dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --from) snap_dir="${2:-}"; shift 2 ;;
+      -*) log_error "Unknown restore-db option: $1"; exit 1 ;;
+      *)
+        if [[ -z "$snap_dir" ]]; then
+          snap_dir="$1"
+          shift
+        else
+          log_error "Unexpected restore-db argument: $1"
+          exit 1
+        fi
+        ;;
+    esac
+  done
+  if [[ -z "$snap_dir" || ! -d "$snap_dir" || -L "$snap_dir" ]]; then
+    log_error "Valid non-symlink snapshot directory is required (usage: supacloudctl restore-db --from <snapshot-dir>)"
+    exit 1
+  fi
+  command -v pg_restore >/dev/null 2>&1 || {
+    log_error "pg_restore is required to restore platform database snapshots"
+    exit 1
+  }
+
+  local cp_dump=""
+  if [[ -f "$snap_dir/control-plane.dump" ]]; then
+    cp_dump="$snap_dir/control-plane.dump"
+  elif [[ -f "$snap_dir/control-plane.pgdump" ]]; then
+    cp_dump="$snap_dir/control-plane.pgdump"
+  elif [[ -f "$snap_dir/database/control-plane.pgdump" ]]; then
+    cp_dump="$snap_dir/database/control-plane.pgdump"
+  else
+    log_error "Control-plane database archive not found under $snap_dir"
+    exit 1
+  fi
+
+  local iam_dump=""
+  if [[ -f "$snap_dir/iam-plane.dump" ]]; then
+    iam_dump="$snap_dir/iam-plane.dump"
+  elif [[ -f "$snap_dir/iam-plane.pgdump" ]]; then
+    iam_dump="$snap_dir/iam-plane.pgdump"
+  elif [[ -f "$snap_dir/database/iam-plane.pgdump" ]]; then
+    iam_dump="$snap_dir/database/iam-plane.pgdump"
+  fi
+
+  if [[ -f "$snap_dir/backup-receipt.json" ]] && command -v jq >/dev/null 2>&1; then
+    local expected_cp expected_iam actual_cp actual_iam
+    expected_cp="$(jq -r '.sha256 // empty' "$snap_dir/backup-receipt.json" | tr '[:upper:]' '[:lower:]')"
+    actual_cp="$(compute_file_sha256 "$cp_dump")" || exit 1
+    if [[ -n "$expected_cp" && "$expected_cp" != "$actual_cp" ]]; then
+      log_error "Control-plane archive SHA-256 mismatch (expected $expected_cp, got $actual_cp)"
+      exit 1
+    fi
+    expected_iam="$(jq -r '.iamSha256 // empty' "$snap_dir/backup-receipt.json" | tr '[:upper:]' '[:lower:]')"
+    if [[ -n "$expected_iam" ]]; then
+      if [[ -z "$iam_dump" ]]; then
+        log_error "backup-receipt.json attests supacloud_iam backup, but iam-plane archive is missing"
+        exit 1
+      fi
+      actual_iam="$(compute_file_sha256 "$iam_dump")" || exit 1
+      if [[ "$expected_iam" != "$actual_iam" ]]; then
+        log_error "supacloud_iam archive SHA-256 mismatch (expected $expected_iam, got $actual_iam)"
+        exit 1
+      fi
+    fi
+  elif [[ -f "$snap_dir/receipt.json" ]] && command -v jq >/dev/null 2>&1; then
+    local expected_cp expected_iam actual_cp actual_iam
+    expected_cp="$(jq -r '.backup_sha256 // empty' "$snap_dir/receipt.json" | tr '[:upper:]' '[:lower:]')"
+    actual_cp="$(compute_file_sha256 "$cp_dump")" || exit 1
+    if [[ -n "$expected_cp" && "$expected_cp" != "$actual_cp" ]]; then
+      log_error "Control-plane archive SHA-256 mismatch against receipt.json"
+      exit 1
+    fi
+    expected_iam="$(jq -r '.iam_backup_sha256 // empty' "$snap_dir/receipt.json" | tr '[:upper:]' '[:lower:]')"
+    if [[ -n "$expected_iam" ]]; then
+      [[ -n "$iam_dump" ]] || { log_error "receipt.json attests iam-plane.pgdump, but file is missing"; exit 1; }
+      actual_iam="$(compute_file_sha256 "$iam_dump")" || exit 1
+      [[ "$expected_iam" == "$actual_iam" ]] || { log_error "supacloud_iam archive SHA-256 mismatch against receipt.json"; exit 1; }
+    fi
+  fi
+
+  pg_restore --list "$cp_dump" >/dev/null || { log_error "pg_restore --list failed on $cp_dump"; exit 1; }
+  if [[ -n "$iam_dump" ]]; then
+    pg_restore --list "$iam_dump" >/dev/null || { log_error "pg_restore --list failed on $iam_dump"; exit 1; }
+  fi
+
+  local cp_url="${DATABASE_URL:-$(read_install_env_key "$SC_CONFIG_DIR/install.env" "DATABASE_URL")}"
+  if [[ -z "$cp_url" && -f "$SC_CONFIG_DIR/supacloud.env" ]]; then
+    cp_url="$(read_install_env_key "$SC_CONFIG_DIR/supacloud.env" "DATABASE_URL")"
+  fi
+  [[ -n "$cp_url" ]] || { log_error "DATABASE_URL is required to restore control-plane database"; exit 1; }
+
+  local iam_url="${SUPACLOUD_IAM_DATABASE_URL:-$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_IAM_DATABASE_URL")}"
+  if [[ -z "$iam_url" && -f "$SC_CONFIG_DIR/ferriskey.env" ]]; then
+    iam_url="$(read_install_env_key "$SC_CONFIG_DIR/ferriskey.env" "SUPACLOUD_IAM_DATABASE_URL")"
+    [[ -z "$iam_url" ]] && iam_url="$(read_install_env_key "$SC_CONFIG_DIR/ferriskey.env" "DATABASE_URL")"
+  fi
+
+  log_info "Restoring control-plane database from $cp_dump..."
+  pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$cp_url" "$cp_dump" || {
+    log_error "Control-plane pg_restore failed"
+    exit 1
+  }
+
+  if [[ -n "$iam_dump" ]]; then
+    [[ -n "$iam_url" ]] || {
+      log_error "SUPACLOUD_IAM_DATABASE_URL is required when snapshot includes supacloud_iam archive ($iam_dump)"
+      exit 1
+    }
+    log_info "Restoring isolated supacloud_iam database from $iam_dump..."
+    pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$iam_url" "$iam_dump" || {
+      log_error "supacloud_iam pg_restore failed"
+      exit 1
+    }
+    if command -v psql >/dev/null 2>&1; then
+      psql "$iam_url" -c "REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;" >/dev/null 2>&1 || true
+    fi
+  fi
+  log_info "Database restore completed cleanly from $snap_dir"
+}
+
 cmd_host_agent() {
   local sock="$SC_HOST_SOCKET"
   while [[ $# -gt 0 ]]; do
@@ -1451,6 +1601,7 @@ case "$MAIN_CMD" in
   test-db) cmd_test_db "$@" ;;
   addon) cmd_addon "$@" ;;
   upgrade) cmd_upgrade "$@" ;;
+  restore-db) cmd_restore_db "$@" ;;
   rollback) cmd_rollback "$@" ;;
   cleanup) cmd_cleanup "$@" ;;
   host-agent) cmd_host_agent "$@" ;;

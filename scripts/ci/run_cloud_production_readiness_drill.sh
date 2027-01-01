@@ -196,6 +196,15 @@ GRANT CONNECT ON DATABASE supa_${PROJECT_ALPHA} TO role_${PROJECT_ALPHA};
 GRANT CONNECT ON DATABASE supa_${PROJECT_BETA} TO role_${PROJECT_BETA};
 SQL
 
+psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres -d supacloud_iam <<SQL
+CREATE TABLE public.realms (
+  id text PRIMARY KEY,
+  name text NOT NULL UNIQUE
+);
+INSERT INTO public.realms (id, name)
+VALUES ('realm-master', 'master'), ('realm-${PROJECT_ALPHA}', '${PROJECT_ALPHA}');
+SQL
+
 psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres -d supacloud_control <<SQL
 CREATE TABLE public.platform_settings (
   key text PRIMARY KEY,
@@ -330,12 +339,16 @@ jq -e '.passed == true and .evidence_state == "locally_verified"' "$OUT_DIR/gate
 
 echo "==> Stage 5: Gate 3 Upgrade Safety Preflight & Gate 4 Independent PG 19 Cluster Restore"
 DATABASE_URL="postgresql://postgres@127.0.0.1:${PG_PRIMARY_PORT}/supacloud_control" \
+SUPACLOUD_IAM_DATABASE_URL="postgresql://postgres@127.0.0.1:${PG_PRIMARY_PORT}/supacloud_iam" \
   "$PLATFORMD_BIN" control-plane-safety preflight "$WORK_DIR/cp-backups" \
   | tee "$OUT_DIR/cp-preflight.json"
 
 SAFETY_RECEIPT="$(jq -r '.evidence.backup_directory + "/receipt.json"' "$OUT_DIR/cp-preflight.json")"
 DUMP_FILE="$(jq -r '.evidence.backup_directory + "/control-plane.pgdump"' "$OUT_DIR/cp-preflight.json")"
+IAM_DUMP_FILE="$(jq -r '.evidence.backup_directory + "/iam-plane.pgdump"' "$OUT_DIR/cp-preflight.json")"
 test -s "$DUMP_FILE"
+test -s "$IAM_DUMP_FILE"
+jq -e '.iam_backup_file == "iam-plane.pgdump" and (.iam_backup_sha256 | length) == 64' "$SAFETY_RECEIPT" >/dev/null
 
 "$PLATFORMD_BIN" production-gate-runner gate3 \
   --api-url "http://127.0.0.1:${API_PORT}" \
@@ -349,10 +362,15 @@ test -s "$DUMP_FILE"
 jq -e '.passed == true and .evidence_state == "locally_verified"' "$OUT_DIR/gate3-receipt.json" >/dev/null
 
 RESTORE_START_EPOCH="$(date +%s)"
-psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres \
-  -c "CREATE DATABASE supacloud_restored;" >/dev/null
+psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres <<SQL >/dev/null
+CREATE DATABASE supacloud_restored;
+CREATE DATABASE supacloud_iam_restored;
+REVOKE CONNECT ON DATABASE supacloud_iam_restored FROM PUBLIC;
+SQL
 /usr/lib/postgresql/19/bin/pg_restore \
   -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_restored "$DUMP_FILE"
+/usr/lib/postgresql/19/bin/pg_restore \
+  -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_iam_restored "$IAM_DUMP_FILE"
 RESTORE_END_EPOCH="$(date +%s)"
 MEASURED_RTO=$((RESTORE_END_EPOCH - RESTORE_START_EPOCH))
 if [[ "$MEASURED_RTO" -lt 1 ]]; then
@@ -363,6 +381,12 @@ RESTORED_ROWS="$(psql -At -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d sup
   -c "SELECT count(*) FROM public.platform_settings WHERE key = 'secrets_encryption_key_checkpoint';")"
 if [[ "$RESTORED_ROWS" != "1" ]]; then
   echo "ERROR: Restored DB verification failed (expected 1 checkpoint row, got '$RESTORED_ROWS')" >&2
+  exit 1
+fi
+RESTORED_IAM_REALMS="$(psql -At -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_iam_restored \
+  -c "SELECT count(*) FROM public.realms;")"
+if [[ "$RESTORED_IAM_REALMS" != "2" ]]; then
+  echo "ERROR: Restored supacloud_iam verification failed (expected 2 realm rows, got '$RESTORED_IAM_REALMS')" >&2
   exit 1
 fi
 

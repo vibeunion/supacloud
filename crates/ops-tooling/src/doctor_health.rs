@@ -495,8 +495,13 @@ async fn check_ferriskey_auth_health() -> Option<HealthReport> {
             discovery_ok = resp.status().is_success();
         }
         if !discovery_ok {
-            if let Ok(resp) = client.get(&health_url).send().await {
-                health_ok = resp.status().is_success();
+            for ep in [format!("{base_url}/health/ready"), health_url] {
+                if let Ok(resp) = client.get(&ep).send().await {
+                    if resp.status().is_success() {
+                        health_ok = true;
+                        break;
+                    }
+                }
             }
         }
     }

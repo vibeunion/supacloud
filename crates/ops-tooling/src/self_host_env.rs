@@ -415,6 +415,22 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
             Some(v) => v,
             None => token_urlsafe(32)?,
         };
+    let ferriskey_admin_username =
+        read_env_value(opts.output.as_deref(), "FERRISKEY_ADMIN_USERNAME")
+            .unwrap_or_else(|| "admin".to_owned());
+    let ferriskey_admin_password =
+        match read_env_value(opts.output.as_deref(), "FERRISKEY_ADMIN_PASSWORD") {
+            Some(v) => v,
+            None => token_urlsafe(32)?,
+        };
+    let ferriskey_admin_email = read_env_value(opts.output.as_deref(), "FERRISKEY_ADMIN_EMAIL")
+        .unwrap_or_else(|| "admin@supacloud.local".to_owned());
+    let ferriskey_secrets_enc_keys =
+        supacloud_runtime_core::ferriskey_guard::derive_ferriskey_secrets_encryption_key_spec(
+            "k1",
+            &ferriskey_master_key,
+        )
+        .unwrap_or_default();
     let encoded_pg_pw = utf8_percent_encode(&postgres_password, STRICT_URI_SET).to_string();
     let iam_db_host = if is_podman { "127.0.0.1" } else { "postgres" };
     let ferriskey_url = if is_podman {
@@ -478,6 +494,10 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
             "SUPACLOUD_IAM_DATABASE_URL=postgres://postgres:{encoded_pg_pw}@{iam_db_host}:5432/supacloud_iam"
         ),
         format!("FERRISKEY_MASTER_KEY={ferriskey_master_key}"),
+        format!("FERRISKEY_SECRETS_ENCRYPTION_KEYS={ferriskey_secrets_enc_keys}"),
+        format!("FERRISKEY_ADMIN_USERNAME={ferriskey_admin_username}"),
+        format!("FERRISKEY_ADMIN_PASSWORD={ferriskey_admin_password}"),
+        format!("FERRISKEY_ADMIN_EMAIL={ferriskey_admin_email}"),
         format!("SUPACLOUD_FERRISKEY_WEBHOOK_SECRET={ferriskey_webhook_secret}"),
         format!("SUPAOAUTH_BFF_SIGNING_SECRET={bff_signing_secret}"),
         format!("PUBLIC_URL={}", opts.public_url),
@@ -666,6 +686,57 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
             || matches!(k, "SUPACLOUD_IAM_DATABASE_URL" | "TZ")
         {
             ferriskey.insert(key.clone(), value.clone());
+            match k {
+                "SUPACLOUD_IAM_DATABASE_URL" => {
+                    ferriskey.insert("DATABASE_URL".to_owned(), value.clone());
+                    if let Ok(parsed) = url::Url::parse(value) {
+                        if let Some(h) = parsed.host_str() {
+                            ferriskey.insert("DATABASE_HOST".to_owned(), h.to_owned());
+                        }
+                        ferriskey.insert(
+                            "DATABASE_PORT".to_owned(),
+                            parsed.port().unwrap_or(5432).to_string(),
+                        );
+                        let db_n = parsed.path().trim_start_matches('/');
+                        if !db_n.is_empty() {
+                            ferriskey.insert("DATABASE_NAME".to_owned(), db_n.to_owned());
+                        }
+                        if !parsed.username().is_empty() {
+                            ferriskey
+                                .insert("DATABASE_USER".to_owned(), parsed.username().to_owned());
+                        }
+                        if let Some(pw) = parsed.password() {
+                            if let Ok(dec) = percent_encoding::percent_decode_str(pw).decode_utf8()
+                            {
+                                ferriskey.insert("DATABASE_PASSWORD".to_owned(), dec.into_owned());
+                            }
+                        }
+                    }
+                }
+                "FERRISKEY_PORT" => {
+                    ferriskey.insert("SERVER_HOST".to_owned(), "0.0.0.0".to_owned());
+                    ferriskey.insert("SERVER_PORT".to_owned(), value.clone());
+                    ferriskey.insert("PORT".to_owned(), value.clone());
+                }
+                "FERRISKEY_ADMIN_USERNAME" => {
+                    ferriskey.insert("ADMIN_USERNAME".to_owned(), value.clone());
+                }
+                "FERRISKEY_ADMIN_PASSWORD" => {
+                    ferriskey.insert("ADMIN_PASSWORD".to_owned(), value.clone());
+                }
+                "FERRISKEY_ADMIN_EMAIL" => {
+                    ferriskey.insert("ADMIN_EMAIL".to_owned(), value.clone());
+                }
+                "FERRISKEY_SECRETS_ENCRYPTION_KEYS" => {
+                    ferriskey.insert("SECRETS_ENCRYPTION_KEYS".to_owned(), value.clone());
+                }
+                _ => {}
+            }
+            ferriskey.insert(
+                "WEBHOOK_ALLOW_PRIVATE_ENDPOINTS".to_owned(),
+                "true".to_owned(),
+            );
+            ferriskey.insert("SERVER_TRUST_FORWARDED_FOR".to_owned(), "true".to_owned());
         }
         if k.starts_with("GOTRUE_") || k == "API_EXTERNAL_URL" {
             gotrue.insert(key.clone(), value.clone());
@@ -676,7 +747,10 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
         if k.starts_with("PGREDIS_RUNTIME_")
             || k.starts_with("DATA_GATEWAY_")
             || k.starts_with("SUPACLOUD_FERRISKEY_")
-            || k == "SUPACLOUD_AUTH_ENGINE"
+            || matches!(
+                k,
+                "SUPACLOUD_AUTH_ENGINE" | "FERRISKEY_ADMIN_USERNAME" | "FERRISKEY_ADMIN_PASSWORD"
+            )
             || is_cluster_key(k)
         {
             data_gateway.insert(key.clone(), value.clone());

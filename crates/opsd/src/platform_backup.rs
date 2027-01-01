@@ -1218,6 +1218,143 @@ pub fn create_platform_backup(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlatformRestoreReport {
+    pub snapshot_id: String,
+    pub control_database_restored: String,
+    pub iam_database_restored: Option<String>,
+}
+
+fn restore_named_database(
+    snapshot_dir: &Path,
+    evidence: &DatabaseBackupEvidence,
+    database_url: &str,
+    config: &PlatformBackupConfig,
+) -> Result<String, String> {
+    let rel = evidence.file.trim_start_matches('/');
+    if rel.is_empty() || rel.contains("..") {
+        return Err(format!("invalid backup archive path '{}'", evidence.file));
+    }
+    let archive_path = snapshot_dir.join(rel);
+    if !archive_path.is_file() {
+        return Err(format!(
+            "backup archive {} is missing from snapshot",
+            archive_path.display()
+        ));
+    }
+    let (actual_bytes, actual_sha256) = sha256_file(&archive_path)?;
+    if actual_bytes == 0
+        || actual_bytes != evidence.bytes
+        || !actual_sha256.eq_ignore_ascii_case(&evidence.sha256)
+    {
+        return Err(format!(
+            "backup archive integrity check failed for {} (expected sha256={}, observed={})",
+            evidence.file, evidence.sha256, actual_sha256
+        ));
+    }
+    let target = parse_database_target(database_url)?;
+    let pg_restore = resolve_pg_binary(
+        config.pg_restore_bin.as_deref(),
+        &["/usr/bin/pg_restore", "/usr/local/bin/pg_restore"],
+        "pg_restore",
+    );
+    let args = vec![
+        "--clean".to_owned(),
+        "--if-exists".to_owned(),
+        "--no-owner".to_owned(),
+        "--no-privileges".to_owned(),
+        "-h".to_owned(),
+        target.host.clone(),
+        "-p".to_owned(),
+        target.port.to_string(),
+        "-U".to_owned(),
+        target.user.clone(),
+        "-d".to_owned(),
+        target.database.clone(),
+        archive_path.to_string_lossy().into_owned(),
+    ];
+    let mut envs = Vec::new();
+    if !target.password.is_empty() {
+        envs.push(("PGPASSWORD", target.password.clone()));
+    }
+    if let Some(ref mode) = target.sslmode {
+        envs.push(("PGSSLMODE", mode.clone()));
+    }
+    let output = run_bounded_command(&pg_restore, &args, &envs, config.db_timeout_secs)?;
+    if !output.status.success() {
+        return Err(format!(
+            "pg_restore failed for {} (status {}): {}",
+            target.database,
+            output.status,
+            stderr_snippet(&output)
+        ));
+    }
+    Ok(target.database)
+}
+
+/// Symmetrically restores a verified platform backup snapshot (`control-plane.pgdump`
+/// and `iam-plane.pgdump` when `iam_database` is recorded in `manifest.json`), failing
+/// closed on SHA-256 mismatch or missing `SUPACLOUD_IAM_DATABASE_URL`.
+pub fn restore_platform_backup(
+    snapshot_dir: &Path,
+    config: &PlatformBackupConfig,
+) -> Result<PlatformRestoreReport, String> {
+    let manifest_path = snapshot_dir.join("manifest.json");
+    let raw = fs::read(&manifest_path).map_err(|e| {
+        format!(
+            "read backup manifest {} failed: {e}",
+            manifest_path.display()
+        )
+    })?;
+    let manifest: PlatformBackupManifest =
+        serde_json::from_slice(&raw).map_err(|e| format!("invalid backup manifest JSON: {e}"))?;
+    if manifest.schema != PLATFORM_BACKUP_SCHEMA {
+        return Err(format!(
+            "unsupported platform backup schema '{}'",
+            manifest.schema
+        ));
+    }
+    let control_url = config
+        .database_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "DATABASE_URL is required for platform backup restore".to_owned())?;
+
+    if manifest.iam_database.is_some()
+        && config
+            .iam_database_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return Err(
+            "SUPACLOUD_IAM_DATABASE_URL is required to restore snapshot containing iam-plane.pgdump"
+                .to_owned(),
+        );
+    }
+
+    let control_db = restore_named_database(snapshot_dir, &manifest.database, control_url, config)?;
+    let iam_db = if let Some(ref iam_ev) = manifest.iam_database {
+        let iam_url = config.iam_database_url.as_deref().unwrap();
+        Some(restore_named_database(
+            snapshot_dir,
+            iam_ev,
+            iam_url,
+            config,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(PlatformRestoreReport {
+        snapshot_id: manifest.snapshot_id,
+        control_database_restored: control_db,
+        iam_database_restored: iam_db,
+    })
+}
+
 pub fn latest_backup_age_ms(backup_root: &Path, now_ms: i64) -> Option<i64> {
     let latest = list_platform_snapshots(backup_root).into_iter().next()?;
     Some(now_ms.saturating_sub(latest.timestamp_ms).max(0))
@@ -1498,5 +1635,92 @@ mod tests {
             parse_database_target("postgres://u@h/db").unwrap().sslmode,
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restores_dual_plane_control_and_iam_databases_and_rejects_tampered_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let fake_dump = root.join("fake-pg-dump");
+        let fake_restore = root.join("fake-pg-restore");
+        let restore_log = root.join("restore.log");
+        write_executable(
+            &fake_dump,
+            r##"#!/bin/sh
+out=''
+for a in "$@"; do
+  case "$a" in --file=*) out="${a#--file=}" ;; esac
+done
+printf 'PGDUMP-RESTORE-TEST
+' > "$out"
+"##,
+        );
+        write_executable(
+            &fake_restore,
+            &format!(
+                r##"#!/bin/sh
+if [ "$1" = "--list" ]; then
+  [ -f "$2" ] || exit 3
+  exit 0
+fi
+printf '%s
+' "$*" >> "{}"
+exit 0
+"##,
+                restore_log.display()
+            ),
+        );
+        let mut config = PlatformBackupConfig {
+            enabled: true,
+            backup_root: root.join("backups"),
+            functions_root: root.join("functions"),
+            snapshot_dir: root.join("runtime"),
+            tenants_dir: root.join("tenants"),
+            config_paths: Vec::new(),
+            database_url: Some("postgresql://user:pass@127.0.0.1:5432/supacloud_meta".to_owned()),
+            iam_database_url: Some(
+                "postgresql://user:pass@127.0.0.1:5432/supacloud_iam".to_owned(),
+            ),
+            interval_secs: 21_600,
+            poll_secs: 300,
+            db_timeout_secs: 30,
+            min_free_bytes: 0,
+            pg_dump_bin: Some(fake_dump.display().to_string()),
+            pg_restore_bin: Some(fake_restore.display().to_string()),
+            retention: BackupRetentionPolicy::default(),
+            pgbackrest: PgBackRestConfig {
+                enabled: false,
+                manager_script: root.join("missing.sh"),
+                config_path: None,
+                stanza: "db-main".to_owned(),
+                user: "postgres".to_owned(),
+                bin: "pgbackrest".to_owned(),
+            },
+        };
+        let report = create_platform_backup(&config, ms("2026-12-25T00:00:00Z")).unwrap();
+
+        // Missing iam_database_url must fail closed when snapshot includes iam-plane.pgdump
+        let mut missing_iam = config.clone();
+        missing_iam.iam_database_url = None;
+        assert!(restore_platform_backup(&report.path, &missing_iam).is_err());
+
+        // Valid dual-plane restore restores both supacloud_meta and supacloud_iam
+        let restored = restore_platform_backup(&report.path, &config).unwrap();
+        assert_eq!(restored.control_database_restored, "supacloud_meta");
+        assert_eq!(
+            restored.iam_database_restored.as_deref(),
+            Some("supacloud_iam")
+        );
+        let log_text = fs::read_to_string(&restore_log).unwrap();
+        assert!(log_text.contains("-d supacloud_meta"));
+        assert!(log_text.contains("-d supacloud_iam"));
+
+        // Tampering with iam-plane.pgdump fails closed on SHA-256 verification
+        fs::write(report.path.join("database/iam-plane.pgdump"), b"TAMPERED").unwrap();
+        config.database_url =
+            Some("postgresql://user:pass@127.0.0.1:5432/supacloud_meta".to_owned());
+        let err = restore_platform_backup(&report.path, &config).unwrap_err();
+        assert!(err.contains("integrity check failed"));
     }
 }
