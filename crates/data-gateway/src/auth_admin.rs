@@ -100,7 +100,7 @@ impl AuthAdmin {
         }
         let dir = self.tenants.clone();
         let target = project.clone();
-        let (upstream, token) = tokio::task::spawn_blocking(move || {
+        let (upstream, fallback_token, oidc_grant) = tokio::task::spawn_blocking(move || {
             if dir
                 .join(format!("{target}_gotrue.shared"))
                 .try_exists()
@@ -156,15 +156,26 @@ impl AuthAdmin {
             }
             let upstream = resolve_tenant_auth_admin_upstream(&env, &target)
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            let token = if let Some(fk_tok) = env
+            let static_fk_tok = env
                 .get("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-            {
-                fk_tok.to_owned()
+                .map(str::to_owned);
+            let oidc_grant = match (&upstream, &static_fk_tok) {
+                (AuthAdminUpstream::FerrisKeyRealm { base_url, .. }, None) => {
+                    extract_ferriskey_oidc_grant(&env, base_url)
+                }
+                _ => None,
+            };
+            let fallback_token = if let Some(fk_tok) = static_fk_tok {
+                Some(fk_tok)
+            } else if oidc_grant.is_some() {
+                None
             } else if env.contains_key("JWT_KEYS") {
-                sign_role_token(&env, &target, "service_role", now / 1000)
-                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                Some(
+                    sign_role_token(&env, &target, "service_role", now / 1000)
+                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
+                )
             } else {
                 if !legacy_api_keys_enabled(&env) {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -179,12 +190,17 @@ impl AuthAdmin {
                 {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
-                service.clone()
+                Some(service.clone())
             };
-            Ok((upstream, token))
+            Ok((upstream, fallback_token, oidc_grant))
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+        let token = if let Some(ref grant) = oidc_grant {
+            exchange_ferriskey_oidc_admin_token(&self.http, grant, now / 1000).await?
+        } else {
+            fallback_token.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        };
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         auth.set_sensitive(true);
@@ -339,4 +355,136 @@ pub(crate) fn sign_role_token(
     };
     let der = secret.to_pkcs8_der().ok()?;
     encode(&header, &claims, &EncodingKey::from_ec_der(der.as_bytes())).ok()
+}
+
+#[derive(Debug, Clone)]
+struct PendingFerrisKeyOidcAdminGrant {
+    base_url: String,
+    admin_realm: String,
+    client_id: String,
+    client_secret: Option<String>,
+    username: String,
+    password: Option<String>,
+}
+
+static DG_FERRISKEY_ADMIN_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<BTreeMap<String, (String, u64)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+fn extract_ferriskey_oidc_grant(
+    env: &BTreeMap<String, String>,
+    base_url: &str,
+) -> Option<PendingFerrisKeyOidcAdminGrant> {
+    let lookup = |keys: &[&str]| -> Option<String> {
+        for k in keys {
+            if let Some(v) = env.get(*k).map(String::as_str).map(str::trim) {
+                if !v.is_empty() {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+        for k in keys {
+            if let Ok(v) = std::env::var(k) {
+                let t = v.trim();
+                if !t.is_empty() {
+                    return Some(t.to_owned());
+                }
+            }
+        }
+        None
+    };
+    let client_secret = lookup(&[
+        "SUPACLOUD_FERRISKEY_ADMIN_CLIENT_SECRET",
+        "FERRISKEY_ADMIN_CLIENT_SECRET",
+    ]);
+    let password = lookup(&[
+        "SUPACLOUD_FERRISKEY_ADMIN_PASSWORD",
+        "FERRISKEY_ADMIN_PASSWORD",
+        "ADMIN_PASSWORD",
+    ]);
+    if client_secret.is_none() && password.is_none() {
+        return None;
+    }
+    Some(PendingFerrisKeyOidcAdminGrant {
+        base_url: base_url.trim_end_matches('/').to_owned(),
+        admin_realm: lookup(&["SUPACLOUD_FERRISKEY_ADMIN_REALM", "FERRISKEY_ADMIN_REALM"])
+            .unwrap_or_else(|| "master".to_owned()),
+        client_id: lookup(&[
+            "SUPACLOUD_FERRISKEY_ADMIN_CLIENT_ID",
+            "FERRISKEY_ADMIN_CLIENT_ID",
+        ])
+        .unwrap_or_else(|| "admin-cli".to_owned()),
+        client_secret,
+        username: lookup(&[
+            "SUPACLOUD_FERRISKEY_ADMIN_USERNAME",
+            "FERRISKEY_ADMIN_USERNAME",
+            "ADMIN_USERNAME",
+        ])
+        .unwrap_or_else(|| "admin".to_owned()),
+        password,
+    })
+}
+
+async fn exchange_ferriskey_oidc_admin_token(
+    http: &reqwest::Client,
+    grant: &PendingFerrisKeyOidcAdminGrant,
+    now_secs: u64,
+) -> Result<String, StatusCode> {
+    let cache_key = format!(
+        "{}|{}|{}|{}",
+        grant.base_url, grant.admin_realm, grant.client_id, grant.username
+    );
+    if let Ok(guard) = DG_FERRISKEY_ADMIN_CACHE.lock() {
+        if let Some((tok, exp)) = guard.get(&cache_key) {
+            if *exp > now_secs.saturating_add(30) {
+                return Ok(tok.clone());
+            }
+        }
+    }
+    let url = format!(
+        "{}/realms/{}/protocol/openid-connect/token",
+        grant.base_url, grant.admin_realm
+    );
+    let mut form: Vec<(&str, &str)> = Vec::with_capacity(5);
+    if let Some(ref sec) = grant.client_secret {
+        form.push(("grant_type", "client_credentials"));
+        form.push(("client_id", grant.client_id.as_str()));
+        form.push(("client_secret", sec.as_str()));
+    } else {
+        form.push(("grant_type", "password"));
+        form.push(("client_id", grant.client_id.as_str()));
+        form.push(("username", grant.username.as_str()));
+        form.push(("password", grant.password.as_deref().unwrap_or("")));
+        form.push(("scope", "openid"));
+    }
+    let resp = http
+        .post(&url)
+        .timeout(Duration::from_secs(6))
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !resp.status().is_success() {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let body: Value = resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let tok = body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(StatusCode::BAD_GATEWAY)?
+        .to_owned();
+    let ttl = body
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(300)
+        .max(45);
+    if let Ok(mut guard) = DG_FERRISKEY_ADMIN_CACHE.lock() {
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (tok.clone(), now_secs.saturating_add(ttl)));
+    }
+    Ok(tok)
 }

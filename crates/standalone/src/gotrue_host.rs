@@ -78,10 +78,18 @@ pub async fn spawn_ferriskey_if_requested(
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port())?;
 
+    let admin_pw = std::env::var("FERRISKEY_ADMIN_PASSWORD")
+        .or_else(|_| std::env::var("ADMIN_PASSWORD"))
+        .unwrap_or_else(|_| "supacloud-dev-ferriskey-admin".to_owned());
     let mut cmd = Command::new(bin);
-    cmd.env("HOST", "127.0.0.1")
+    cmd.env("SERVER_HOST", "127.0.0.1")
+        .env("SERVER_PORT", port.to_string())
+        .env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("DATABASE_URL", pg_sqlx_uri)
+        .env("ADMIN_USERNAME", "admin")
+        .env("ADMIN_PASSWORD", admin_pw)
+        .env("ADMIN_EMAIL", "admin@supacloud.local")
         .env("WEBHOOK_ALLOW_PRIVATE_ENDPOINTS", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -99,7 +107,11 @@ pub async fn spawn_ferriskey_if_requested(
         if let Ok(Some(_)) = child.try_wait() {
             return None;
         }
-        for ep in ["/health", "/realms/master/.well-known/openid-configuration"] {
+        for ep in [
+            "/health/ready",
+            "/health",
+            "/realms/master/.well-known/openid-configuration",
+        ] {
             if let Ok(resp) = probe.get(format!("{base}{ep}")).send().await {
                 if resp.status().as_u16() < 500 {
                     return Some(ManagedGotrueChild {
@@ -269,6 +281,23 @@ pub async fn proxy_auth_to_upstream(
     let base = upstream_base.trim_end_matches('/');
     let translated_storage;
     let effective_path = if base.contains("/realms/") {
+        if !norm.trim_start_matches('/').starts_with("admin") {
+            if let Some(reason) =
+                supacloud_runtime_core::ferriskey_guard::is_retired_gotrue_endpoint_in_ferriskey_mode(
+                    norm,
+                    parts.uri.query(),
+                )
+            {
+                let realm = supacloud_runtime_core::ferriskey_guard::extract_realm_from_upstream_url(
+                    base, "local",
+                );
+                return with_auth_cors(
+                    supacloud_runtime_core::ferriskey_guard::build_ferriskey_410_upgrade_response(
+                        realm, norm, reason,
+                    ),
+                );
+            }
+        }
         translated_storage = translate_standalone_ferriskey_subpath(norm);
         translated_storage.as_str()
     } else {
@@ -411,5 +440,42 @@ mod tests {
             translate_standalone_ferriskey_subpath("/admin/users"),
             "/users"
         );
+    }
+
+    #[tokio::test]
+    async fn standalone_ferriskey_proxy_returns_410_upgrade_to_oidc_pkce_on_retired_gotrue_routes()
+    {
+        use crate::project_state::ProjectSecrets;
+        use axum::body::Body;
+        use axum::http::Request;
+
+        let secrets = ProjectSecrets {
+            project_ref: "local_proj".to_owned(),
+            jwt_secret: "local-dev-secret-key-for-standalone-test".to_owned(),
+            control_token: "ctl-tok".to_owned(),
+            publishable_key: String::new(),
+            secret_key: String::new(),
+        }
+        .with_derived_opaque_keys();
+        let http = reqwest::Client::new();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/auth/v1/signup")
+            .body(Body::empty())
+            .unwrap();
+        let resp = super::proxy_auth_to_upstream(
+            &http,
+            "http://127.0.0.1:3333/realms/local_proj",
+            &secrets,
+            req,
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::GONE);
+        let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(val["code"], "UPGRADE_TO_OIDC_PKCE");
+        assert_eq!(val["realm"], "local_proj");
     }
 }

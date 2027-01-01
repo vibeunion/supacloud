@@ -66,56 +66,9 @@ fn read_tenant_ferriskey_target(
 /// Detects retired GoTrue-only JSON password/signup endpoints under Zero-Fork FerrisKey mode.
 /// Standard OIDC 2.1 endpoints (/authorize, /token with authorization_code/refresh_token/client_credentials/token-exchange,
 /// /userinfo, /user, /logout, /introspect, /certs, /.well-known/*, /settings) return None and pass through.
-pub fn is_retired_gotrue_endpoint_in_ferriskey_mode(
-    suffix: &str,
-    query: Option<&str>,
-) -> Option<&'static str> {
-    let clean = suffix.trim_matches('/');
-    if clean.eq_ignore_ascii_case("signup")
-        || clean.eq_ignore_ascii_case("recover")
-        || clean.eq_ignore_ascii_case("magiclink")
-        || clean.eq_ignore_ascii_case("invite")
-        || clean.eq_ignore_ascii_case("reauthenticate")
-        || clean.eq_ignore_ascii_case("sso")
-    {
-        return Some("retired_gotrue_json_endpoint");
-    }
-    if clean.eq_ignore_ascii_case("token") {
-        if let Some(q) = query {
-            let is_password_grant = url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| {
-                k.eq_ignore_ascii_case("grant_type") && v.trim().eq_ignore_ascii_case("password")
-            });
-            if is_password_grant {
-                return Some("retired_gotrue_ropc_password_grant");
-            }
-        }
-    }
-    None
-}
-
-fn build_ferriskey_410_upgrade_response(
-    realm: &str,
-    suffix: &str,
-    reason: &'static str,
-) -> Response {
-    (
-        StatusCode::GONE,
-        Json(json!({
-            "code": "UPGRADE_TO_OIDC_PKCE",
-            "error": "deprecated_gotrue_endpoint",
-            "reason": reason,
-            "message": "Legacy GoTrue password/signup JSON endpoints are retired under Zero-Fork FerrisKey mode. Migrate to standard OIDC 2.1 Authorization Code + PKCE.",
-            "engine": "ferriskey",
-            "realm": realm,
-            "retired_endpoint": format!("/auth/v1/{}", suffix.trim_matches('/')),
-            "sdk_client": "SupaCloudFerrisKeyOidcClient",
-            "oidc_discovery_url": "/auth/v1/.well-known/openid-configuration",
-            "authorization_endpoint": "/auth/v1/authorize",
-            "token_endpoint": "/auth/v1/token",
-        })),
-    )
-        .into_response()
-}
+pub use supacloud_runtime_core::ferriskey_guard::{
+    build_ferriskey_410_upgrade_response, is_retired_gotrue_endpoint_in_ferriskey_mode,
+};
 
 fn build_ferriskey_public_target(base: &str, realm: &str, suffix: &str) -> String {
     let b = base.trim_end_matches('/');
