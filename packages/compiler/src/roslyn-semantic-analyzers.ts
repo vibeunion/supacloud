@@ -569,7 +569,7 @@ export async function scanRoslynFlowAndImmutabilitySemantics(
           cursor = unwrapExpr(cursor.expression);
         }
         const rootType = await checker.getTypeAtLocation(root);
-        if (firstProp === "set" && checker.getPropertyOfType(rootType, "set")) return undefined;
+        if (firstProp === "set" && await checker.getPropertyOfType(rootType, "set")) return undefined;
         return `immutable boundary input "${root.text}"`;
       }
       const rootType = await checker.getTypeAtLocation(root);
