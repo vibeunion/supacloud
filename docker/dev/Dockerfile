@@ -24,7 +24,7 @@ COPY crates/meta-db/sql/task-output-journal.sql \
 RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd \
     && install -D -m 0755 crates/target/release/supacloud-platformd /out/supacloud-edge-gateway
 
-FROM rust:1.101.0-bookworm AS postrust-builder
+FROM rust:1.98.1-bookworm AS postrust-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
