@@ -33,6 +33,7 @@ declare global {
  * tooling can read it at runtime without reflect-metadata.
  */
 export const INJECTABLE_METADATA = "supacloud:injectable";
+export const INTERNAL_METADATA = "supacloud:internal";
 export const MODULE_METADATA = "supacloud:module";
 export const COMMAND_METADATA = "supacloud:command";
 export const JOB_METADATA = "supacloud:job";
@@ -67,6 +68,21 @@ export interface ParamOptions {
   default?: unknown;
 }
 
+/**
+ * Symbol-level inbound architectural visibility contract (`Metalama.Extensions.Architecture`
+ * `CanOnlyBeUsedFrom` / `InternalsVisibleTo` equivalent -> enforced by `SC4257`).
+ */
+export interface InternalOptions {
+  /** Optional architectural rationale surfaced in `SC4257` diagnostics. */
+  readonly reason?: string;
+  /** Explicit consuming `@Module` names permitted to inject or weave this symbol across modules (`SC4257`). */
+  readonly allowModules?: readonly string[];
+  /** Consuming `@Module` tags permitted to inject or weave this symbol across modules (`SC4257`). */
+  readonly allowTags?: readonly string[];
+}
+
+export type InternalMeta = Readonly<InternalOptions>;
+
 export interface InjectableOptions {
   scope?: Scope;
   /** Automatically provide this service in root scope without manual module declaration (Angular-style). */
@@ -75,6 +91,8 @@ export interface InjectableOptions {
   deps?: ProviderDep[];
   /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
   experimental?: string;
+  /** Restricts cross-module injection of this provider unless authorized by `allowModules` / `allowTags` (`SC4257`). */
+  internal?: boolean | string | InternalOptions;
 }
 
 export interface InjectableMeta {
@@ -82,6 +100,7 @@ export interface InjectableMeta {
   providedIn?: "root";
   deps: ProviderDep[];
   experimental?: string;
+  internal?: InternalMeta;
 }
 
 export type InfraResourceKind = "database" | "bucket" | "queue" | "config" | "secret";
@@ -114,10 +133,12 @@ export interface InfraResourceUse {
  * `ScopedDiagnosticSink.Suppress` equivalent -> validated by `SC4052` and ratcheted by `SC4230`).
  */
 export interface DiagnosticSuppressionDeclaration {
-  /** Allowlisted suppressible diagnostic code (`SC4xxx` / `SC9xxx`, e.g. `"SC4220"` or `"SC4249"`). */
+  /** Allowlisted suppressible diagnostic code (`SC4xxx` / `SC6xxx` / `SC9xxx`, e.g. `"SC4220"` or `"SC4201"`). */
   readonly code: string;
   /** Mandatory non-empty architectural justification explaining why this diagnostic is waived here. */
   readonly reason: string;
+  /** Optional case-sensitive target filter (`Metalama 2024.2` `SuppressionDefinition.WithFilter` equivalent); suppresses only diagnostics whose message, code, or file path contains `target`. */
+  readonly target?: string;
 }
 
 export interface ModuleOptions {
@@ -484,14 +505,53 @@ export function Injectable(options: InjectableOptions = {}): ClassDecorator {
         },
       });
     }
+    const normalizedInternal = options.internal ? normalizeInternalOptions(options.internal) : undefined;
     const meta: InjectableMeta = {
       scope: options.scope ?? DEFAULT_SCOPE,
       ...(options.providedIn === undefined ? {} : { providedIn: options.providedIn }),
       deps: options.deps ?? [],
       ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
+      ...(normalizedInternal !== undefined ? { internal: normalizedInternal } : {}),
     };
     defineMetadata(target, INJECTABLE_METADATA, meta);
+    if (normalizedInternal !== undefined) {
+      defineMetadata(target, INTERNAL_METADATA, normalizedInternal);
+    }
   };
+}
+
+function normalizeInternalOptions(options?: boolean | string | InternalOptions): InternalMeta {
+  if (typeof options === "string") {
+    const trimmed = options.trim();
+    return Object.freeze(trimmed.length > 0 ? { reason: trimmed } : {});
+  }
+  if (options && typeof options === "object") {
+    const reason = typeof options.reason === "string" && options.reason.trim().length > 0
+      ? options.reason.trim()
+      : undefined;
+    return Object.freeze({
+      ...(reason !== undefined ? { reason } : {}),
+      ...(options.allowModules !== undefined ? { allowModules: Object.freeze([...options.allowModules]) } : {}),
+      ...(options.allowTags !== undefined ? { allowTags: Object.freeze([...options.allowTags]) } : {}),
+    });
+  }
+  return Object.freeze({});
+}
+
+/**
+ * Marks a provider, controller, command, or job class as module-internal (`SC4257`).
+ * Cross-module consumption is rejected at compile time unless the consuming `@Module`
+ * matches `allowModules` or `allowTags`.
+ */
+export function Internal(options?: string | InternalOptions): ClassDecorator {
+  const frozen = normalizeInternalOptions(options);
+  return (target) => {
+    defineMetadata(target, INTERNAL_METADATA, frozen);
+  };
+}
+
+export function getInternalMeta(target: object): InternalMeta | undefined {
+  return readOwnOrInherited(target, INTERNAL_METADATA);
 }
 
 export function getInjectableMeta(target: object): InjectableMeta | undefined {

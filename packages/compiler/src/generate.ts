@@ -23,6 +23,7 @@ import {
 import { buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agent-surface";
 import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
+import { renderAspectIntrospectionJson } from "./aspect-introspection";
 import { renderTrustAxiomsManifest } from "./trust-axioms";
 import { MONOMORPHIC_CACHE_KEY_HELPER_CODE } from "./cache-and-invariant-aot";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
@@ -591,6 +592,7 @@ export interface RenderedArtifacts {
   officeContractsCode?: string;
   sqlMappersCode?: string;
   aiDigestMarkdown?: string;
+  aspectIntrospectionJson?: string;
   contractSnapshotJson?: string;
   trustAxiomsManifestJson?: string;
   llmsTxt?: string;
@@ -1010,6 +1012,8 @@ export function renderApplication(
     );
   const shouldEmitAiDigest = options.generateAiDigest === true
     || (options.generateAiDigest !== false && existsSync(join(projectRoot, ".supacloud", "ai-digest.md")));
+  const shouldEmitAspectIntrospection = options.generateAspectIntrospection === true
+    || (options.generateAspectIntrospection !== false && existsSync(join(projectRoot, ".supacloud", "aspects.introspection.json")));
   const applicationStageHash = digest(canonical({
     semanticHash: semantic.semanticHash,
     modules: graph.modules,
@@ -1035,6 +1039,7 @@ export function renderApplication(
     envSchema: options.envSchema ?? null,
     hasSliceCandidate,
     shouldEmitAiDigest,
+    shouldEmitAspectIntrospection,
   }));
 
   let applicationCode: string;
@@ -1049,6 +1054,7 @@ export function renderApplication(
   let queryBridgeCode: string | undefined;
   let i18nCode: string | undefined;
   let aiDigestMarkdown: string | undefined;
+  let aspectIntrospectionJson: string | undefined;
 
   if (stageCache?.application?.stageHash === applicationStageHash) {
     const cachedApp = stageCache.application;
@@ -1064,6 +1070,7 @@ export function renderApplication(
     queryBridgeCode = cachedApp.queryBridgeCode;
     i18nCode = cachedApp.i18nCode;
     aiDigestMarkdown = cachedApp.aiDigestMarkdown;
+    aspectIntrospectionJson = cachedApp.aspectIntrospectionJson;
     recordStage("application-di", true);
   } else {
     const imports = new ImportManager(new Set(["CompiledApplicationModule"]));
@@ -1357,6 +1364,9 @@ export function renderApplication(
           outDirName: basename(options.outDir) || "generated",
         })
       : undefined;
+    aspectIntrospectionJson = shouldEmitAspectIntrospection
+      ? renderAspectIntrospectionJson(graph, effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {})
+      : undefined;
 
     if (stageCache) {
       stageCache.application = {
@@ -1373,6 +1383,7 @@ export function renderApplication(
         ...(queryBridgeCode === undefined ? {} : { queryBridgeCode }),
         ...(i18nCode === undefined ? {} : { i18nCode }),
         ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
+        ...(aspectIntrospectionJson === undefined ? {} : { aspectIntrospectionJson }),
       };
     }
     recordStage("application-di", false);
@@ -1432,6 +1443,7 @@ export function renderApplication(
     ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
     ...(sqlMappersCode === undefined ? {} : { sqlMappersCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
+    ...(aspectIntrospectionJson === undefined ? {} : { aspectIntrospectionJson }),
     ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
     ...(trustAxiomsManifestJson === undefined ? {} : { trustAxiomsManifestJson }),
     ...(llmsTxt === undefined ? {} : { llmsTxt }),
@@ -1578,11 +1590,14 @@ export async function writeRenderedApplication(
   if (rendered.sqlMappersCode) {
     writeCandidates.push({ path: join(options.outDir, "sql-mappers.ts"), content: rendered.sqlMappersCode });
   }
-  if (rendered.aiDigestMarkdown || rendered.contractSnapshotJson) {
+  if (rendered.aiDigestMarkdown || rendered.aspectIntrospectionJson || rendered.contractSnapshotJson) {
     const aiDir = join(projectRoot, ".supacloud");
     await mkdir(aiDir, { recursive: true });
     if (rendered.aiDigestMarkdown) {
       writeCandidates.push({ path: join(aiDir, "ai-digest.md"), content: rendered.aiDigestMarkdown });
+    }
+    if (rendered.aspectIntrospectionJson) {
+      writeCandidates.push({ path: join(aiDir, "aspects.introspection.json"), content: rendered.aspectIntrospectionJson });
     }
     if (rendered.contractSnapshotJson) {
       writeCandidates.push({ path: join(aiDir, "contract-snapshot.json"), content: rendered.contractSnapshotJson });

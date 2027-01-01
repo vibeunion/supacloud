@@ -107,14 +107,9 @@ import {
   warn,
   withDiagnosticMetadata,
 } from "./analyze-helpers";
-import {
-  expandProviderExpressions,
-  parseController,
-  parseFunctionalProvider,
-  parseProvider,
-  scanEffectRuntimeEscapes,
-} from "./analyze-controller";
+import { expandProviderExpressions, parseController, parseFunctionalProvider, parseProvider, scanEffectRuntimeEscapes } from "./analyze-controller";
 import { collectModuleRouteReturnProvenance } from "./analyze-provenance";
+import { extractInternalVisibilityFromClass } from "./internal-visibility";
 
 /**
  * Analyzes source code under rootDir via the native TypeScript Program API.
@@ -607,16 +602,10 @@ async function analyzeProjectNow(
         const rootHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
         const file = sourcePath(ctx.rootDir, classInfo.file);
         const line = lineOf(classInfo.decl);
-        if (missing) {
-          warn(ctx, "missing-deps", `root provider ${name} 的部分构造依赖无法静态解析`, file, line);
-        }
+        if (missing) warn(ctx, "missing-deps", `root provider ${name} 的部分构造依赖无法静态解析`, file, line);
         rootProviders.push({
-          token: name,
-          tokenKind: "class",
-          kind: "class",
-          useClass: name,
-          scope: injectable.scope ?? "application",
-          deps,
+          token: name, tokenKind: "class", kind: "class", useClass: name,
+          scope: injectable.scope ?? "application", deps,
           ...(dependencyOptions.length > 0 ? { dependencyOptions } : {}),
           ...(optionalDeps.length > 0 ? { optionalDeps } : {}),
           ...(selfDeps.length > 0 ? { selfDeps } : {}),
@@ -625,6 +614,7 @@ async function analyzeProjectNow(
           ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
           providedIn: "root",
           ...(injectable.experimental ? { experimental: injectable.experimental } : {}),
+          ...(injectable.internal ? { internal: injectable.internal } : {}),
           ...(hasDestroyHook(classInfo.decl) ? { hasOnDestroy: true } : {}),
           ...(hasInitHook(classInfo.decl) ? { hasOnInit: true } : {}),
           ...rootHeritage,
@@ -691,13 +681,11 @@ async function analyzeProjectNow(
             ctx,
           );
           const standaloneHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
+          const standaloneInternal = extractInternalVisibilityFromClass(classInfo.decl);
           standaloneCommands.push({
-            className: classInfo.decl.name?.text ?? name,
-            name: standaloneName,
-            file: sourcePath(ctx.rootDir, classInfo.file),
-            line: lineOf(classInfo.decl),
-            ...standaloneHeritage,
-            ...standaloneSchemas,
+            className: classInfo.decl.name?.text ?? name, name: standaloneName,
+            file: sourcePath(ctx.rootDir, classInfo.file), line: lineOf(classInfo.decl),
+            ...standaloneHeritage, ...standaloneSchemas,
             ...(permission === undefined ? {} : { permission }),
             ...(rpc === undefined ? {} : { rpc }),
             ...(branches === undefined ? {} : { branches }),
@@ -710,6 +698,7 @@ async function analyzeProjectNow(
             ...(standaloneContracts.length > 0 ? { contracts: standaloneContracts } : {}),
             ...(standaloneSuppress.length > 0 ? { suppressDiagnostics: standaloneSuppress } : {}),
             ...(experimental ? { experimental } : {}),
+            ...(standaloneInternal ? { internal: standaloneInternal } : {}),
             aspects: [...inheritedCmdAspects, ...ownCmdAspects],
           });
         }
@@ -1197,22 +1186,19 @@ async function parseModule(
     if (registeredProvider) continue;
     const deps = (await classDeps(decl, ctx));
     const injectable = (await parseInjectableOptions(decl, ctx));
+    const jobProvInternal = injectable?.internal ?? extractInternalVisibilityFromClass(decl);
     const jobProvHeritage = await extractClassHeritageContract(decl, ctx);
     const scope = injectable?.scope ?? "job";
     providers.push({
-      token: className,
-      tokenKind: "class",
-      kind: "class",
-      useClass: className,
-      scope,
-      deps: deps.deps,
-      dependencyOptions: deps.dependencyOptions,
+      token: className, tokenKind: "class", kind: "class", useClass: className, scope,
+      deps: deps.deps, dependencyOptions: deps.dependencyOptions,
       ...(deps.optionalDeps.length > 0 ? { optionalDeps: deps.optionalDeps } : {}),
       ...(deps.selfDeps.length > 0 ? { selfDeps: deps.selfDeps } : {}),
       ...(deps.skipSelfDeps.length > 0 ? { skipSelfDeps: deps.skipSelfDeps } : {}),
       ...(deps.hostDeps.length > 0 ? { hostDeps: deps.hostDeps } : {}),
       ...(deps.functionalInjects.length > 0 ? { functionalInjects: deps.functionalInjects } : {}),
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
+      ...(jobProvInternal ? { internal: jobProvInternal } : {}),
       ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
       ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
       ...jobProvHeritage,
@@ -1305,13 +1291,10 @@ async function parseModule(
         rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, cmdFile, lineOf(cls));
         const tenantScope = commandModeProp(meta, "tenantScope");
         const cmdHeritage = await extractClassHeritageContract(cls, ctx);
+        const cmdInternal = extractInternalVisibilityFromClass(cls);
         commands.push({
-          className: cls.name?.text ?? "<anonymous>",
-          name: commandName,
-          file: cmdFile,
-          line: lineOf(cls),
-          ...cmdHeritage,
-          ...cmdSchemas,
+          className: cls.name?.text ?? "<anonymous>", name: commandName, file: cmdFile, line: lineOf(cls),
+          ...cmdHeritage, ...cmdSchemas,
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
           ...(branches === undefined ? {} : { branches }),
@@ -1328,6 +1311,7 @@ async function parseModule(
           ...(cmdSuppressDiagnostics.length > 0 ? { suppressDiagnostics: cmdSuppressDiagnostics } : {}),
           ...(cmdRebac ? { rebac: cmdRebac } : {}),
           ...(cmdExperimental ? { experimental: cmdExperimental } : {}),
+          ...(cmdInternal ? { internal: cmdInternal } : {}),
         });
       }
     }
@@ -1413,12 +1397,10 @@ async function parseModule(
         const jobFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
         const jobRebac = parseRequirePermissionDecorator(cls, jobFile);
         const jobHeritage = await extractClassHeritageContract(cls, ctx);
+        const jobInternal = injectable?.internal ?? extractInternalVisibilityFromClass(cls);
         jobs.push({
-          className,
-          name: stringLiteralProp(meta, "name") ?? className,
-          serviceKey: camelName(provider?.token ?? className),
-          scope,
-          ...contract,
+          className, name: stringLiteralProp(meta, "name") ?? className,
+          serviceKey: camelName(provider?.token ?? className), scope, ...contract,
           ...(tenantScope === undefined ? {} : { tenantScope }),
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
@@ -1428,9 +1410,8 @@ async function parseModule(
           ...(jobRebac ? { rebac: jobRebac } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
           ...(jobExperimental ? { experimental: jobExperimental } : {}),
-          ...jobHeritage,
-          file: jobFile,
-          line: lineOf(cls),
+          ...(jobInternal ? { internal: jobInternal } : {}),
+          ...jobHeritage, file: jobFile, line: lineOf(cls),
         });
       }
     }

@@ -303,6 +303,10 @@ export class OrdersController {
   ],
 });
 // Feature source calls JSON.parse(rawBody) directly.`,
+  SC4257: `@Internal({ reason: "Raw double-entry settlement engine", allowModules: ["billing"] })
+@Injectable()
+export class LedgerSettlementEngine {}
+// Module "orders" injects LedgerSettlementEngine without matching allowModules / allowTags.`,
   SC4250: `defineSupacloudConfig({
   architectureRules: [
     {
@@ -446,6 +450,27 @@ export class OrdersController {
   SC6018: `function runScopedTrace(startOrderScope: () => { [Symbol.dispose](): void }) {
   const scope = startOrderScope();
   return Boolean(scope);
+}`,
+  SC6019: `import { readFileSync } from "node:fs";
+@Controller("/invoices")
+export class InvoicesController {
+  @Get("/export")
+  async exportInvoice() {
+    return readFileSync("/tmp/invoice.json", "utf8");
+  }
+}`,
+  SC6020: `@Injectable()
+export class InvoiceGatewayService {
+  async fetchRemoteInvoice(endpoint: string) {
+    return await fetch(endpoint);
+  }
+}`,
+  SC6021: `@Injectable()
+export class SettlementService {
+  constructor(private readonly logger: { info(msg: string, meta?: Record<string, unknown>): void }) {}
+  record(orderId: string) {
+    this.logger.info(\`Order \${orderId} settled\`);
+  }
 }`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
@@ -1271,6 +1296,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
   if (entry.code === "SC4055") return "Reference only declared route params/query/headers schema paths in readCacheAspect keyFields, exclude credential/token fields and [NotCacheKey] ({ \"x-cache-key\": false }) properties from cache keys, and never include ZModel @pii fields in varyBy: \"public\" shared cache keys.";
   if (entry.code === "SC4256") return "Refactor the matched AST expression to satisfy the configured Oxc syntax-pattern architecture/fabric rule (or apply the replace_syntax_pattern quickfix when replaceWith is declared).";
+  if (entry.code === "SC4257") return "Consume the target module through its public non-@Internal facade or port, or explicitly authorize the consumer module/tag in @Internal({ allowModules, allowTags }).";
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4251") return "Remove the forbidden module/token/import dependency from the excluded consumer module or tag (or apply the remove_module_import quickfix).";
   if (entry.code === "SC4252") return "Implement the required TypeScript interface(s) and/or extend the required base class on the matching @Controller, @Command, @Job, or @Injectable class.";
@@ -1328,6 +1354,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC6016") return "Do not mutate Route, @Command, or @Job boundary parameters, RequestContext/JobContext, or @Immutable() / ImmutableValue DTOs in place; clone or project a new object/array instead.";
   if (entry.code === "SC6017") return "Forward the available AbortSignal (e.g. { signal } or { signal: ctx.signal }) into fetch(...) and signal-accepting async I/O calls, or apply the forward_abort_signal quickfix.";
   if (entry.code === "SC6018") return "Bind Disposable / AsyncDisposable resources ([Symbol.dispose] / [Symbol.asyncDispose]) with `using` or `await using` instead of `const`/`let` (or apply the convert_to_using quickfix) for deterministic block-exit disposal.";
+  if (entry.code === "SC6019") return "Replace synchronous event-loop-blocking *Sync(...) calls inside async handlers, commands, jobs, or aspects with non-blocking async APIs such as node:fs/promises (or apply the replace_sync_io_call quickfix).";
+  if (entry.code === "SC6020") return "Expose an AbortSignal or options?: { readonly signal?: AbortSignal } parameter on @Injectable async methods invoking fetch(...) or cancellable async I/O (or apply the add_abort_signal_parameter + forward_abort_signal quickfix chain).";
+  if (entry.code === "SC6021") return "Pass a static string literal message template to structured logger methods and attach dynamic values as a structured context object (e.g. logger.info(\"Order settled\", { orderId })).";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

@@ -18,6 +18,7 @@ import type {
   StaticAspectJsonValue,
   StaticAspectRefSpec,
 } from "./types";
+import { extractInternalVisibilityFromMetaObject } from "./internal-visibility";
 
 export type ExtractedAspectIntrinsicMeta = Pick<
   AspectRefNode,
@@ -26,6 +27,7 @@ export type ExtractedAspectIntrinsicMeta = Pick<
   | "optionsStrategy"
   | "inheritable"
   | "experimental"
+  | "internal"
   | "diScope"
   | "deps"
   | "dependencyOptions"
@@ -951,6 +953,7 @@ export async function extractStaticAspectMetadataFromExpression(
   const inheritable = readBooleanProp(metaArg, "inheritable");
   const experimentalRaw = readStringProp(metaArg, "experimental")?.trim();
   const experimental = experimentalRaw && experimentalRaw.length > 0 ? experimentalRaw : undefined;
+  const internal = extractInternalVisibilityFromMetaObject(metaArg, "internal");
 
   const orderProp = getObjProp(metaArg, "order");
   const intrinsicOrder = orderProp && ts.isObjectLiteralExpression(orderProp)
@@ -1006,6 +1009,7 @@ export async function extractStaticAspectMetadataFromExpression(
     ...(optionsStrategy ? { optionsStrategy } : {}),
     ...(inheritable !== undefined ? { inheritable } : {}),
     ...(experimental ? { experimental } : {}),
+    ...(internal ? { internal } : {}),
     ...(intrinsicOrder ? { intrinsicOrder } : {}),
     ...(intrinsicEligibility ? { intrinsicEligibility } : {}),
     ...(intrinsicTargetContract ? { intrinsicTargetContract } : {}),

@@ -106,6 +106,12 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
         return { readiness: "input-required", reason: "Supply the target ZModel modelName and index field list before previewing." };
       }
       break;
+    case "forward_abort_signal":
+    case "convert_to_using":
+    case "replace_syntax_pattern":
+    case "replace_sync_io_call":
+    case "add_abort_signal_parameter":
+      break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };
   }

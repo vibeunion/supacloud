@@ -306,3 +306,174 @@ export function createRequestScopedMemoizer<TScope extends object, TKey, TValue>
     return pending;
   };
 }
+
+/**
+ * Default maximum character budget for distributed cache keys before deterministic
+ * 128-bit hash compression kicks in (`Metalama.Patterns.Caching 2026.1` key-compression parity).
+ */
+export const DEFAULT_MAX_CACHE_KEY_LENGTH = 128;
+
+export type ReadCacheStoreErrorStrategy = "bypass" | "throw";
+export type ReadCacheErrorOperation = "get" | "set" | "registerTags";
+export type ReadCacheErrorHandler = (
+  error: unknown,
+  operation: ReadCacheErrorOperation,
+  cacheKey: string,
+) => void;
+
+export interface InMemoryReadCacheStoreOptions {
+  readonly now?: () => number;
+  /**
+   * Deeply clone and `Object.freeze` plain-object/array snapshots stored in process-local L1 cache
+   * (`Metalama.Patterns.Caching 2026.1` `IValueAdapter` anti-mutation parity). Defaults to `true`.
+   */
+  readonly freezeSnapshots?: boolean;
+}
+
+export function resolveInMemoryCacheStoreConfig(
+  nowOrOptions?: (() => number) | InMemoryReadCacheStoreOptions,
+): { readonly now: () => number; readonly freezeSnapshots: boolean } {
+  if (typeof nowOrOptions === "function") {
+    return { now: nowOrOptions, freezeSnapshots: true };
+  }
+  return {
+    now: nowOrOptions?.now ?? (() => Date.now()),
+    freezeSnapshots: nowOrOptions?.freezeSnapshots !== false,
+  };
+}
+
+function isFreezablePlainContainer(value: unknown): value is Record<string, unknown> | unknown[] {
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return true;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Deeply clones and freezes plain objects and arrays (`IValueAdapter` L1 snapshot safety)
+ * so caller-side mutations on either cold-miss outputs or warm-hit payloads never poison
+ * shared in-memory cache entries. Leaves non-plain instances (`Date`, `Response`, typed arrays) intact.
+ */
+export function deepFreezeCacheSnapshot<T>(
+  value: T,
+  seen = new WeakMap<object, unknown>(),
+): T {
+  if (!isFreezablePlainContainer(value)) {
+    return value;
+  }
+  const existing = seen.get(value);
+  if (existing !== undefined) {
+    return existing as T;
+  }
+  if (Array.isArray(value)) {
+    const cloned: unknown[] = [];
+    seen.set(value, cloned);
+    for (let i = 0; i < value.length; i += 1) {
+      cloned.push(deepFreezeCacheSnapshot(value[i], seen));
+    }
+    return Object.freeze(cloned) as unknown as T;
+  }
+  const cloned: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+  seen.set(value, cloned);
+  for (const key of Object.keys(value)) {
+    cloned[key] = deepFreezeCacheSnapshot((value as Record<string, unknown>)[key], seen);
+  }
+  return Object.freeze(cloned) as T;
+}
+
+/**
+ * Zero-dependency deterministic 128-bit (4 x 32-bit avalanche lanes -> 32 hex chars) digest
+ * for compacting overlong distributed cache keys without external crypto dependencies.
+ */
+function hash128Hex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + ((i & 0xff) << 8)), 0x85ebca77);
+    h3 = Math.imul(h3 ^ (c ^ (h1 >>> 13)), 0xc2b2ae3d);
+    h4 = Math.imul(h4 ^ (c + (h2 >>> 11)), 0x27d4eb2f);
+  }
+  const mix = (x: number): string => {
+    let v = x ^ (x >>> 16);
+    v = Math.imul(v, 0x85ebca6b);
+    v ^= v >>> 13;
+    v = Math.imul(v, 0xc2b2ae35);
+    v ^= v >>> 16;
+    return (v >>> 0).toString(16).padStart(8, "0");
+  };
+  return `${mix(h1)}${mix(h2 ^ input.length)}${mix(h3)}${mix(h4 ^ (input.length << 7))}`;
+}
+
+const PRESERVED_CACHE_SCOPE_RE =
+  /^(?:\{[^}]+\}:?)?(?:tenant:[^:]+:principal:[^:]+:|tenant:[^:]+:|public:)?(?:v[^:]+:)?/;
+
+/**
+ * Prepends an explicit rolling-upgrade `v<schemaVersion>:` segment to a base cache key
+ * so payload contract changes cleanly miss prior entries without `FLUSHDB`.
+ */
+export function applyCacheSchemaVersion(
+  baseKey: string,
+  schemaVersion?: string | number,
+): string {
+  if (schemaVersion === undefined) return baseKey;
+  const normalized = String(schemaVersion).trim();
+  if (normalized.length === 0) return baseKey;
+  return `v${normalized}:${baseKey}`;
+}
+
+/**
+ * Compresses cache keys exceeding `maxKeyLength` (default `128`; `0` or `Infinity` disables)
+ * while preserving leading `{hashTag}` and `tenant:<id>:` / `principal:<id>:` / `public:` / `v<ver>:`
+ * prefixes so Redis Cluster slot affinity and prefix invalidation remain intact.
+ */
+export function compressLongCacheKey(
+  key: string,
+  maxKeyLength: number = DEFAULT_MAX_CACHE_KEY_LENGTH,
+): string {
+  if (!Number.isFinite(maxKeyLength) || maxKeyLength <= 0 || key.length <= maxKeyLength) {
+    return key;
+  }
+  const digestSuffix = `#h:${hash128Hex(key)}`;
+  const scopePrefix = PRESERVED_CACHE_SCOPE_RE.exec(key)?.[0] ?? "";
+  const headBudget = maxKeyLength - digestSuffix.length;
+  if (headBudget <= scopePrefix.length) {
+    return `${scopePrefix}${digestSuffix}`;
+  }
+  return `${key.slice(0, headBudget)}${digestSuffix}`;
+}
+
+export function finalizeReadCacheKey(
+  baseKey: string,
+  scopePrefix: string | undefined,
+  schemaVersion: string | number | undefined,
+  maxKeyLength: number | undefined,
+): string {
+  const versioned = applyCacheSchemaVersion(baseKey, schemaVersion);
+  const scoped = scopePrefix !== undefined ? `${scopePrefix}:${versioned}` : versioned;
+  return compressLongCacheKey(scoped, maxKeyLength ?? DEFAULT_MAX_CACHE_KEY_LENGTH);
+}
+
+export async function invokeResilientCacheStoreOp<T>(
+  operation: ReadCacheErrorOperation,
+  cacheKey: string,
+  strategy: ReadCacheStoreErrorStrategy | undefined,
+  onCacheError: ReadCacheErrorHandler | undefined,
+  fallbackValue: T,
+  task: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await task();
+  } catch (error) {
+    onCacheError?.(error, operation, cacheKey);
+    if (strategy === "throw") {
+      throw error;
+    }
+    return fallbackValue;
+  }
+}
+
+

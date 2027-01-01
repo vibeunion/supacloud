@@ -33,6 +33,7 @@ import type {
   FeatureTransitionNode,
   InfraResourceKind,
   InfraResourceNode,
+  InternalVisibilityContract,
   InfraResourceOperation,
   InfraResourceUseRef,
   JobIdempotency,
@@ -852,11 +853,13 @@ export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisCon
 export async function parseInjectableOptions(
   cls: ClassDeclaration,
   ctx?: AnalysisContext,
-): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[]; experimental?: string } | undefined> {
+): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[]; experimental?: string; internal?: InternalVisibilityContract } | undefined> {
   const dec = findDecorator(cls, "Injectable");
   if (!dec) return undefined;
+  const { extractInternalVisibilityFromClass } = await import("./internal-visibility");
+  const internal = extractInternalVisibilityFromClass(cls);
   const obj = decoratorObjectArg(dec);
-  if (!obj) return {};
+  if (!obj) return internal ? { internal } : {};
   const scope = stringLiteralProp(obj, "scope");
   const providedIn = stringLiteralProp(obj, "providedIn");
   const experimental = stringLiteralProp(obj, "experimental")?.trim();
@@ -865,6 +868,7 @@ export async function parseInjectableOptions(
     ...(scope && isScope(scope) ? { scope } : {}),
     ...(providedIn === "root" ? { providedIn } : {}),
     ...(experimental ? { experimental } : {}),
+    ...(internal ? { internal } : {}),
     ...(depsExpr ? { deps: (await ts.asyncMap(arrayProp(obj, "deps"), async (el) => (ctx ? (await tokenNameOf(el, ctx)).name : nodeText(el)))) } : {}),
   };
 }
@@ -1884,21 +1888,24 @@ export function parseSuppressDiagnostics(
     }
     const codeRaw = stringLiteralProp(element, "code");
     const reasonRaw = stringLiteralProp(element, "reason");
-    if (codeRaw === undefined || reasonRaw === undefined) {
+    const targetPropExpr = getProp(element, "target");
+    const targetRaw = stringLiteralProp(element, "target");
+    if (codeRaw === undefined || reasonRaw === undefined || (targetPropExpr !== undefined && targetRaw === undefined)) {
       ctx.diagnostics.push({
         severity: "error",
         code: "invalid-or-stale-diagnostic-suppression",
         ...(suppressionMeta ? { errorCode: suppressionMeta.code, docsUrl: suppressionMeta.docsUrl } : {}),
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
-        message: `${owner} 的 suppressDiagnostics 条目必须提供静态字符串字面量 code 和 reason`,
-        suggestion: '补充静态字符串字面量 code 与非空审计说明 reason。',
+        message: `${owner} 的 suppressDiagnostics 条目必须提供静态字符串字面量 code、reason（以及可选的静态字符串 target）`,
+        suggestion: '补充静态字符串字面量 code、非空审计说明 reason，若配置 target 也必须是静态字符串字面量。',
       });
       continue;
     }
     suppressions.push({
       code: codeRaw,
       reason: reasonRaw,
+      ...(targetRaw !== undefined ? { target: targetRaw } : {}),
       file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
       line: lineOf(element),
     });

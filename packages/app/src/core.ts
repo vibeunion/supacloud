@@ -5,13 +5,13 @@
  */
 export {
   Body, Command, Controller, Cookie, Delete, Get, Head, Headers, Inject,
-  Injectable, InfraResource, Job, Module, Ndjson, Optional, Options, Param, Patch,
-  Post, Put, Query, Schedule, Sse, UseGuards,
+  Injectable, Internal, InfraResource, Job, Module, Ndjson, Optional, Options, Param, Patch,
+  Post, Put, Query, Schedule, Sse, UseGuards, getInternalMeta, INTERNAL_METADATA,
 } from "./decorators";
 export type {
   AspectSkipDeclaration,
   CanActivateFn, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
-  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
+  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, InternalMeta, InternalOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
 export type { InjectionTokenOptions } from "./token";
@@ -83,6 +83,7 @@ export type {
   StaticAspectEligibilityMeta,
   StaticAspectFactory,
   StaticAspectHttpMethod,
+  StaticAspectInternalMeta,
   StaticAspectJsonPrimitive,
   StaticAspectJsonValue,
   StaticAspectMeta,
@@ -192,6 +193,7 @@ export type {
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
 export {
+  DEFAULT_MAX_CACHE_KEY_LENGTH,
   IMMUTABLE_TYPE_METADATA,
   Immutable,
   METRICS_COLLECTOR,
@@ -200,9 +202,12 @@ export {
   RATE_LIMIT_STORE_PORT,
   READ_CACHE_STORE,
   READ_CACHE_STORE_PORT,
+  applyCacheSchemaVersion,
   cacheInvalidationAspect,
+  compressLongCacheKey,
   createRequestMemoizeAspect,
   createRequestScopedMemoizer,
+  deepFreezeCacheSnapshot,
   extractCacheScopeIdentity,
   isCancellationError,
   isImmutableType,
@@ -214,9 +219,13 @@ export type {
   CacheInvalidationStaticAspectConfig,
   ContractWhenConditionSpec,
   ImmutableValue,
+  InMemoryReadCacheStoreOptions,
   ModuleFabricSyntaxPatternRule,
   RateLimitStaticAspectConfig,
+  ReadCacheErrorHandler,
+  ReadCacheErrorOperation,
   ReadCacheStaticAspectConfig,
+  ReadCacheStoreErrorStrategy,
   ReadCacheVaryBy,
   RequestMemoizeAspectOptions,
   RequestMemoizeStaticAspectConfig,

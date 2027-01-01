@@ -89,6 +89,7 @@ export interface SupaCloudConfig {
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateAspectIntrospection?: boolean;
   generateFsm?: boolean;
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
@@ -149,7 +150,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
   | "zmodel" | "generateFeatureManifest" | "generateCommandContracts" | "generateFactories"
-  | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
+  | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest" | "generateAspectIntrospection"
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts" | "generateSqlRowMappers"
@@ -1281,6 +1282,7 @@ function validateGovernanceConfig(config: {
   generateUiCatalog?: unknown;
   generateRlsMatrixTests?: unknown;
   generateAiDigest?: unknown;
+  generateAspectIntrospection?: unknown;
   generateFsm?: unknown;
   generateHybridSearch?: unknown;
   generateDevPersonas?: unknown;
@@ -1363,7 +1365,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts string arrays exclude and allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateAspectIntrospection", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.publishAot !== undefined && typeof config.publishAot !== "boolean" && config.publishAot !== "compatible") {
@@ -2371,6 +2373,7 @@ export function resolveSupacloudConfig(
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateAspectIntrospection?: boolean;
   generateFsm?: boolean;
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
@@ -2449,6 +2452,7 @@ export function resolveSupacloudConfig(
     ...(resolved.generateUiCatalog === undefined ? {} : { generateUiCatalog: resolved.generateUiCatalog }),
     ...(resolved.generateRlsMatrixTests === undefined ? {} : { generateRlsMatrixTests: resolved.generateRlsMatrixTests }),
     ...(resolved.generateAiDigest === undefined ? {} : { generateAiDigest: resolved.generateAiDigest }),
+    ...(resolved.generateAspectIntrospection === undefined ? {} : { generateAspectIntrospection: resolved.generateAspectIntrospection }),
     ...(resolved.generateFsm === undefined ? {} : { generateFsm: resolved.generateFsm }),
     ...(resolved.generateHybridSearch === undefined ? {} : { generateHybridSearch: resolved.generateHybridSearch }),
     ...(resolved.generateDevPersonas === undefined ? {} : { generateDevPersonas: resolved.generateDevPersonas }),

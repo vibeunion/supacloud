@@ -24,19 +24,24 @@ import {
   type StaticAspectEligibilityMeta, type StaticAspectFactory, type StaticAspectHttpMethod,
   type StaticAspectJsonPrimitive, type StaticAspectJsonValue, type StaticAspectMeta,
   type StaticAspectOptionsStrategy, type StaticAspectOrderMeta, type StaticAspectPrerequisiteSpec,
-  type StaticAspectSemanticRole, type StaticAspectStatefulMeta, type StaticAspectTargetContractMeta,
-  type StaticAspectTargetMeta,
+  type StaticAspectInternalMeta, type StaticAspectSemanticRole, type StaticAspectStatefulMeta,
+  type StaticAspectTargetContractMeta, type StaticAspectTargetMeta,
 } from "./aspect";
 import {
-  checkLuhnChecksum, createRequestMemoizeAspect, createRequestScopedMemoizer,
-  IMMUTABLE_TYPE_METADATA, Immutable, isImmutableType, isStrictIsoDateTime,
-  matchesContractWhenCondition, requestMemoizeAspect,
-  type ImmutableValue, type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
+  applyCacheSchemaVersion, checkLuhnChecksum, compressLongCacheKey, createRequestMemoizeAspect,
+  createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
+  finalizeReadCacheKey, IMMUTABLE_TYPE_METADATA, Immutable, invokeResilientCacheStoreOp,
+  isImmutableType, isStrictIsoDateTime, matchesContractWhenCondition, requestMemoizeAspect,
+  resolveInMemoryCacheStoreConfig,
+  type ImmutableValue, type InMemoryReadCacheStoreOptions, type ReadCacheErrorHandler,
+  type ReadCacheErrorOperation, type ReadCacheStoreErrorStrategy,
+  type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
 } from "./memoization";
 import { InjectionToken } from "./token";
 
 export {
-  checkLuhnChecksum, createRequestMemoizeAspect, createRequestScopedMemoizer,
+  applyCacheSchemaVersion, checkLuhnChecksum, compressLongCacheKey, createRequestMemoizeAspect,
+  createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
   defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
   defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect,
   defineStaticAspectFactory, defineTransitiveModuleFabric, getInjectableAspectMeta,
@@ -47,19 +52,20 @@ export {
   type ContractWhenConditionSpec, type ControllerFabricSpec, type ControllerFabricVerifyRule,
   type ControllerFabricWeaveRule, type ImmutableValue, type InferAspectDepValue,
   type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
-  type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type ModuleFabricAspectRefSpec,
-  type ModuleFabricImplementContractRule, type ModuleFabricImporterRule,
+  type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type InMemoryReadCacheStoreOptions,
+  type ModuleFabricAspectRefSpec, type ModuleFabricImplementContractRule, type ModuleFabricImporterRule,
   type ModuleFabricNamingConventions, type ModuleFabricScope, type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule, type ModuleFabricSyntaxPatternRule,
   type ModuleFabricVerifyCommandGovernanceRule, type ModuleFabricVerifyCacheGovernanceRule,
   type ModuleFabricVerifyOperationAspectsRule, type ModuleFabricVerifyQueueGovernanceRule,
   type ModuleFabricVerifyRebacGovernanceRule, type ModuleFabricVerifyRule,
-  type ModuleFabricWeaveRule, type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
+  type ModuleFabricWeaveRule, type ReadCacheErrorHandler, type ReadCacheErrorOperation,
+  type ReadCacheStoreErrorStrategy, type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
   type StaticAspectEffectKind, type StaticAspectEligibilityMeta, type StaticAspectFactory,
-  type StaticAspectHttpMethod, type StaticAspectJsonPrimitive, type StaticAspectJsonValue,
-  type StaticAspectMeta, type StaticAspectOptionsStrategy, type StaticAspectOrderMeta,
-  type StaticAspectPrerequisiteSpec, type StaticAspectSemanticRole, type StaticAspectStatefulMeta,
-  type StaticAspectTargetContractMeta, type StaticAspectTargetMeta,
+  type StaticAspectHttpMethod, type StaticAspectInternalMeta, type StaticAspectJsonPrimitive,
+  type StaticAspectJsonValue, type StaticAspectMeta, type StaticAspectOptionsStrategy,
+  type StaticAspectOrderMeta, type StaticAspectPrerequisiteSpec, type StaticAspectSemanticRole,
+  type StaticAspectStatefulMeta, type StaticAspectTargetContractMeta, type StaticAspectTargetMeta,
 };
 
 export interface OtelAspectSpanRecord {
@@ -654,7 +660,10 @@ export function createPgRedisCacheStore(client: PgRedisClientLike): ReadCacheSto
   };
 }
 
-export function createInMemoryReadCacheStore(now: () => number = () => Date.now()): ReadCacheStore {
+export function createInMemoryReadCacheStore(
+  nowOrOptions: (() => number) | InMemoryReadCacheStoreOptions = () => Date.now(),
+): ReadCacheStore {
+  const { now, freezeSnapshots } = resolveInMemoryCacheStoreConfig(nowOrOptions);
   const entries = new Map<string, { value: unknown; expiresAtMs: number }>();
   const tagIndex = new Map<string, Set<string>>();
   const keyTags = new Map<string, Set<string>>();
@@ -684,7 +693,8 @@ export function createInMemoryReadCacheStore(now: () => number = () => Date.now(
       return entry.value;
     },
     async set(key, value, ttlSeconds) {
-      entries.set(key, { value, expiresAtMs: now() + ttlSeconds * 1000 });
+      const stored = freezeSnapshots ? deepFreezeCacheSnapshot(value) : value;
+      entries.set(key, { value: stored, expiresAtMs: now() + ttlSeconds * 1000 });
     },
     async delete(key) {
       entries.delete(key);
@@ -773,6 +783,16 @@ export interface ReadCacheAspectOptions {
   readonly waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
   /** Optional clock override (ms) used for SWR freshness checks. */
   readonly now?: (() => number) | undefined;
+  /** Maximum cache-key length before deterministic 128-bit hash compression (`Metalama 2026.1`; default `128`; `0` or `Infinity` disables). */
+  readonly maxKeyLength?: number | undefined;
+  /** Optional rolling-upgrade schema version prefix (`v<schemaVersion>:`) prepended to keys. */
+  readonly schemaVersion?: string | number | undefined;
+  /** Deep-freeze cached snapshots before storing and returning (`Metalama 2026.1` L1 mutation guard). */
+  readonly freezeSnapshots?: boolean | undefined;
+  /** Store failure handling (`"bypass"` fail-open fallback to `next()` by default, or `"throw"`). */
+  readonly onStoreError?: ReadCacheStoreErrorStrategy | undefined;
+  /** Observer invoked when `store.get`, `store.set`, or `store.registerTags` throws. */
+  readonly onCacheError?: ReadCacheErrorHandler | undefined;
   /** Observer invoked when a background or stale-window refresh throws. */
   readonly onRevalidateError?: (
     error: unknown,
@@ -821,23 +841,22 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
 
   const writeSnapshot = async (cacheKey: string, fresh: unknown, context: AspectContext): Promise<void> => {
     if (!shouldCache(fresh)) return;
-    if (swrSeconds > 0) {
-      const envelope: ReadCacheSwrEnvelope = {
-        __supacloudReadCacheSwr: 1,
-        freshUntilMs: now() + options.ttlSeconds * 1000,
-        payload: fresh,
-      };
-      await options.store.set(cacheKey, envelope, options.ttlSeconds + swrSeconds);
-    } else {
-      await options.store.set(cacheKey, fresh, options.ttlSeconds);
-    }
-    if (typeof options.store.registerTags === "function") {
-      const resolvedTags = typeof options.tags === "function"
-        ? options.tags(context)
-        : (options.tags ?? context.target?.cacheTags ?? []);
+    const wrote = await invokeResilientCacheStoreOp("set", cacheKey, options.onStoreError, options.onCacheError, false, async () => {
+      if (swrSeconds > 0) {
+        const envelope: ReadCacheSwrEnvelope = { __supacloudReadCacheSwr: 1, freshUntilMs: now() + options.ttlSeconds * 1000, payload: fresh };
+        await options.store.set(cacheKey, envelope, options.ttlSeconds + swrSeconds);
+      } else {
+        await options.store.set(cacheKey, fresh, options.ttlSeconds);
+      }
+      return true;
+    });
+    if (wrote && typeof options.store.registerTags === "function") {
+      const resolvedTags = typeof options.tags === "function" ? options.tags(context) : (options.tags ?? context.target?.cacheTags ?? []);
       const filteredTags = resolvedTags.filter((tag) => tag.trim().length > 0);
       if (filteredTags.length > 0) {
-        await options.store.registerTags(cacheKey, filteredTags);
+        await invokeResilientCacheStoreOp("registerTags", cacheKey, options.onStoreError, options.onCacheError, undefined, async () => {
+          await options.store.registerTags!(cacheKey, filteredTags);
+        });
       }
     }
   };
@@ -850,7 +869,8 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
       }
     }
     const task = (async () => {
-      const fresh = await loader();
+      const rawFresh = await loader();
+      const fresh = options.freezeSnapshots ? deepFreezeCacheSnapshot(rawFresh) : rawFresh;
       await writeSnapshot(cacheKey, fresh, context);
       return fresh;
     })();
@@ -891,10 +911,9 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         : context.target?.compiledCacheKey !== undefined && options.namespace === undefined
           ? context.target.compiledCacheKey(context.input)
           : createDeterministicCacheKey(options.namespace ?? `${context.kind}:${context.name}`, context.input);
-      const cacheKey = options.varyBy !== undefined
-        ? `${extractCacheScopeIdentity(context, options.varyBy)}:${baseKey}`
-        : baseKey;
-      const cached = await options.store.get(cacheKey);
+      const scopePrefix = options.varyBy !== undefined ? extractCacheScopeIdentity(context, options.varyBy) : undefined;
+      const cacheKey = finalizeReadCacheKey(baseKey, scopePrefix, options.schemaVersion, options.maxKeyLength);
+      const cached = await invokeResilientCacheStoreOp("get", cacheKey, options.onStoreError, options.onCacheError, undefined, () => options.store.get(cacheKey));
       if (cached !== undefined) {
         if (isReadCacheSwrEnvelope(cached)) {
           if (now() < cached.freshUntilMs) {
@@ -2045,6 +2064,10 @@ export interface ReadCacheStaticAspectConfig {
   /** Declarative `[NotCacheKey]` field/dot-path blacklist applied to `context.input`. */
   readonly excludeKeyFields?: readonly string[];
   readonly ignoreUndefinedKeyFields?: boolean;
+  readonly maxKeyLength?: number;
+  readonly schemaVersion?: string | number;
+  readonly freezeSnapshots?: boolean;
+  readonly onStoreError?: ReadCacheStoreErrorStrategy;
 }
 
 /**
@@ -2085,14 +2108,16 @@ export const readCacheAspect: InjectableAspectFactory<
     return createReadCacheAspect({
       store,
       ttlSeconds: config.ttlSeconds ?? 60,
-      ...(config.staleWhileRevalidateSeconds !== undefined
-        ? { staleWhileRevalidateSeconds: config.staleWhileRevalidateSeconds }
-        : {}),
+      ...(config.staleWhileRevalidateSeconds !== undefined ? { staleWhileRevalidateSeconds: config.staleWhileRevalidateSeconds } : {}),
       ...(config.staleIfError !== undefined ? { staleIfError: config.staleIfError } : {}),
       ...(config.singleflight !== undefined ? { singleflight: config.singleflight } : {}),
       varyBy: config.varyBy ?? "tenant",
       ...(config.namespace !== undefined ? { namespace: config.namespace } : {}),
       ...(config.tags !== undefined ? { tags: config.tags } : {}),
+      ...(config.maxKeyLength !== undefined ? { maxKeyLength: config.maxKeyLength } : {}),
+      ...(config.schemaVersion !== undefined ? { schemaVersion: config.schemaVersion } : {}),
+      ...(config.freezeSnapshots !== undefined ? { freezeSnapshots: config.freezeSnapshots } : {}),
+      ...(config.onStoreError !== undefined ? { onStoreError: config.onStoreError } : {}),
       ...(keyOptions !== undefined
         ? {
             keyFn: (ctx: AspectContext) =>

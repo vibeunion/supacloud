@@ -1,4 +1,5 @@
 import * as ts from "@supacloud/db/typescript";
+import { scanRoslynAsyncAndLoggingSemantics } from "./roslyn-async-log-analyzers";
 import { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
 import type { Diagnostic } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
@@ -13,6 +14,9 @@ export const SOURCE_SEMANTIC_DIAGNOSTIC_CODES = {
   "source-immutable-boundary-mutation": { errorCode: "SC6016", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6016` },
   "source-missing-abort-signal": { errorCode: "SC6017", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6017` },
   "source-unmanaged-disposable": { errorCode: "SC6018", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6018` },
+  "source-sync-io-in-async-handler": { errorCode: "SC6019", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6019` },
+  "source-missing-abort-signal-parameter": { errorCode: "SC6020", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6020` },
+  "source-dynamic-log-template": { errorCode: "SC6021", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6021` },
 } as const;
 
 const DEFAULT_ALTERNATIVE_LIBRARIES = [
@@ -145,6 +149,7 @@ export async function scanSourceSemantics(
   };
   (await visit(source));
   diagnostics.push(...(await scanRoslynFlowAndImmutabilitySemantics(source, checker, file, SEMANTIC_DOCS_PREFIX)));
+  diagnostics.push(...(await scanRoslynAsyncAndLoggingSemantics(source, checker, file, SEMANTIC_DOCS_PREFIX)));
   return diagnostics;
 }
 

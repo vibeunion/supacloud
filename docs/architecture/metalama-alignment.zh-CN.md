@@ -26,17 +26,17 @@ SupaCloud 以 **Metalama** 作为编译期策略织入、架构治理与代码�
 | 项目/模块/控制器级 Fabric（8 层特化度级联） | `supacloud.config.ts#fabrics`、`defineTransitiveModuleFabric`、`defineModuleFabric`、`defineControllerFabric`（`optionsStrategy: "replace" \| "merge"`） | 8 层级联（`defaultAspects < project < transitiveModule < module < inherited < controllerFabric < @Controller < operation`）；**`SC4033`**、**`SC4037`**、**`SC4038`** |
 | 无状态切面不可变性（`[ImmutableType]`） | `scanAspectImmutability` + `stateful?: { reason: string }` | **`SC4051`**（`aspect-mutable-closure-state`）阻断调用回调内改写外部闭包或单例集合 |
 | 编译期 AST 代码度量（`Metalama.Extensions.Metrics`） | `computeApplicationCodeMetrics`、`fabric.verify.codeMetrics`（行数、语句数、圈复杂度、参数与构造依赖上限） | **`SC4249`**（`arch-code-metrics-threshold`）+ **`SC4230`** 棘轮 |
-| 需附理由的局部诊断豁免（`SuppressionDefinition`） | `suppressDiagnostics?: readonly [{ code, reason }]` | **`SC4052`**（严格白名单，核心安全与棘轮不可豁免，过期豁免自动提示移除）+ **`SC4233`** |
+| 参数级局部诊断豁免（`SuppressionDefinition.WithFilter` `2024.2`） | `suppressDiagnostics?: readonly [{ code, target?, reason }]`（支持按被拦截包名/符号名 `target` 精确豁免单一调用点） | **`SC4052`**（白名单校验 + 目标感知 `remove_diagnostic_suppression` QuickFix）+ **`SC4233`**（禁止移除 `target` 放大豁免面） |
 | 编译期前置/后置契约（`Metalama.Patterns.Contracts`） | 配置级与就近 `contracts` 自动编译至 `generated/contracts.ts` 并自动织入，同步投射至 OpenAPI 3.1、WebMCP 与 `/.well-known/model-context.json` | **`SC6014`**（`contract-unknown-field`）、**`SC6015`**（`contract-invalid-rule`）+ 逐字段 **`SC4230`** 棘轮 |
 | 跨栈领域治理（ReBAC / 缓存 / 存储 / 队列 / 媒体 / AOT） | ZModel ReBAC v1.2、`pgredis` 租户缓存、`storageBuckets`、`queueGovernance`、`imagePresets`、遗留包与单态对象形状 | **`SC4040`–`SC4050`**、**`SC4244`–`SC4245`**、**`SC4253`**（遗留 AOT 包门禁）、**`SC4254`**（JSC 单态对象形状） |
-| IDE 实时透视与 `metalama divorce` 物化 | `SupaCloudLanguageServer` 悬停溯源、Inlay Hints、`"Diff Woven AOP"` CodeLens、`materializeProjectAspects` + `verifyAspectDivorceEquivalence` | 默认只读预览织入前后 TypeScript Diff；`--materialize --strip-config --write` 无损还原为显式本地 `aspects: [...]` |
-
+| IDE 实时透视、`.mlsym` 持久化内省与 `metalama divorce` 物化 | `SupaCloudLanguageServer`、`.supacloud/aspects.introspection.json`（`Metalama 2027.0` `O(1)` `aspectUsageIndex`）、`materializeProjectAspects` | 默认只读预览织入前后 Diff；`--introspect` 输出构建期切面全量溯源索引；`--materialize --strip-config --write` 无损还原 |
 | 自定义 AST 语法模式与自动修复（`Metalama.Extensions.Validation` + `CodeFixes`） | `ArchitectureRule` (`kind: "syntax-pattern"`) 与 `fabric.verify.syntaxPatterns`（`$(var)` 元变量、`where` 捕获正则、`replaceWith` 模板） | **`SC4256`**（Rust Oxc 多线程匹配 + `replace_syntax_pattern` QuickFix，受 `SC4230` 棘轮保护） |
+| 符号级入向可见性门禁（`CanOnlyBeUsedFrom` / `InternalsVisibleTo`） | `@Internal({ reason?, allowModules?, allowTags? })`、`@Injectable({ internal })`、JSDoc `@internal` 与 `defineStaticAspect({ internal })` | **`SC4257`**（`internal-dependency-usage`，编译期阻断未授权跨模块注入内部 Provider 或织入内部切面） |
 | 深度不可变领域值与边界参数保护（`Metalama.Patterns.Immutability`） | `@Immutable()` 类装饰器、`ImmutableValue` 品牌接口与 `Route`/`@Command`/`@Job` 边界入参深层写保护 | **`SC6016`**（编译期拦截原地赋值、`delete`、`Object.assign` 及集合变异方法调用） |
-| 编译期单态缓存键与字段防泄漏（`Metalama.Patterns.Caching.Formatters`） | `compileRouteMonomorphicCacheKeyExtractor` 生成 `CompiledAspectTargetMeta.compiledCacheKey`；支持 TypeBox `{ "x-cache-key": false }`（`[NotCacheKey]`） | **`SC4055`**（校验 `includeKeyFields`/`excludeKeyFields` 存在性，拦截凭据字段与公共缓存 `@pii` 泄漏） |
+| 编译期单态缓存键、128 字符哈希压缩与分布式容错（`Caching 2026.1`） | `compiledCacheKey` + `compressLongCacheKey`（保留 `{slot}`/`tenant:` 前缀）、`schemaVersion`、`freezeSnapshots` 与 `onStoreError: "bypass" \| "throw"` | **`SC4055`**（字段防泄漏）+ 故障降级不绕过 `ASPECT_CACHE_IDENTITY_REQUIRED` 租户隔离底线 |
 | Schema 级可复用不变量与条件契约（`Metalama.Patterns.Contracts 2026.1`） | `contracts[].target.schema` 自动横跨 Route / `@Command` / `@Job` 织入前置与后置校验；支持 `when`、`luhn`（`[CreditCard]`）、`isoDateTime` | **`SC6014` / `SC6015`**（无条件前置契约自动投射至 OpenAPI 3.1 与 W3C WebMCP） |
 | 请求级只读单飞记忆化（`Metalama.Patterns.Memoization` 边界归约） | `requestMemoizeAspect`（`scope: "request"`，`GET`/`HEAD` 边界）与 `createRequestScopedMemoizer`（`WeakMap` 隔离，零跨租户串味） | **`SC4035`**（严格禁止织入写路由、事务 `@Command` 或流式响应） |
-| Roslyn `IOperation` 取消令牌与资源释放分析（`CA2016` / `CA2000`） | 编译期检测未向 `fetch` / 异步 I/O 透传 `AbortSignal`，以及未用 `using` / `await using` 绑定的 `[Symbol.dispose]` / `[Symbol.asyncDispose]` 资源 | **`SC6017`**（`forward_abort_signal` QuickFix）与 **`SC6018`**（`convert_to_using` QuickFix） |
+| Roslyn `IOperation` 取消令牌、资源释放、同步阻塞与日志模板分析 | 检测未透传/未暴露 `AbortSignal`（`CA2016`/`CA1068`）、未用 `using` 释放资源（`CA2000`）、异步热路径 `*Sync` 阻塞 I/O（`CA1849`）及动态日志模板（`CA2254`） | **`SC6017`**、**`SC6018`**、**`SC6019`**（`replace_sync_io_call`）、**`SC6020`**（`add_abort_signal_parameter`）与 **`SC6021`** |
 
 ## 2. CLI 与 MCP 工作流
 
@@ -47,8 +47,8 @@ supacloud app aspects --diff [--target <name>] [--format json]
 supacloud app aspects --metrics [--target <name>] [--format json]
 supacloud app aspects --materialize [--strip-config] [--write] [--format json]
 
-# 底层编译器 CLI
-supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--materialize] [--strip-config] [--write] [--json]
+# 底层编译器 CLI（含 .supacloud/aspects.introspection.json 持久化内省索引）
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--introspect] [--diff] [--materialize] [--strip-config] [--write] [--json]
 
 # 生成零 any、符合 SC4051 无状态约束的静态切面脚手架
 supacloud app generate --kind aspect --module <module> --name <aspect-name>

@@ -247,7 +247,10 @@ async function findFunctionAbortSignalBinding(
         const sigType = sigProp ? await checker.getTypeOfSymbolAtLocation(sigProp, param) : undefined;
         const isOptional = Boolean(param.questionToken)
           || Boolean(sigType?.isUnionType() && (await sigType.getTypes()).some((t) => (t.flags & ts.TypeFlags.Undefined) !== 0));
-        return { signalExpr: `${param.name.text}.signal`, guaranteedDefined: !isOptional };
+        return {
+          signalExpr: param.questionToken ? `${param.name.text}?.signal` : `${param.name.text}.signal`,
+          guaranteedDefined: !isOptional,
+        };
       }
     } else if (ts.isObjectBindingPattern(param.name)) {
       for (const el of param.name.elements) {
@@ -366,7 +369,7 @@ async function inspectDisposableType(
     for (const d of decls) {
       if (ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isTypeLiteralNode(d)) {
         for (const m of d.members) {
-          const mName = m.name;
+          const mName = (m as { readonly name?: ts.PropertyName }).name;
           if (mName && ts.isComputedPropertyName(mName)) {
             const expr = unwrapExpr(mName.expression);
             if (

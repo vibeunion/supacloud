@@ -44,6 +44,11 @@
       "signature": "export interface ApplicationEventStreamOptions {\n    maxQueue?: number;\n    overflow?: EventOverflowStrategy;\n}"
     },
     {
+      "name": "applyCacheSchemaVersion",
+      "kind": "value",
+      "signature": "export declare function applyCacheSchemaVersion(baseKey: string, schemaVersion?: string | number): string;"
+    },
+    {
       "name": "Aspect",
       "kind": "type",
       "signature": "export type Aspect<TResult = unknown> = (context: AspectContext, next: AspectNext<TResult>) => TResult | Promise<TResult>;"
@@ -359,6 +364,11 @@
       "signature": "export type CommandRuntimeMode = \"required\" | \"none\";"
     },
     {
+      "name": "compressLongCacheKey",
+      "kind": "value",
+      "signature": "export declare function compressLongCacheKey(key: string, maxKeyLength?: number): string;"
+    },
+    {
       "name": "computed",
       "kind": "value",
       "signature": "export declare function computed<T>(computation: () => T): Signal<T>;"
@@ -539,9 +549,19 @@
       "signature": "export declare function decodeHttpContract<T>(decode: ContractDecoder<T>, value: unknown, boundary: \"request\" | \"response\"): T;"
     },
     {
+      "name": "deepFreezeCacheSnapshot",
+      "kind": "value",
+      "signature": "export declare function deepFreezeCacheSnapshot<T>(value: T, seen?: any): T;"
+    },
+    {
       "name": "DEFAULT_EFFECT_ROUTE_POLICY",
       "kind": "value",
       "signature": "export declare const DEFAULT_EFFECT_ROUTE_POLICY: {\n    required: true;\n    dependencies: readonly [];\n    errors: readonly [];\n    retry: \"none\";\n};"
+    },
+    {
+      "name": "DEFAULT_MAX_CACHE_KEY_LENGTH",
+      "kind": "value",
+      "signature": "export declare const DEFAULT_MAX_CACHE_KEY_LENGTH = 128;"
     },
     {
       "name": "DEFAULT_SCOPE",
@@ -661,7 +681,7 @@
     {
       "name": "DiagnosticSuppressionDeclaration",
       "kind": "type",
-      "signature": "export interface DiagnosticSuppressionDeclaration {\n    readonly code: string;\n    readonly reason: string;\n}"
+      "signature": "export interface DiagnosticSuppressionDeclaration {\n    readonly code: string;\n    readonly reason: string;\n    readonly target?: string;\n}"
     },
     {
       "name": "DiscriminatedSseOutput",
@@ -949,6 +969,11 @@
       "signature": "export declare function getInjectParams(target: object): Record<number, Token>;"
     },
     {
+      "name": "getInternalMeta",
+      "kind": "value",
+      "signature": "export declare function getInternalMeta(target: object): InternalMeta | undefined;"
+    },
+    {
       "name": "getJobMeta",
       "kind": "value",
       "signature": "export declare function getJobMeta<TInputSchema extends TSchema = TSchema, TOutputSchema extends TSchema = TSchema>(target: object): JobMeta<TInputSchema, TOutputSchema> | undefined;"
@@ -1211,12 +1236,12 @@
     {
       "name": "InjectableMeta",
       "kind": "type",
-      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n    experimental?: string;\n}"
+      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n    experimental?: string;\n    internal?: InternalMeta;\n}"
     },
     {
       "name": "InjectableOptions",
       "kind": "type",
-      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n    experimental?: string;\n}"
+      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n    experimental?: string;\n    internal?: boolean | string | InternalOptions;\n}"
     },
     {
       "name": "InjectionToken",
@@ -1232,6 +1257,31 @@
       "name": "InlineContractFieldRule",
       "kind": "type",
       "signature": "export interface InlineContractFieldRule {\n    readonly path: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly required?: boolean;\n    readonly notEmpty?: boolean;\n    readonly trimmed?: boolean;\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly min?: number;\n    readonly max?: number;\n    readonly exclusiveMin?: number;\n    readonly exclusiveMax?: number;\n    readonly multipleOf?: number;\n    readonly integer?: boolean;\n    readonly positive?: boolean;\n    readonly nonNegative?: boolean;\n    readonly email?: boolean;\n    readonly uuid?: boolean;\n    readonly url?: boolean;\n    readonly phone?: boolean;\n    readonly luhn?: boolean;\n    readonly isoDateTime?: boolean;\n    readonly uniqueItems?: boolean;\n    readonly pattern?: string;\n    readonly oneOf?: readonly (string | number | boolean)[];\n    readonly notOneOf?: readonly (string | number | boolean)[];\n    readonly lessThanField?: string;\n    readonly lessThanOrEqualField?: string;\n    readonly greaterThanField?: string;\n    readonly greaterThanOrEqualField?: string;\n    readonly equalsField?: string;\n    readonly notEqualsField?: string;\n    readonly when?: ContractWhenConditionSpec;\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "InMemoryReadCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface InMemoryReadCacheStoreOptions {\n    readonly now?: () => number;\n    readonly freezeSnapshots?: boolean;\n}"
+    },
+    {
+      "name": "Internal",
+      "kind": "value",
+      "signature": "export declare function Internal(options?: string | InternalOptions): ClassDecorator;"
+    },
+    {
+      "name": "INTERNAL_METADATA",
+      "kind": "value",
+      "signature": "export declare const INTERNAL_METADATA = \"supacloud:internal\";"
+    },
+    {
+      "name": "InternalMeta",
+      "kind": "type",
+      "signature": "export type InternalMeta = Readonly<InternalOptions>;"
+    },
+    {
+      "name": "InternalOptions",
+      "kind": "type",
+      "signature": "export interface InternalOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
     },
     {
       "name": "isCancellationError",
@@ -1774,9 +1824,24 @@
       "signature": "export declare const readCacheAspect: InjectableAspectFactory<ReadCacheStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
     },
     {
+      "name": "ReadCacheErrorHandler",
+      "kind": "type",
+      "signature": "export type ReadCacheErrorHandler = (error: unknown, operation: ReadCacheErrorOperation, cacheKey: string) => void;"
+    },
+    {
+      "name": "ReadCacheErrorOperation",
+      "kind": "type",
+      "signature": "export type ReadCacheErrorOperation = \"get\" | \"set\" | \"registerTags\";"
+    },
+    {
       "name": "ReadCacheStaticAspectConfig",
       "kind": "type",
-      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly ttlSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n}"
+      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly ttlSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n}"
+    },
+    {
+      "name": "ReadCacheStoreErrorStrategy",
+      "kind": "type",
+      "signature": "export type ReadCacheStoreErrorStrategy = \"bypass\" | \"throw\";"
     },
     {
       "name": "ReadCacheVaryBy",
@@ -2239,6 +2304,11 @@
       "signature": "export type StaticAspectHttpMethod = \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";"
     },
     {
+      "name": "StaticAspectInternalMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectInternalMeta {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
+    },
+    {
       "name": "StaticAspectJsonPrimitive",
       "kind": "type",
       "signature": "export type StaticAspectJsonPrimitive = string | number | boolean | null;"
@@ -2251,7 +2321,7 @@
     {
       "name": "StaticAspectMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n    readonly optionsStrategy?: StaticAspectOptionsStrategy;\n    readonly inheritable?: boolean;\n    readonly experimental?: string;\n    readonly stateful?: StaticAspectStatefulMeta;\n}"
+      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n    readonly optionsStrategy?: StaticAspectOptionsStrategy;\n    readonly inheritable?: boolean;\n    readonly experimental?: string;\n    readonly internal?: boolean | string | StaticAspectInternalMeta;\n    readonly stateful?: StaticAspectStatefulMeta;\n}"
     },
     {
       "name": "StaticAspectOptionsStrategy",

@@ -966,6 +966,21 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       mismatches.push(".supacloud/ai-digest.md: generated artifact is missing from disk");
     }
   }
+  if (rendered.aspectIntrospectionJson !== undefined) {
+    const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
+    const introspectionPath = join(projectRoot, ".supacloud", "aspects.introspection.json");
+    try {
+      await access(introspectionPath);
+      const diskIntrospection = typeof Bun !== "undefined" && typeof Bun.file === "function"
+        ? await Bun.file(introspectionPath).text()
+        : await readFile(introspectionPath, "utf8");
+      if (diskIntrospection !== rendered.aspectIntrospectionJson) {
+        mismatches.push(".supacloud/aspects.introspection.json: disk artifact differs from current compiler output");
+      }
+    } catch {
+      mismatches.push(".supacloud/aspects.introspection.json: generated artifact is missing from disk");
+    }
+  }
 
   return {
     upToDate: mismatches.length === 0,

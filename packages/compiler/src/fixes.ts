@@ -771,12 +771,15 @@ export async function applyDiagnosticFix(
       }
       const normCode = (raw: string): string => (/^sc\d{4}$/i.test(raw) ? raw.toUpperCase() : raw);
       const targetNorm = normCode(targetCode);
+      const expectedTarget = fix.target;
       const kept: string[] = [];
       let removed = 0;
       for (const el of suppressProp.initializer.elements) {
         if (ts.isObjectLiteralExpression(el)) {
           const c = stringProperty(el, "code")?.trim();
-          if (c && normCode(c) === targetNorm) {
+          const elTarget = stringProperty(el, "target");
+          const targetMatches = expectedTarget === undefined ? true : elTarget === expectedTarget;
+          if (c && normCode(c) === targetNorm && targetMatches) {
             removed += 1;
             continue;
           }
@@ -1098,8 +1101,83 @@ export async function applyDiagnosticFix(
       content = `${original.slice(0, matchIdx)}${fix.replacement}${original.slice(matchIdx + fix.matchedText.length)}`;
       break;
     }
+    case "replace_sync_io_call": {
+      const tsSource = source!;
+      if (!fix.callText || !fix.replacementText) {
+        throw new Error("replace_sync_io_call requires non-empty callText and replacementText");
+      }
+      let targetCall: ts.CallExpression | undefined;
+      const sameTextCalls: ts.CallExpression[] = [];
+      const findSyncCall = (n: ts.Node): void => {
+        if (ts.isCallExpression(n) && n.getText(tsSource) === fix.callText) {
+          sameTextCalls.push(n);
+          if (!targetCall && tsSource.getLineAndCharacterOfPosition(n.getStart(tsSource)).line + 1 === fix.line) {
+            targetCall = n;
+          }
+        }
+        ts.forEachChild(n, findSyncCall);
+      };
+      findSyncCall(tsSource);
+      if (!targetCall && sameTextCalls.length === 1) {
+        targetCall = sameTextCalls[0];
+      }
+      if (!targetCall) {
+        throw new Error(`Synchronous I/O call '${fix.callText}' on line ${String(fix.line)} was not found`);
+      }
+      const parentIsParensNeeded =
+        ts.isPropertyAccessExpression(targetCall.parent)
+        || ts.isElementAccessExpression(targetCall.parent)
+        || ts.isCallExpression(targetCall.parent);
+      const rep = parentIsParensNeeded && fix.replacementText.startsWith("await ")
+        ? `(${fix.replacementText})`
+        : fix.replacementText;
+      let edited = `${original.slice(0, targetCall.getStart(tsSource))}${rep}${original.slice(targetCall.end)}`;
+      if (fix.importPromisesSymbol) {
+        const editedSource = await parse(file, edited);
+        edited = await importSymbol(editedSource, "node:fs/promises", fix.importPromisesSymbol);
+      }
+      content = edited;
+      break;
+    }
+    case "add_abort_signal_parameter": {
+      const tsSource = source!;
+      const clsName = fix.className?.trim();
+      const methodName = fix.methodName?.trim();
+      if (!clsName || !methodName) {
+        throw new Error("add_abort_signal_parameter requires non-empty className and methodName");
+      }
+      const cls = findClass(tsSource, clsName);
+      const method = unique(
+        cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === methodName),
+        `method '${clsName}.${methodName}'`,
+      );
+      const usedParamNames = new Set(
+        method.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : "")).filter(Boolean),
+      );
+      const paramIdent = !usedParamNames.has("options") ? "options" : "abortOptions";
+      const paramDeclText = `${paramIdent}?: { readonly signal?: AbortSignal }`;
+      if (method.parameters.length === 0) {
+        const openParenIdx = original.indexOf("(", method.name.end);
+        const closeParenIdx = original.indexOf(")", openParenIdx);
+        if (openParenIdx === -1 || closeParenIdx === -1) {
+          throw new Error(`Malformed parameter list on '${clsName}.${methodName}'`);
+        }
+        content = `${original.slice(0, closeParenIdx)}${paramDeclText}${original.slice(closeParenIdx)}`;
+      } else {
+        const lastParam = method.parameters[method.parameters.length - 1]!;
+        const closeParenIdx = original.indexOf(")", lastParam.end);
+        if (closeParenIdx === -1) {
+          throw new Error(`Malformed parameter list on '${clsName}.${methodName}'`);
+        }
+        const between = original.slice(lastParam.end, closeParenIdx);
+        const hasTrailingComma = between.includes(",");
+        const sepStr = hasTrailingComma ? " " : ", ";
+        content = `${original.slice(0, lastParam.end)}${sepStr}${paramDeclText}${original.slice(lastParam.end)}`;
+      }
+      break;
+    }
     default:
-      throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
+      throw new Error(`Diagnostic fix '${(fix as { type: string }).type}' requires a manual semantic decision; no files changed`);
   }
   if (shouldParseTs) {
     await parse(file, content);

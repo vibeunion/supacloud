@@ -10,6 +10,11 @@ import {
   materializeProjectAspects,
   renderAspectDiffPreview,
 } from "./aspect-diff";
+import {
+  buildAspectIntrospectionManifest,
+  formatAspectIntrospectionText,
+  queryAspectIntrospectionManifest,
+} from "./aspect-introspection";
 import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
@@ -115,7 +120,7 @@ Usage:
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler aot [rootDir] [--target <name>] [--zmodel <path>] [--json] [options]
-  supacloud-compiler aspects [rootDir] [--target <name>] [--diff] [--materialize] [--strip-config] [--write] [--json] [options]
+  supacloud-compiler aspects [rootDir] [--target <name>] [--introspect] [--diff] [--materialize] [--strip-config] [--write] [--json] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
   supacloud-compiler semantic-diff <base.json> <current.json> [--json]
   supacloud-compiler preview-fix --production <dir> --preview <dir> --preview-id <uuid> --project-ref <ref> --application-id <id> --environment-id <id> --property transaction|idempotency --value required|none [--json]
@@ -697,6 +702,7 @@ async function run(): Promise<void> {
   let dryRun = true;
   let aspectDiff = false;
   let aspectAde = false;
+  let aspectIntrospect = false;
   let aspectMaterialize = false;
   let stripConfig = false;
   let fromVersion: string | undefined;
@@ -844,6 +850,9 @@ async function run(): Promise<void> {
       if (command !== "aspects") throw new Error(`${arg} is only supported by aspects`);
       aspectDiff = true;
       aspectAde = true;
+    } else if (arg === "--introspect") {
+      if (command !== "aspects") throw new Error("--introspect is only supported by aspects");
+      aspectIntrospect = true;
     } else if (arg === "--materialize") {
       if (command !== "aspects") throw new Error("--materialize is only supported by aspects");
       aspectMaterialize = true;
@@ -1402,11 +1411,30 @@ async function run(): Promise<void> {
     }
   } else if (command === "aspects") {
     try {
-      if (!aspectMaterialize && !dryRun) {
-        throw new Error("aspects --write requires --materialize");
+      if (!aspectMaterialize && !aspectIntrospect && !dryRun) {
+        throw new Error("aspects --write requires --materialize or --introspect");
       }
       const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
-      if (aspectMaterialize) {
+      if (aspectIntrospect) {
+        const graph = await analyzeWovenCliGraph();
+        const manifest = buildAspectIntrospectionManifest(
+          graph,
+          compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {},
+        );
+        if (!dryRun) {
+          const aiDir = resolve(projectDir, ".supacloud");
+          await mkdir(aiDir, { recursive: true });
+          await writeFile(resolve(aiDir, "aspects.introspection.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+        }
+        if (json) {
+          const payload = query === undefined
+            ? manifest
+            : { ...manifest, targets: queryAspectIntrospectionManifest(manifest, { target: query }) };
+          console.log(JSON.stringify(payload, null, 2));
+        } else {
+          console.log(formatAspectIntrospectionText(manifest, query === undefined ? {} : { target: query }));
+        }
+      } else if (aspectMaterialize) {
         const result = await materializeProjectAspects({
           rootDir: resolvedRoot,
           projectDir,

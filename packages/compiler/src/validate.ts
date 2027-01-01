@@ -17,6 +17,7 @@ import { findClosestMatch } from "./util";
 import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, expandCanonicalTokenAliases, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
 import { validateInfraOperationContracts } from "./infra-governance";
+import { validateInternalDependencies } from "./internal-visibility";
 import { validateRebacOperationContracts } from "./rebac-governance";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
@@ -277,18 +278,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-mutable-closure-state"] = {
   code: "SC4051",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4051`,
 };
-COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = {
-  code: "SC4052",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052`,
-};
-COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = {
-  code: "SC4053",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053`,
-};
-COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = {
-  code: "SC4054",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054`,
-};
+COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = { code: "SC4052", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052` };
+COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = { code: "SC4053", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053` };
+COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = { code: "SC4054", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054` };
+COMPILER_DIAGNOSTIC_CODES["internal-dependency-usage"] = { code: "SC4257", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4257` };
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
@@ -1606,6 +1599,7 @@ export function validateGraph(
       );
     }
   }
+  diagnostics.push(...validateInternalDependencies(graph, COMPILER_ERROR_DOCS_PREFIX));
 
   // Angular Ivy-style Tree-Shaking: Detect unreferenced root providers
   const referencedTokens = new Set<string>();

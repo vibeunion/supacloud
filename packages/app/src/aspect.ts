@@ -190,6 +190,12 @@ export interface StaticAspectStatefulMeta {
   readonly reason: string;
 }
 
+export interface StaticAspectInternalMeta {
+  readonly reason?: string;
+  readonly allowModules?: readonly string[];
+  readonly allowTags?: readonly string[];
+}
+
 /**
  * Compile-time AST code metrics thresholds (`Metalama.Extensions.Metrics` parity -> `SC4249`).
  */
@@ -231,6 +237,8 @@ export interface StaticAspectMeta {
   readonly inheritable?: boolean;
   /** Marks this static aspect as experimental; cross-module usage requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
   readonly experimental?: string;
+  /** Restricts cross-module weaving of this static aspect unless authorized by `allowModules` / `allowTags` (`SC4257`). */
+  readonly internal?: boolean | string | StaticAspectInternalMeta;
   /** Audited opt-in for process-local mutable closure state (`SC4051` immutability waiver). */
   readonly stateful?: StaticAspectStatefulMeta;
 }
@@ -542,6 +550,26 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
     ...(meta.inheritable !== undefined ? { inheritable: meta.inheritable } : {}),
     ...(meta.experimental !== undefined && meta.experimental.trim().length > 0
       ? { experimental: meta.experimental.trim() }
+      : {}),
+    ...(meta.internal !== undefined && meta.internal !== false
+      ? {
+          internal:
+            typeof meta.internal === "boolean"
+              ? true
+              : typeof meta.internal === "string"
+                ? meta.internal.trim()
+                : Object.freeze({
+                    ...(typeof meta.internal.reason === "string" && meta.internal.reason.trim().length > 0
+                      ? { reason: meta.internal.reason.trim() }
+                      : {}),
+                    ...(meta.internal.allowModules !== undefined
+                      ? { allowModules: freezeShallowArray(meta.internal.allowModules)! }
+                      : {}),
+                    ...(meta.internal.allowTags !== undefined
+                      ? { allowTags: freezeShallowArray(meta.internal.allowTags)! }
+                      : {}),
+                  }),
+        }
       : {}),
     ...(meta.stateful !== undefined && typeof meta.stateful.reason === "string" && meta.stateful.reason.trim().length > 0
       ? { stateful: Object.freeze({ reason: meta.stateful.reason.trim() }) }

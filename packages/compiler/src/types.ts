@@ -56,15 +56,13 @@ export type AspectPolicyTarget = "route" | "command" | "job";
 
 export type AspectEffectKind = "observer" | "guard" | "interceptor";
 
-export type AspectSemanticRole =
-  | "telemetry"
-  | "backpressure"
-  | "read-cache"
-  | "redaction"
-  | "timeout"
-  | "authz"
-  | "contract"
-  | "custom";
+export type AspectSemanticRole = "telemetry" | "backpressure" | "read-cache" | "redaction" | "timeout" | "authz" | "contract" | "custom";
+
+export interface InternalVisibilityContract {
+  readonly reason?: string;
+  readonly allowModules?: readonly string[];
+  readonly allowTags?: readonly string[];
+}
 
 export interface AspectTargetContractConfig {
   /** Require target route to declare non-empty Effect error mappings (`effect.errors`). */
@@ -392,26 +390,14 @@ export interface DiagnosticSuppressionNode {
   readonly code: string;
   /** Mandatory non-empty audit justification (`SC4052` emitted if blank, forbidden, or unused). */
   readonly reason: string;
+  /** Optional case-sensitive target filter (`Metalama 2024.2` `SuppressionDefinition.WithFilter` parity). */
+  readonly target?: string;
   readonly file?: string;
   readonly line?: number;
 }
 
 export type AspectOptionsStrategy = "replace" | "merge";
-
-export type AspectDeclaredBy =
-  | "defaultAspects"
-  | "aspectPolicies"
-  | "fabrics"
-  | "transitiveModuleFabric"
-  | "moduleFabric"
-  | "module"
-  | "inherited"
-  | "controllerFabric"
-  | "controller"
-  | "contracts"
-  | "route"
-  | "command"
-  | "job";
+export type AspectDeclaredBy = "defaultAspects" | "aspectPolicies" | "fabrics" | "transitiveModuleFabric" | "moduleFabric" | "module" | "inherited" | "controllerFabric" | "controller" | "contracts" | "route" | "command" | "job";
 
 export interface AspectRefNode {
   /** Operation-specific factory binding, verified against the selected static boundary. */
@@ -444,6 +430,8 @@ export interface AspectRefNode {
   inheritable?: boolean;
   /** Marks this aspect as experimental; cross-module usage requires `allowExperimental` on consuming `@Module` (`SC4039`). */
   experimental?: string;
+  /** Symbol-level inbound visibility contract (`SC4257`). */
+  internal?: InternalVisibilityContract;
   /** Intrinsic compile-time effect classification for AOT/FTL JIT pipeline unrolling. */
   effectKind?: AspectEffectKind;
   /** Intrinsic semantic role for deterministic compile-time governance without regex guessing. */
@@ -622,28 +610,15 @@ export type DiagnosticFix =
   | { type: "replace_client_service_role_env"; targetFile: string }
   | { type: "remove_escape_hatch_comment"; targetFile: string; suppression: string }
   | { type: "narrow_client_select_columns"; targetFile: string; table: string; columns: string[] }
-  | {
-      type: "remove_diagnostic_suppression";
-      targetFile: string;
-      ownerKind: "module" | "controller" | "route" | "command" | "job";
-      ownerClass?: string;
-      ownerName?: string;
-      routeHandler?: string;
-      code: string;
-    }
-  | {
-      type: "replace_legacy_aot_import";
-      targetFile: string;
-      line: number;
-      specifier: string;
-      autofixKind: "uuid-v4-to-webcrypto" | "strip-dotenv-config" | "fetch-polyfill-to-globalthis";
-      localIdentifier?: string;
-    }
+  | { type: "remove_diagnostic_suppression"; targetFile: string; ownerKind: "module" | "controller" | "route" | "command" | "job"; ownerClass?: string; ownerName?: string; routeHandler?: string; code: string; target?: string }
+  | { type: "replace_legacy_aot_import"; targetFile: string; line: number; specifier: string; autofixKind: "uuid-v4-to-webcrypto" | "strip-dotenv-config" | "fetch-polyfill-to-globalthis"; localIdentifier?: string }
   | { type: "canonicalize_object_shape"; targetFile: string; line: number; canonicalKeys: string[] }
   | { type: "add_zmodel_composite_index"; targetFile: string; modelName: string; fields: string[] }
   | { type: "forward_abort_signal"; targetFile: string; line: number; callText: string; signalExpr: string; guaranteedDefined?: boolean; mode: "append-options-arg" | "inject-options-prop" | "append-direct-arg" }
   | { type: "convert_to_using"; targetFile: string; line: number; variableName: string; isAsync?: boolean }
-  | { type: "replace_syntax_pattern"; targetFile: string; line: number; column?: number; matchedText: string; replacement: string };
+  | { type: "replace_syntax_pattern"; targetFile: string; line: number; column?: number; matchedText: string; replacement: string }
+  | { type: "replace_sync_io_call"; targetFile: string; line: number; callText: string; replacementText: string; importPromisesSymbol?: string }
+  | { type: "add_abort_signal_parameter"; targetFile: string; className: string; methodName: string };
 
 export interface DependencyOptions {
   optional?: boolean;
@@ -692,6 +667,7 @@ export interface ProviderNode {
   implements?: string[];
   /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on consuming `@Module` (`SC4039`). */
   experimental?: string;
+  internal?: InternalVisibilityContract;
   exported: boolean;
   file: string;
   line: number;
@@ -984,6 +960,7 @@ export interface ControllerNode {
   extendsClasses?: string[];
   /** Transitive TypeScript interface names implemented by the controller (`SC4252` / Fabric `implements`). */
   implements?: string[];
+  internal?: InternalVisibilityContract;
   routes: RouteNode[];
   file: string;
   importPath: string;
@@ -1032,6 +1009,7 @@ export interface CommandNode {
   rebac?: RebacOperationContractNode;
   /** Marks this command as experimental (`SC4039`). */
   experimental?: string;
+  internal?: InternalVisibilityContract;
 }
 
 export interface CommandBranchNode {
@@ -1090,6 +1068,7 @@ export interface JobNode {
   schedule?: JobScheduleNode;
   /** Marks this job as experimental (`SC4039`). */
   experimental?: string;
+  internal?: InternalVisibilityContract;
   /** Immediate TypeScript base class name when the job declares `extends`. */
   extendsClass?: string;
   /** Transitive TypeScript base class names along the `extends` chain. */
@@ -1497,6 +1476,8 @@ export interface CompileOptions {
   generateRlsMatrixTests?: boolean;
   /** Emit compact (<4KB) AI Vibecoding navigation digest in .supacloud/ai-digest.md. */
   generateAiDigest?: boolean;
+  /** Emit deterministic .mlsym-style aspect provenance index in .supacloud/aspects.introspection.json. */
+  generateAspectIntrospection?: boolean;
   /** Emit finite state machine transition guards in fsm.ts. */
   generateFsm?: boolean;
   /** Emit typed pgvector + FTS RRF hybrid search client in hybrid-search.ts. */
@@ -1966,6 +1947,7 @@ export interface CompilerStageCache {
     readonly queryBridgeCode?: string;
     readonly i18nCode?: string;
     readonly aiDigestMarkdown?: string;
+    readonly aspectIntrospectionJson?: string;
   };
   lastStageStats?: {
     readonly reusedStages: CompilerIncrementalStage[];

@@ -1005,6 +1005,7 @@ export type {
 export {
   SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES,
   applyDiagnosticSuppressions,
+  checkDiagnosticSuppressionRatchet,
   graphHasDiagnosticSuppressions,
   isDiagnosticCodeSuppressible,
 } from "./diagnostic-suppressions";
@@ -1062,6 +1063,28 @@ export {
   validateReadCacheKeyContracts,
 } from "./cache-and-invariant-aot";
 export { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
+export { scanRoslynAsyncAndLoggingSemantics } from "./roslyn-async-log-analyzers";
+export {
+  buildAspectIntrospectionManifest,
+  formatAspectIntrospectionText,
+  queryAspectIntrospectionManifest,
+  renderAspectIntrospectionJson,
+} from "./aspect-introspection";
+export type {
+  AspectIntrospectionManifest,
+  AspectIntrospectionModuleEntry,
+  AspectIntrospectionProvenanceEntry,
+  AspectIntrospectionQueryFilter,
+  AspectIntrospectionSuppressionEntry,
+  AspectIntrospectionTargetEntry,
+} from "./aspect-introspection";
+export {
+  extractInternalVisibilityFromClass,
+  extractInternalVisibilityFromMetaObject,
+  parseInternalVisibilityExpression,
+  validateInternalDependencies,
+} from "./internal-visibility";
+export type { InternalVisibilityContract } from "./types";
 export {
   hasSyntaxPatternsWeakened,
   lintSyntaxPatternArchitectureRule,
