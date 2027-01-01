@@ -135,7 +135,7 @@
     "@types/bun": "^1.5.0",
     "@supabase/supabase-js": "^2.118.0",
     "typescript": "7.1.2",
-    "@tanstack/query-core": "5.108.9",
+    "@tanstack/query-core": "5.109.0",
     "@tanstack/svelte-query": "6.4.15",
     "typebox": "1.4.11",
     "svelte": "5.63.0"
