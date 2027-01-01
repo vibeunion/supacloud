@@ -3,7 +3,7 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.113.0"
+      "version": "0.113.1"
     },
     "app": {
       "version": "0.68.0",
