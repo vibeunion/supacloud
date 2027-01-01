@@ -265,7 +265,11 @@ jobs:
             ln -f "$STAGE_DIR/core/bin/supacloud-platformd" "$STAGE_DIR/core/bin/$rust_bin"
           done
 
-          # 6. Pinned GoTrue binary
+          # 6a. Zero-Fork FerrisKey Multi-Realm OIDC binary
+          source scripts/lib/ferriskey_upgrade.sh
+          supacloud_build_or_stage_ferriskey_binary "$STAGE_DIR/core/bin/ferriskey-api" "$RUST_GNU_TARGET"
+
+          # 6b. Pinned GoTrue binary
           GOTRUE_VERSION="v2.200.0"
           source scripts/lib/gotrue_upgrade.sh
           if [[ "$GOARCH" == "amd64" ]]; then GOTRUE_SHA256="$SUPACLOUD_GOTRUE_AMD64_SHA256"; else GOTRUE_SHA256="$SUPACLOUD_GOTRUE_ARM64_SHA256"; fi
@@ -312,11 +316,12 @@ jobs:
           # 11. Enforce GLIBC <= 2.28 baseline on external/upstream binaries
           bash scripts/check_glibc_baseline.sh --max-glibc 2.28 \
             "$STAGE_DIR/core/bin/postrust" \
+            "$STAGE_DIR/core/bin/ferriskey-api" \
             "$STAGE_DIR/core/bin/gotrue" \
             "$STAGE_DIR/core/bin/victoria-logs-prod"
 
           for required in \
-            core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
+            core/bin/supacloud core/bin/postrust core/bin/ferriskey-api core/bin/gotrue core/bin/supacloud-realtime-gateway \
             core/bin/supacloud-edge-gateway core/bin/supacloud-edge-runtime \
             core/bin/supacloud-image core/bin/supacloud-image-candle core/bin/supacloud-jit-gateway \
             core/bin/supacloud-opsd core/bin/supacloud-data-gateway core/bin/supacloud-worker-supervisor \

@@ -354,17 +354,14 @@ pub async fn patch_auth_config(
                 crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
             {
                 if fk.explicit_url || state.meta_pool.is_some() {
-                    let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
-                    let _ = state
-                        .http
-                        .put(&url)
-                        .bearer_auth(&fk.admin_token)
-                        .json(&serde_json::json!({
+                    fk.put_realm_settings_json(
+                        &state.http,
+                        serde_json::json!({
                             "default_signing_algorithm": "ES256",
                             "access_token_lifetime": jwt_exp,
-                        }))
-                        .send()
-                        .await;
+                        }),
+                    )
+                    .await;
                 }
             }
         }

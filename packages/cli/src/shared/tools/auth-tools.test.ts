@@ -517,4 +517,124 @@ describe("auth CLI mutation contract", () => {
         });
         expect(response.content[0].text).not.toContain("customer-sensitive-ref");
     });
+
+    test("queries FerrisKey multi-realm status, provisions PKCE realm, and previews migration without reflecting password hashes", async () => {
+        const leakedHash = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+        const testOrigin = ["http", "://127.0.0.1:8443"].join("");
+        const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+        const { schema, callback } = captureAuthTool({
+            get: async (path: string) => {
+                calls.push({ method: "GET", path });
+                return {
+                    ok: true,
+                    status: 200,
+                    data: {
+                        ok: true,
+                        engine: "ferriskey",
+                        project_ref: "seagoo",
+                        realm: "seagoo",
+                        ferriskey_configured: true,
+                        issuer: `${testOrigin}/realms/seagoo`,
+                        oidc_discovery_url: `${testOrigin}/realms/seagoo/.well-known/openid-configuration`,
+                        jwks_url: `${testOrigin}/realms/seagoo/protocol/openid-connect/certs`,
+                        webhook_endpoint: `${testOrigin}/v1/projects/seagoo/auth/webhooks/ferriskey`,
+                        projected_users_count: 42,
+                        domestic_channels: [
+                            {
+                                alias: "wechat_open",
+                                protocol: "abyss_oidc_federation",
+                                configured: true,
+                                enabled: true,
+                                endpoint: `${testOrigin}/auth/v1/bridge/oidc/wechat_open`,
+                                secret: "must-not-reflect",
+                            },
+                        ],
+                    },
+                };
+            },
+            postReleaseMutation: async (path: string, body: unknown) => {
+                calls.push({ method: "POST", path, body });
+                if (path.endsWith("/auth/ferriskey/provision")) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        data: {
+                            ok: true,
+                            engine: "ferriskey",
+                            project_ref: "seagoo",
+                            blueprint: {
+                                realm: "seagoo",
+                                public_web_client: { client_id: "seagoo-web" },
+                            },
+                            live_receipt: { realm: "seagoo", webhook_secret: "must-not-reflect" },
+                        },
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    data: {
+                        ok: true,
+                        engine: "ferriskey",
+                        project_ref: "seagoo",
+                        target_realm: "seagoo",
+                        dry_run: true,
+                        bcrypt_csv_rows: 10,
+                        online_imported: 0,
+                        summary: {
+                            total_source_users: 10,
+                            migrated_users: 10,
+                            bcrypt_preserved_count: 10,
+                            sanitized_colon_roles: 2,
+                        },
+                        users: [{ id: "550e8400-e29b-41d4-a716-446655440000", bcrypt_hash: leakedHash }],
+                    },
+                };
+            },
+        });
+
+        const statusRes = await callback(parseToolArguments(schema, {
+            action: "ferriskey_status",
+            ref: "seagoo",
+        }));
+        const statusJson = JSON.parse(statusRes.content[0].text);
+        expect(statusJson).toMatchObject({
+            ok: true,
+            operation: "auth.ferriskey_status",
+            engine: "ferriskey",
+            realm: "seagoo",
+            projected_users_count: 42,
+        });
+        expect(statusRes.content[0].text).not.toContain("must-not-reflect");
+
+        const provRes = await callback(parseToolArguments(schema, {
+            action: "ferriskey_provision",
+            ref: "seagoo",
+            allowed_redirect_uris: `${testOrigin}/auth/callback`,
+            apply_live: true,
+        }));
+        const provJson = JSON.parse(provRes.content[0].text);
+        expect(provJson).toMatchObject({
+            ok: true,
+            operation: "auth.ferriskey_provision",
+            public_client_id: "seagoo-web",
+            live_applied: true,
+        });
+        expect(provRes.content[0].text).not.toContain("must-not-reflect");
+
+        const migRes = await callback(parseToolArguments(schema, {
+            action: "migrate_ferriskey",
+            ref: "seagoo",
+        }));
+        const migJson = JSON.parse(migRes.content[0].text);
+        expect(migJson).toMatchObject({
+            ok: true,
+            operation: "auth.migrate_ferriskey",
+            dry_run: true,
+            bcrypt_csv_rows: 10,
+            summary: { migrated_users: 10, bcrypt_preserved_count: 10, sanitized_colon_roles: 2 },
+        });
+        expect(migRes.content[0].text).not.toContain(leakedHash);
+        expect(calls).toHaveLength(3);
+    });
 });

@@ -700,6 +700,7 @@ mod tests {
             tenants_dir: root.join("tenants"),
             config_paths: Vec::new(),
             database_url: Some("postgresql://u:p@localhost:5432/meta".to_owned()),
+            iam_database_url: None,
             interval_secs: 21_600,
             poll_secs: 300,
             db_timeout_secs: 30,

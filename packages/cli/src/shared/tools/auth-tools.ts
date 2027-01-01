@@ -147,6 +147,9 @@ function oauthServerStatus(value: unknown, expectedRef: string): Record<string, 
         || typeof status.migration_status !== "string") return null;
     return {
         project_ref: status.project_ref,
+        ...(typeof status.engine === "string" ? { engine: status.engine } : {}),
+        ...(typeof status.realm === "string" ? { realm: status.realm } : {}),
+        ...(typeof status.cimd_enabled === "boolean" ? { cimd_enabled: status.cimd_enabled } : {}),
         enabled: status.enabled,
         allow_dynamic_registration: status.allow_dynamic_registration,
         issuer: status.issuer,
@@ -868,6 +871,128 @@ async function generateLink(http: HttpTransport, args: Record<string, unknown>) 
     return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, operation: "auth.generate_link", action_link: link }, null, 2) }] };
 }
 
+async function getFerrisKeyStatus(http: HttpTransport, args: Record<string, unknown>) {
+    const ref = requiredRef(args.ref);
+    const response = await http.get(`/v1/projects/${encodeURIComponent(ref)}/auth/ferriskey/status`, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    if (!response.ok) return safeAuthReadFailure("auth.ferriskey_status", response);
+    if (!isRecord(response.data)
+        || response.data.engine !== "ferriskey"
+        || response.data.project_ref !== ref
+        || typeof response.data.realm !== "string"
+        || typeof response.data.issuer !== "string") {
+        return safeAuthReadFailure("auth.ferriskey_status", { ...response, responseReadError: true });
+    }
+    const channels = Array.isArray(response.data.domestic_channels)
+        ? response.data.domestic_channels
+            .filter(isRecord)
+            .map((ch) => ({
+                alias: typeof ch.alias === "string" ? ch.alias : "unknown",
+                protocol: typeof ch.protocol === "string" ? ch.protocol : "unknown",
+                configured: ch.configured === true,
+                enabled: ch.enabled === true,
+                endpoint: typeof ch.endpoint === "string" ? ch.endpoint : null,
+            }))
+        : [];
+    return {
+        content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+                ok: true,
+                operation: "auth.ferriskey_status",
+                engine: "ferriskey",
+                project_ref: ref,
+                realm: response.data.realm,
+                ferriskey_configured: response.data.ferriskey_configured === true,
+                issuer: response.data.issuer,
+                oidc_discovery_url: typeof response.data.oidc_discovery_url === "string" ? response.data.oidc_discovery_url : null,
+                jwks_url: typeof response.data.jwks_url === "string" ? response.data.jwks_url : null,
+                webhook_endpoint: typeof response.data.webhook_endpoint === "string" ? response.data.webhook_endpoint : null,
+                projected_users_count: typeof response.data.projected_users_count === "number" ? response.data.projected_users_count : 0,
+                domestic_channels: channels,
+            }, null, 2),
+        }],
+    };
+}
+
+async function provisionFerrisKeyRealm(http: HttpTransport, args: Record<string, unknown>): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const applyLive = args.apply_live === true;
+    const rawRedirects = args.allowed_redirect_uris ?? args.redirect_uris;
+    let allowedRedirectUris: string[] | undefined;
+    if (rawRedirects !== undefined) {
+        allowedRedirectUris = parseRedirectUrisArg({ redirect_uris: rawRedirects }, true);
+    }
+    const body: Record<string, unknown> = {
+        apply_live: applyLive,
+        ...(allowedRedirectUris ? { allowed_redirect_uris: allowedRedirectUris } : {}),
+    };
+    const mutation = await http.postReleaseMutation(`/v1/projects/${encodeURIComponent(ref)}/auth/ferriskey/provision`, body);
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("auth.ferriskey_provision", mutation, { project_ref: ref });
+    }
+    if (!isRecord(mutation.data) || mutation.data.engine !== "ferriskey" || mutation.data.project_ref !== ref) {
+        return releaseControlFailure("auth.ferriskey_provision", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+    const bp = isRecord(mutation.data.blueprint) ? mutation.data.blueprint : null;
+    const pubClient = bp && isRecord(bp.public_web_client) ? bp.public_web_client : null;
+    return releaseControlSuccess("auth.ferriskey_provision", {
+        engine: "ferriskey",
+        project_ref: ref,
+        realm: bp && typeof bp.realm === "string" ? bp.realm : ref,
+        apply_live: applyLive,
+        public_client_id: pubClient && typeof pubClient.client_id === "string" ? pubClient.client_id : `${ref}-web`,
+        live_applied: applyLive && isRecord(mutation.data.live_receipt),
+    });
+}
+
+async function migrateProjectToFerrisKey(http: HttpTransport, args: Record<string, unknown>): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const dryRun = args.dry_run !== false;
+    const executeOnline = !dryRun && args.execute_online === true;
+    const body: Record<string, unknown> = {
+        dry_run: dryRun,
+        execute_online: executeOnline,
+        include_unconfirmed: args.include_unconfirmed !== false,
+        include_anonymous: args.include_anonymous === true,
+        include_deleted: args.include_deleted === true,
+    };
+    const mutation = await http.postReleaseMutation(`/v1/projects/${encodeURIComponent(ref)}/auth/migrate-ferriskey`, body);
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("auth.migrate_ferriskey", mutation, { project_ref: ref });
+    }
+    if (!isRecord(mutation.data) || mutation.data.engine !== "ferriskey" || mutation.data.project_ref !== ref) {
+        return releaseControlFailure("auth.migrate_ferriskey", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+    const rawSummary = isRecord(mutation.data.summary) ? mutation.data.summary : {};
+    const safeSummary: Record<string, number> = {};
+    for (const k of [
+        "total_source_users",
+        "migrated_users",
+        "skipped_deleted",
+        "skipped_anonymous",
+        "bcrypt_preserved_count",
+        "passwordless_count",
+        "unsupported_hash_count",
+        "sanitized_colon_roles",
+    ] as const) {
+        if (typeof rawSummary[k] === "number" && Number.isFinite(rawSummary[k])) {
+            safeSummary[k] = rawSummary[k] as number;
+        }
+    }
+    return releaseControlSuccess("auth.migrate_ferriskey", {
+        engine: "ferriskey",
+        project_ref: ref,
+        target_realm: typeof mutation.data.target_realm === "string" ? mutation.data.target_realm : ref,
+        dry_run: mutation.data.dry_run === true,
+        bcrypt_csv_rows: typeof mutation.data.bcrypt_csv_rows === "number" ? mutation.data.bcrypt_csv_rows : 0,
+        online_imported: typeof mutation.data.online_imported === "number" ? mutation.data.online_imported : 0,
+        summary: safeSummary,
+    });
+}
+
 function formatProviders(data: unknown): string {
     if (!data || typeof data !== "object") return JSON.stringify(data, null, 2);
     const result = data as { providers?: Record<string, { enabled: boolean; client_id?: string }> };
@@ -891,7 +1016,7 @@ export function registerAuthTools(
     registerTool(server,
         "auth",
         `Auth & OAuth provider management, business OAuth 2.1 / OIDC client lifecycle (supacloud auth oauth-clients <list|get|create|update|delete>), controlled user lookup, and login-link generation.
-Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_status, wechat_mini, wechat_mp, wechat_open, import_supabase, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server, oauth_clients_list, oauth_clients_get, oauth_clients_create, oauth_clients_update, oauth_clients_delete`,
+Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_status, wechat_mini, wechat_mp, wechat_open, import_supabase, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server, ferriskey_status, ferriskey_provision, migrate_ferriskey, oauth_clients_list, oauth_clients_get, oauth_clients_create, oauth_clients_update, oauth_clients_delete`,
         {
             action: withDescription(stringEnum([
                 "list_users", "get_user", "generate_link",
@@ -902,6 +1027,7 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                 "get_settings", "update_settings",
                 "get_config", "update_config",
                 "get_oauth_server", "migrate_oauth_server",
+                "ferriskey_status", "ferriskey_provision", "migrate_ferriskey",
                 "oauth_clients_list", "oauth_clients_get",
                 "oauth_clients_create", "oauth_clients_update", "oauth_clients_delete",
             ]), "Action to perform"),
@@ -939,6 +1065,13 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
             config: optional(authConfigSchema, "[update_settings/update_config] Config fields as a JSON object"),
             allow_dynamic_registration: optional(Type.Boolean(), "[migrate_oauth_server] Enable dynamic client registration"),
             authorization_path: optional(Type.String(), "[migrate_oauth_server] Hosted OAuth authorization path"),
+            allowed_redirect_uris: optional(oauthStringListSchema, "[ferriskey_provision] Allowed OIDC PKCE callback URIs for the realm public client"),
+            apply_live: optional(Type.Boolean(), "[ferriskey_provision] Apply multi-realm blueprint live to FerrisKey"),
+            dry_run: optional(Type.Boolean(), "[migrate_ferriskey] Preview zero-password-reset GoTrue->FerrisKey migration without mutating (default: true)"),
+            execute_online: optional(Type.Boolean(), "[migrate_ferriskey] Push preserved-UUID users online when dry_run=false"),
+            include_unconfirmed: optional(Type.Boolean(), "[migrate_ferriskey] Include unconfirmed users (default: true)"),
+            include_anonymous: optional(Type.Boolean(), "[migrate_ferriskey] Include anonymous users (default: false)"),
+            include_deleted: optional(Type.Boolean(), "[migrate_ferriskey] Include soft-deleted users (default: false)"),
         },
         async (rawArgs) => {
             const resolvedRef = typeof rawArgs.ref === "string" && rawArgs.ref.trim() ? rawArgs.ref : defaultRef;
@@ -961,6 +1094,12 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                     return getOAuthServer(http, requiredRef(ref));
                 case "migrate_oauth_server":
                     return migrateOAuthServer(http, args);
+                case "ferriskey_status":
+                    return getFerrisKeyStatus(http, args);
+                case "ferriskey_provision":
+                    return provisionFerrisKeyRealm(http, args);
+                case "migrate_ferriskey":
+                    return migrateProjectToFerrisKey(http, args);
                 case "oauth_clients_list":
                     return listBusinessOAuthClients(http, args);
                 case "oauth_clients_get":

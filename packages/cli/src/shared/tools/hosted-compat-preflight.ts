@@ -320,6 +320,12 @@ function extractJwtServiceRoleLeak(content: string): boolean {
     return false;
 }
 
+function hasLegacyGoTruePasswordAuthCall(content: string): boolean {
+    return /\.auth\.(?:signInWithPassword|signUp|resetPasswordForEmail|reauthenticate)\s*\(/.test(content)
+        || /\/auth\/v1\/(?:signup|recover|magiclink|reauthenticate)\b/i.test(content)
+        || /\bgrant_type=password\b/i.test(content);
+}
+
 function hasFrontendServiceRoleReference(content: string, relPath: string): boolean {
     if (extractJwtServiceRoleLeak(content)) return true;
     if (/(?:VITE|NEXT_PUBLIC|NUXT_PUBLIC|ASTRO_PUBLIC|PUBLIC)_SUPABASE_SERVICE_ROLE_KEY\b/.test(content)) {
@@ -786,6 +792,15 @@ export async function runHostedCompatPreflight(options: {
             });
         }
         if (/\.(?:ts|tsx|js|jsx|svelte|vue|astro)$/i.test(filePath)) {
+            if (hasLegacyGoTruePasswordAuthCall(content)) {
+                findings.push({
+                    severity: "warning",
+                    code: "legacy_gotrue_password_auth",
+                    file: rel,
+                    message: `Legacy GoTrue JSON password/signup API detected in "${rel}" (returns HTTP 410 UPGRADE_TO_OIDC_PKCE on hosted Zero-Fork FerrisKey realms).`,
+                    hint: "Migrate browser login to SupaCloudFerrisKeyOidcClient (@supacloud/js) using standard OIDC 2.1 Authorization Code + PKCE (/auth/v1/authorize + /auth/v1/token).",
+                });
+            }
             for (const envName of extractFrontendPublicEnvRefs(content)) {
                 if (!referencedPublicEnvByVar.has(envName)) {
                     referencedPublicEnvByVar.set(envName, rel);

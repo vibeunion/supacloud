@@ -42,6 +42,7 @@ const parsedCliArgs = parseArgs({
     "rust-target": { type: "string" },
     "zstd-level": { type: "string" },
     "postrust-bin": { type: "string" },
+    "ferriskey-bin": { type: "string" },
     "gotrue-bin": { type: "string" },
     "postgres-dir": { type: "string" },
     "fetch-sidecars": { type: "boolean" },
@@ -60,6 +61,7 @@ type StandaloneBuildStringFlag =
   | "--rust-target"
   | "--zstd-level"
   | "--postrust-bin"
+  | "--ferriskey-bin"
   | "--gotrue-bin"
   | "--postgres-dir";
 
@@ -655,7 +657,8 @@ const isNativeTarget = !targetName || targetName === hostPresetName();
 const workDir = mkdtempSync(join(tmpdir(), "supacloud-single-build-"));
 
 try {
-  let postrustBin = argVal("--postrust-bin");
+  let postrustBin = argVal("--postrust-bin") ?? process.env["SUPACLOUD_POSTRUST_BIN"]?.trim();
+  let ferriskeyBin = argVal("--ferriskey-bin") ?? process.env["SUPACLOUD_FERRISKEY_BIN"]?.trim();
   let gotrueBin = argVal("--gotrue-bin");
   let postgresDir = argVal("--postgres-dir");
 
@@ -737,6 +740,10 @@ try {
     if (!existsSync(postrustBin)) throw new Error(`--postrust-bin not found: ${postrustBin}`);
     packCmd.push("--postrust-bin", resolve(postrustBin));
   }
+  if (ferriskeyBin) {
+    if (!existsSync(ferriskeyBin)) throw new Error(`--ferriskey-bin not found: ${ferriskeyBin}`);
+    packCmd.push("--ferriskey-bin", resolve(ferriskeyBin));
+  }
   if (gotrueBin) {
     if (!existsSync(gotrueBin)) throw new Error(`--gotrue-bin not found: ${gotrueBin}`);
     packCmd.push("--gotrue-bin", resolve(gotrueBin));
@@ -817,6 +824,7 @@ try {
         sha256: sha,
         embeddedBunWorker: true,
         embeddedPostrust: Boolean(postrustBin),
+        embeddedFerriskey: Boolean(ferriskeyBin),
         embeddedGotrue: Boolean(gotrueBin),
         embeddedPostgres: Boolean(postgresDir),
       },

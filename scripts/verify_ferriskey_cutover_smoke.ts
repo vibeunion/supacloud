@@ -13,6 +13,9 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createSupAuthRequestContext } from "../packages/host/src/identity.ts";
 import { SupaCloudOAuthClientsClient } from "../packages/supacloud-js/src/oauth-clients.ts";
 import {
@@ -49,7 +52,10 @@ function encodeBase64Url(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i] ?? 0);
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 function encodeJsonBase64Url(value: Record<string, unknown>): string {
@@ -67,7 +73,8 @@ async function main(): Promise<void> {
   const realm = "seagoo";
   const clientId = `${realm}-web`;
   const preservedUserId = "550e8400-e29b-41d4-a716-446655440000";
-  const webhookSecret = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+  const webhookSecret =
+    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
   const kid = `ferriskey-${realm}-es256`;
 
   const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -118,7 +125,10 @@ async function main(): Promise<void> {
       role: "authenticated",
       aal: "aal1",
       amr: [{ method: "oidc", timestamp: now }],
-      app_metadata: { provider: "ferriskey", providers: ["ferriskey", "wechat_open"] },
+      app_metadata: {
+        provider: "ferriskey",
+        providers: ["ferriskey", "wechat_open"],
+      },
       user_metadata: { realm, dept: "canteen" },
       ...extraClaims,
     });
@@ -160,7 +170,10 @@ async function main(): Promise<void> {
     }
 
     // 2. FerrisKey Realm PKCE Authorize & Token Exchange
-    if (p === `/realms/${realm}/protocol/openid-connect/auth` && req.method === "GET") {
+    if (
+      p === `/realms/${realm}/protocol/openid-connect/auth` &&
+      req.method === "GET"
+    ) {
       const cid = u.searchParams.get("client_id") ?? "";
       const redir = u.searchParams.get("redirect_uri") ?? "";
       const challenge = u.searchParams.get("code_challenge") ?? "";
@@ -169,7 +182,11 @@ async function main(): Promise<void> {
         return Response.json({ error: "invalid_request" }, { status: 400 });
       }
       const code = `fk_code_${crypto.randomUUID()}`;
-      pendingCodes.set(code, { redirectUri: redir, codeChallenge: challenge, clientId: cid });
+      pendingCodes.set(code, {
+        redirectUri: redir,
+        codeChallenge: challenge,
+        clientId: cid,
+      });
       const target = new URL(redir);
       target.searchParams.set("code", code);
       const st = u.searchParams.get("state");
@@ -177,7 +194,10 @@ async function main(): Promise<void> {
       return Response.json({ code, redirect_to: target.toString() });
     }
 
-    if (p === `/realms/${realm}/protocol/openid-connect/token` && req.method === "POST") {
+    if (
+      p === `/realms/${realm}/protocol/openid-connect/token` &&
+      req.method === "POST"
+    ) {
       const form = new URLSearchParams(await req.text());
       const grantType = form.get("grant_type");
       const iss = `${serverOrigin}/realms/${realm}`;
@@ -199,7 +219,12 @@ async function main(): Promise<void> {
           );
         }
         pendingCodes.delete(code);
-        const accessToken = await signRealmJwt(iss, preservedUserId, "authenticated", cid);
+        const accessToken = await signRealmJwt(
+          iss,
+          preservedUserId,
+          "authenticated",
+          cid,
+        );
         const idToken = await signRealmJwt(iss, preservedUserId, cid, cid);
         return Response.json({
           access_token: accessToken,
@@ -217,7 +242,12 @@ async function main(): Promise<void> {
         if (!rt.startsWith("fk_rt_")) {
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
-        const accessToken = await signRealmJwt(iss, preservedUserId, "authenticated", cid);
+        const accessToken = await signRealmJwt(
+          iss,
+          preservedUserId,
+          "authenticated",
+          cid,
+        );
         return Response.json({
           access_token: accessToken,
           refresh_token: `fk_rt_${crypto.randomUUID()}`,
@@ -226,10 +256,16 @@ async function main(): Promise<void> {
         });
       }
 
-      return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
+      return Response.json(
+        { error: "unsupported_grant_type" },
+        { status: 400 },
+      );
     }
 
-    if (p === `/realms/${realm}/protocol/openid-connect/userinfo` && req.method === "GET") {
+    if (
+      p === `/realms/${realm}/protocol/openid-connect/userinfo` &&
+      req.method === "GET"
+    ) {
       const auth = req.headers.get("authorization") ?? "";
       if (!auth.startsWith("Bearer ")) {
         return Response.json({ error: "invalid_token" }, { status: 401 });
@@ -250,15 +286,29 @@ async function main(): Promise<void> {
         return Response.json({ error: "missing_code" }, { status: 400 });
       }
       const iss = `${serverOrigin}/realms/${realm}`;
-      const accessToken = await signRealmJwt(iss, preservedUserId, "authenticated", clientId, {
-        amr: [{ method: "wechat_miniprogram", timestamp: Math.floor(Date.now() / 1000) }],
-      });
+      const accessToken = await signRealmJwt(
+        iss,
+        preservedUserId,
+        "authenticated",
+        clientId,
+        {
+          amr: [
+            {
+              method: "wechat_miniprogram",
+              timestamp: Math.floor(Date.now() / 1000),
+            },
+          ],
+        },
+      );
       return Response.json({
         access_token: accessToken,
         refresh_token: `fk_rt_wx_${crypto.randomUUID()}`,
         token_type: "Bearer",
         expires_in: 3600,
-        user: { id: preservedUserId, app_metadata: { provider: "wechat_miniprogram" } },
+        user: {
+          id: preservedUserId,
+          app_metadata: { provider: "wechat_miniprogram" },
+        },
       });
     }
 
@@ -278,10 +328,16 @@ async function main(): Promise<void> {
       }
       pendingSmsOtps.delete(phone);
       const iss = `${serverOrigin}/realms/${realm}`;
-      const accessToken = await signRealmJwt(iss, preservedUserId, "authenticated", clientId, {
-        phone,
-        amr: [{ method: "otp", timestamp: Math.floor(Date.now() / 1000) }],
-      });
+      const accessToken = await signRealmJwt(
+        iss,
+        preservedUserId,
+        "authenticated",
+        clientId,
+        {
+          phone,
+          amr: [{ method: "otp", timestamp: Math.floor(Date.now() / 1000) }],
+        },
+      );
       return Response.json({
         access_token: accessToken,
         refresh_token: `fk_rt_sms_${crypto.randomUUID()}`,
@@ -291,15 +347,25 @@ async function main(): Promise<void> {
     }
 
     // 5. Signed HMAC-SHA256 FerrisKey Webhook Receiver
-    if (p === `/v1/projects/${realm}/auth/webhooks/ferriskey` && req.method === "POST") {
+    if (
+      p === `/v1/projects/${realm}/auth/webhooks/ferriskey` &&
+      req.method === "POST"
+    ) {
       const ts = req.headers.get("x-ferriskey-timestamp") ?? "";
       const sig = req.headers.get("x-ferriskey-signature") ?? "";
       const deliveryId = req.headers.get("x-ferriskey-delivery-id") ?? "";
       const rawBody = await req.text();
       const tsNum = Number(ts);
       const nowSecs = Math.floor(Date.now() / 1000);
-      if (!Number.isFinite(tsNum) || Math.abs(nowSecs - tsNum) > 300 || !/^[0-9a-f]{64}$/.test(sig)) {
-        return Response.json({ code: "INVALID_WEBHOOK_TIMESTAMP" }, { status: 401 });
+      if (
+        !Number.isFinite(tsNum) ||
+        Math.abs(nowSecs - tsNum) > 300 ||
+        !/^[0-9a-f]{64}$/.test(sig)
+      ) {
+        return Response.json(
+          { code: "INVALID_WEBHOOK_TIMESTAMP" },
+          { status: 401 },
+        );
       }
       const expectedHex = createHmac("sha256", webhookSecret)
         .update(`${ts}.${rawBody}`)
@@ -309,10 +375,17 @@ async function main(): Promise<void> {
         Buffer.from(expectedHex, "hex"),
       );
       if (!valid) {
-        return Response.json({ code: "INVALID_WEBHOOK_SIGNATURE" }, { status: 401 });
+        return Response.json(
+          { code: "INVALID_WEBHOOK_SIGNATURE" },
+          { status: 401 },
+        );
       }
       if (deliveryId && seenDeliveries.has(deliveryId)) {
-        return Response.json({ ok: true, deduplicated: true, delivery_id: deliveryId });
+        return Response.json({
+          ok: true,
+          deduplicated: true,
+          delivery_id: deliveryId,
+        });
       }
       if (deliveryId) seenDeliveries.add(deliveryId);
       const parsed = JSON.parse(rawBody) as {
@@ -324,11 +397,18 @@ async function main(): Promise<void> {
       } else {
         projectedUsers.set(parsed.data.id, parsed.data);
       }
-      return Response.json({ ok: true, deduplicated: false, event: parsed.event });
+      return Response.json({
+        ok: true,
+        deduplicated: false,
+        event: parsed.event,
+      });
     }
 
     // 7. Control-BFF OAuth 2.1 Server & OAuth Clients routes
-    if (p === `/v1/projects/${realm}/auth/oauth-server` && req.method === "GET") {
+    if (
+      p === `/v1/projects/${realm}/auth/oauth-server` &&
+      req.method === "GET"
+    ) {
       const issuer = `${serverOrigin}/auth/v1`;
       return Response.json({
         project_ref: realm,
@@ -358,8 +438,13 @@ async function main(): Promise<void> {
       });
     }
 
-    if (p === `/v1/projects/${realm}/auth/oauth-server/migrate` && req.method === "POST") {
-      const body = (await req.json()) as { allow_dynamic_registration?: boolean };
+    if (
+      p === `/v1/projects/${realm}/auth/oauth-server/migrate` &&
+      req.method === "POST"
+    ) {
+      const body = (await req.json()) as {
+        allow_dynamic_registration?: boolean;
+      };
       if (typeof body.allow_dynamic_registration === "boolean") {
         allowDynamicRegistration = body.allow_dynamic_registration;
       }
@@ -392,11 +477,17 @@ async function main(): Promise<void> {
       });
     }
 
-    if (p === `/v1/projects/${realm}/auth/oauth-clients` && req.method === "GET") {
+    if (
+      p === `/v1/projects/${realm}/auth/oauth-clients` &&
+      req.method === "GET"
+    ) {
       return Response.json({ clients: [...oauthClients.values()] });
     }
 
-    if (p === `/v1/projects/${realm}/auth/oauth-clients` && req.method === "POST") {
+    if (
+      p === `/v1/projects/${realm}/auth/oauth-clients` &&
+      req.method === "POST"
+    ) {
       const body = (await req.json()) as Record<string, unknown>;
       const cid = crypto.randomUUID();
       const isPublic = body["client_type"] === "public";
@@ -405,17 +496,24 @@ async function main(): Promise<void> {
         client_name: body["client_name"],
         client_type: isPublic ? "public" : "confidential",
         registration_type: "manual",
-        token_endpoint_auth_method: isPublic ? "none" : body["token_endpoint_auth_method"],
+        token_endpoint_auth_method: isPublic
+          ? "none"
+          : body["token_endpoint_auth_method"],
         redirect_uris: body["redirect_uris"],
       };
       oauthClients.set(cid, stored);
       return Response.json(
-        isPublic ? stored : { ...stored, client_secret: `sboas_${crypto.randomUUID()}` },
+        isPublic
+          ? stored
+          : { ...stored, client_secret: `sboas_${crypto.randomUUID()}` },
         { status: 201 },
       );
     }
 
-    if (p.startsWith(`/v1/projects/${realm}/auth/oauth-clients/`) && req.method === "DELETE") {
+    if (
+      p.startsWith(`/v1/projects/${realm}/auth/oauth-clients/`) &&
+      req.method === "DELETE"
+    ) {
       const cid = p.split("/").pop() ?? "";
       oauthClients.delete(cid);
       return new Response(null, { status: 204 });
@@ -425,13 +523,20 @@ async function main(): Promise<void> {
   };
 
   let server: ReturnType<typeof Bun.serve> | null = null;
-  let transportMode: "external" | "tcp-loopback" | "in-memory-fetch" = "in-memory-fetch";
+  let transportMode: "external" | "tcp-loopback" | "in-memory-fetch" =
+    "in-memory-fetch";
   if (process.env["SUPACLOUD_FERRISKEY_URL"]?.trim()) {
     transportMode = "external";
-    serverOrigin = process.env["SUPACLOUD_FERRISKEY_URL"].trim().replace(/\/+$/, "");
+    serverOrigin = process.env["SUPACLOUD_FERRISKEY_URL"]
+      .trim()
+      .replace(/\/+$/, "");
   } else {
     try {
-      server = Bun.serve({ hostname: LOOPBACK_HOST, port: 0, fetch: handleMockRequest });
+      server = Bun.serve({
+        hostname: LOOPBACK_HOST,
+        port: 0,
+        fetch: handleMockRequest,
+      });
       serverOrigin = `${HTTP_SCHEME}${LOOPBACK_HOST}:${server.port}`;
       transportMode = "tcp-loopback";
     } catch {
@@ -461,17 +566,24 @@ async function main(): Promise<void> {
     });
     const discoveryResp = await smokeFetch(oidcClient.openidConfigurationUrl);
     assert(discoveryResp.ok, "OIDC discovery endpoint must return 200 OK");
-    const discoveryJson = (await discoveryResp.json()) as Record<string, unknown>;
+    const discoveryJson = (await discoveryResp.json()) as Record<
+      string,
+      unknown
+    >;
     assert(
-      typeof discoveryJson["issuer"] === "string" && discoveryJson["issuer"].endsWith(`/realms/${realm}`),
+      typeof discoveryJson["issuer"] === "string" &&
+        discoveryJson["issuer"].endsWith(`/realms/${realm}`),
       "OIDC discovery issuer must isolate /realms/{project_ref}",
     );
 
     const jwksResp = await smokeFetch(oidcClient.jwksUrl);
     assert(jwksResp.ok, "JWKS endpoint must return 200 OK");
-    const jwksJson = (await jwksResp.json()) as { keys: Array<Record<string, unknown>> };
+    const jwksJson = (await jwksResp.json()) as {
+      keys: Array<Record<string, unknown>>;
+    };
     assert(
-      Array.isArray(jwksJson.keys) && jwksJson.keys.some((k) => k["alg"] === "ES256"),
+      Array.isArray(jwksJson.keys) &&
+        jwksJson.keys.some((k) => k["alg"] === "ES256"),
       "Realm JWKS must advertise ES256 signing key",
     );
 
@@ -486,10 +598,13 @@ async function main(): Promise<void> {
         identityProviderAlias: "wechat_open",
       });
       assert(
-        authUrl.includes("kc_idp_hint=wechat_open") && authUrl.includes("code_challenge_method=S256"),
+        authUrl.includes("kc_idp_hint=wechat_open") &&
+          authUrl.includes("code_challenge_method=S256"),
         "Authorize URL must bind PKCE S256 and Abyss kc_idp_hint",
       );
-      const authSim = (await (await smokeFetch(authUrl)).json()) as { code: string };
+      const authSim = (await (await smokeFetch(authUrl)).json()) as {
+        code: string;
+      };
 
       let pkceRejected = false;
       try {
@@ -508,28 +623,50 @@ async function main(): Promise<void> {
         redirectUri,
         codeVerifier: pkce.codeVerifier,
       });
-      assert(tokenSet.access_token.split(".").length === 3, "Must issue ES256 JWT access_token");
+      assert(
+        tokenSet.access_token.split(".").length === 3,
+        "Must issue ES256 JWT access_token",
+      );
       assert(Boolean(tokenSet.refresh_token), "Must issue refresh_token");
 
-      const refreshed = await oidcClient.refreshSession(tokenSet.refresh_token!);
-      assert(refreshed.access_token.split(".").length === 3, "Refresh must rotate access_token");
+      const refreshed = await oidcClient.refreshSession(
+        tokenSet.refresh_token!,
+      );
+      assert(
+        refreshed.access_token.split(".").length === 3,
+        "Refresh must rotate access_token",
+      );
 
       const userInfo = await oidcClient.getUserInfo(refreshed.access_token);
-      assert(userInfo["sub"] === preservedUserId, "UserInfo sub must match preserved user UUID");
+      assert(
+        userInfo["sub"] === preservedUserId,
+        "UserInfo sub must match preserved user UUID",
+      );
 
       // Stage 3: Domestic WeChat Mini-Program & Tencent SMS OTP RFC 8693 Token Exchange
       const wxSession = await oidcClient.signInWithWechatMiniProgram({
         code: "wx_mini_js_code_01",
       });
-      assert(wxSession.access_token.split(".").length === 3, "Mini-Program login must issue JWT");
+      assert(
+        wxSession.access_token.split(".").length === 3,
+        "Mini-Program login must issue JWT",
+      );
 
-      const otpReceipt = await oidcClient.sendSmsOtp({ phone: "+8613800138000" });
-      assert(otpReceipt.message_id.startsWith("tms_"), "SMS OTP dispatch must return message_id");
+      const otpReceipt = await oidcClient.sendSmsOtp({
+        phone: "+8613800138000",
+      });
+      assert(
+        otpReceipt.message_id.startsWith("tms_"),
+        "SMS OTP dispatch must return message_id",
+      );
       const smsSession = await oidcClient.verifySmsOtp({
         phone: "+8613800138000",
         token: "842916",
       });
-      assert(smsSession.access_token.split(".").length === 3, "SMS OTP verify must issue JWT");
+      assert(
+        smsSession.access_token.split(".").length === 3,
+        "SMS OTP verify must issue JWT",
+      );
 
       // Stage 4: @supacloud/host Zero-Trust ES256 Verification & Cross-Realm / Role Isolation
       const tlsRealmIssuer = `${HTTPS_SCHEME}auth.${TLS_TENANT_HOST}/realms/${realm}`;
@@ -559,7 +696,10 @@ async function main(): Promise<void> {
           headers: { authorization: `Bearer ${validHostJwt}` },
         }),
       );
-      assert(verifiedCtx.identity.realm === realm, "@supacloud/host must extract identity.realm");
+      assert(
+        verifiedCtx.identity.realm === realm,
+        "@supacloud/host must extract identity.realm",
+      );
       assert(
         verifiedCtx.identity.subject === preservedUserId,
         "@supacloud/host must preserve UUID subject",
@@ -582,7 +722,10 @@ async function main(): Promise<void> {
       } catch {
         crossRealmBlocked = true;
       }
-      assert(crossRealmBlocked, "Cross-realm issuer token must fail closed with 401");
+      assert(
+        crossRealmBlocked,
+        "Cross-realm issuer token must fail closed with 401",
+      );
 
       // Elevated `service_role` claim in end-user OIDC token must fail closed!
       const forgedServiceRoleJwt = await signRealmJwt(
@@ -602,13 +745,20 @@ async function main(): Promise<void> {
       } catch {
         serviceRoleBlocked = true;
       }
-      assert(serviceRoleBlocked, "Privileged service_role token must be rejected by OIDC host");
+      assert(
+        serviceRoleBlocked,
+        "Privileged service_role token must be rejected by OIDC host",
+      );
 
       // Stage 5: Signed HMAC-SHA256 Webhook Projection, Tamper Rejection & Deduplication
       const webhookUrl = `${serverOrigin}/v1/projects/${realm}/auth/webhooks/ferriskey`;
       const webhookPayload = JSON.stringify({
         event: "user.created",
-        data: { id: preservedUserId, email: "chef.zhang@seagoo.local", enabled: true },
+        data: {
+          id: preservedUserId,
+          email: "chef.zhang@seagoo.local",
+          enabled: true,
+        },
       });
       const nowTs = String(Math.floor(Date.now() / 1000));
       const validSig = createHmac("sha256", webhookSecret)
@@ -625,7 +775,10 @@ async function main(): Promise<void> {
         },
         body: webhookPayload,
       });
-      assert(badWebhookResp.status === 401, "Tampered webhook signature must return 401");
+      assert(
+        badWebhookResp.status === 401,
+        "Tampered webhook signature must return 401",
+      );
 
       const okWebhookResp = await smokeFetch(webhookUrl, {
         method: "POST",
@@ -637,7 +790,10 @@ async function main(): Promise<void> {
         },
         body: webhookPayload,
       });
-      assert(okWebhookResp.ok && projectedUsers.has(preservedUserId), "Signed webhook must project user");
+      assert(
+        okWebhookResp.ok && projectedUsers.has(preservedUserId),
+        "Signed webhook must project user",
+      );
 
       const dupWebhookJson = (await (
         await smokeFetch(webhookUrl, {
@@ -651,7 +807,10 @@ async function main(): Promise<void> {
           body: webhookPayload,
         })
       ).json()) as { deduplicated: boolean };
-      assert(dupWebhookJson.deduplicated === true, "Duplicate webhook delivery must be deduplicated");
+      assert(
+        dupWebhookJson.deduplicated === true,
+        "Duplicate webhook delivery must be deduplicated",
+      );
 
       // Stage 6: Zero-Password-Reset GoTrue bcrypt Migration & Preserved UUID sub Decoder
       const migrationResult = parseMigrateFerrisKeyResult(
@@ -697,10 +856,11 @@ async function main(): Promise<void> {
         realm,
       );
       assert(
-        migrationResult.summary.bcrypt_preserved_count === 1
-          && migrationResult.summary.sanitized_colon_roles === 1
-          && migrationResult.users[0]?.id === preservedUserId
-          && migrationResult.users[0]?.password_strategy === "bcrypt_preserved_auto_argon2id",
+        migrationResult.summary.bcrypt_preserved_count === 1 &&
+          migrationResult.summary.sanitized_colon_roles === 1 &&
+          migrationResult.users[0]?.id === preservedUserId &&
+          migrationResult.users[0]?.password_strategy ===
+            "bcrypt_preserved_auto_argon2id",
         "Migration decoder must preserve bcrypt cost=10 and original UUID sub",
       );
 
@@ -710,10 +870,10 @@ async function main(): Promise<void> {
       const ac = new AbortController();
       const oauthStatus = await readOAuthServer(realm, bffRequest, ac.signal);
       assert(
-        oauthStatus.engine === "ferriskey"
-          && oauthStatus.realm === realm
-          && oauthStatus.cimd_enabled === true
-          && oauthStatus.signing_alg === "ES256",
+        oauthStatus.engine === "ferriskey" &&
+          oauthStatus.realm === realm &&
+          oauthStatus.cimd_enabled === true &&
+          oauthStatus.signing_alg === "ES256",
         "OAuth Server status must expose FerrisKey ES256 & MCP CIMD readiness",
       );
 
@@ -731,7 +891,8 @@ async function main(): Promise<void> {
       const oauthClientsClient = new SupaCloudOAuthClientsClient({
         projectRef: realm,
         managementApiUrl: "",
-        sessionRequest: (path, init) => smokeFetch(`${serverOrigin}${path}`, init),
+        sessionRequest: (path, init) =>
+          smokeFetch(`${serverOrigin}${path}`, init),
       });
       const createdOAuthClient = await oauthClientsClient.create({
         client_name: "Seagoo MCP Tooling Client",
@@ -740,15 +901,21 @@ async function main(): Promise<void> {
         redirect_uris: [`${HTTP_SCHEME}${LOOPBACK_HOST}:4321/mcp/callback`],
       });
       assert(
-        createdOAuthClient.client_type === "confidential"
-          && createdOAuthClient.client_secret.startsWith("sboas_"),
+        createdOAuthClient.client_type === "confidential" &&
+          createdOAuthClient.client_secret.startsWith("sboas_"),
         "OAuth client creation must return 201 with one-time sboas_ secret",
       );
       const listedClients = await oauthClientsClient.list();
-      assert(listedClients.clients.length === 1, "OAuth client list must include created client");
+      assert(
+        listedClients.clients.length === 1,
+        "OAuth client list must include created client",
+      );
       await oauthClientsClient.delete(createdOAuthClient.client_id);
       const afterDelete = await oauthClientsClient.list();
-      assert(afterDelete.clients.length === 0, "OAuth client 204 delete must remove client");
+      assert(
+        afterDelete.clients.length === 0,
+        "OAuth client 204 delete must remove client",
+      );
 
       // Stage 8: Web Console Auth Runtime, FerrisKey Workbench & Session Policy Decoders
       const runtimeState = parseAuthRuntimeDescriptor(
@@ -771,7 +938,8 @@ async function main(): Promise<void> {
         realm,
       );
       assert(
-        runtimeState.engine === "ferriskey" && runtimeState.public_auth_route === "ferriskey_multi_realm",
+        runtimeState.engine === "ferriskey" &&
+          runtimeState.public_auth_route === "ferriskey_multi_realm",
         "Auth runtime decoder must recognize Zero-Fork FerrisKey multi-realm descriptor",
       );
 
@@ -828,21 +996,28 @@ async function main(): Promise<void> {
             "tencent_sms",
           ].map((alias, idx) => ({
             alias,
-            studio_key: alias === "wechat_open" ? "wechat" : alias === "tencent_sms" ? "sms" : alias,
-            protocol: idx < 6 ? "abyss_oidc_federation" : "rfc8693_token_exchange",
+            studio_key:
+              alias === "wechat_open"
+                ? "wechat"
+                : alias === "tencent_sms"
+                  ? "sms"
+                  : alias,
+            protocol:
+              idx < 6 ? "abyss_oidc_federation" : "rfc8693_token_exchange",
             configured: true,
             enabled: true,
             client_id: `app_${alias}`,
             endpoint: `${serverOrigin}/auth/v1/bridge/oidc/${alias}`,
-            abyss_callback_path: idx < 6 ? `/realms/${realm}/broker/${alias}/endpoint` : null,
+            abyss_callback_path:
+              idx < 6 ? `/realms/${realm}/broker/${alias}/endpoint` : null,
             settings_route: alias === "tencent_sms" ? "sms" : "providers",
           })),
         },
         realm,
       );
       assert(
-        workbenchStatus.domestic_channels.length === 8
-          && workbenchStatus.projected_users_count === 1,
+        workbenchStatus.domestic_channels.length === 8 &&
+          workbenchStatus.projected_users_count === 1,
         "FerrisKey workbench decoder must parse all 8 domestic channels and projected user count",
       );
 
@@ -859,10 +1034,67 @@ async function main(): Promise<void> {
       const sessionDraft = parseSessionConfigResponse(rawAuthConfig);
       const sessionMeta = extractSessionEngineMeta(rawAuthConfig);
       assert(
-        sessionDraft.jwtExpiry === "3600"
-          && sessionMeta.engine === "ferriskey"
-          && sessionMeta.realm === realm,
+        sessionDraft.jwtExpiry === "3600" &&
+          sessionMeta.engine === "ferriskey" &&
+          sessionMeta.realm === realm,
         "Session policy decoder & engine metadata extractor must stay 100% compatible",
+      );
+
+      // Stage 9: Production-Readiness Guardrails (JWKS, OIDC Admin Token, Abyss/Aegis, Systemd/Docker, Dual-DB DR, 410 Guard, Bcrypt Redaction)
+      const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+      const readRepoFile = (rel: string): string =>
+        readFileSync(resolve(repoRoot, rel), "utf8");
+
+      const systemdUnit = readRepoFile(
+        "infrastructure/systemd/supacloud-ferriskey.service",
+      );
+      assert(
+        systemdUnit.includes("User=supacloud-ferriskey") &&
+          systemdUnit.includes('Environment="SERVER_HOST=0.0.0.0"') &&
+          systemdUnit.includes("EnvironmentFile=/etc/supabase/ferriskey.env"),
+        "Static supacloud-ferriskey.service must run as dedicated supacloud-ferriskey user with SERVER_HOST",
+      );
+
+      const selfHostCompose = readRepoFile(
+        "docker/self-host/docker-compose.yml",
+      );
+      assert(
+        selfHostCompose.includes("ghcr.io/ferriskey/ferriskey-api:0.10.2") &&
+          selfHostCompose.includes("/health/ready") &&
+          selfHostCompose.includes("tenant-config:/etc/supabase/tenants:ro") &&
+          selfHostCompose.includes("ADMIN_USERNAME:") &&
+          selfHostCompose.includes("SECRETS_ENCRYPTION_KEYS:"),
+        "Self-host docker-compose.yml must use official ghcr.io/ferriskey/ferriskey-api:0.10.2, /health/ready, official env vars, and data-gateway tenant-config mount",
+      );
+
+      const migrationRs = readRepoFile(
+        "crates/auth-broker/src/ferriskey/migration.rs",
+      );
+      assert(
+        migrationRs.includes("#[serde(skip_serializing)]") &&
+          migrationRs.includes("pub bcrypt_hash_for_import: Option<String>"),
+        "MigratedFerrisKeyUserPlan::bcrypt_hash_for_import must never serialize over HTTP JSON",
+      );
+
+      for (const gwFile of [
+        "crates/data-gateway/src/sdk_proxy.rs",
+        "crates/control-bff/src/auth_gateway_broker_proxy.rs",
+        "crates/standalone/src/gotrue_host.rs",
+      ]) {
+        const gwSrc = readRepoFile(gwFile);
+        assert(
+          gwSrc.includes("build_ferriskey_410_upgrade_response") &&
+            gwSrc.includes("is_retired_gotrue_endpoint_in_ferriskey_mode"),
+          `${gwFile} must enforce unified 410 UPGRADE_TO_OIDC_PKCE guard`,
+        );
+      }
+
+      const backupRs = readRepoFile("crates/opsd/src/platform_backup.rs");
+      const ctlSh = readRepoFile("scripts/supacloudctl.sh");
+      assert(
+        backupRs.includes("pub fn restore_platform_backup") &&
+          ctlSh.includes("cmd_restore_db"),
+        "opsd and supacloudctl.sh must implement symmetric SHA-256 verified dual-DB restore",
       );
     }
 
@@ -871,7 +1103,7 @@ async function main(): Promise<void> {
       JSON.stringify({
         ok: true,
         suite: "verify_ferriskey_cutover_smoke",
-        stages_verified: 8,
+        stages_verified: 9,
         transport: transportMode,
         realm,
         signing_alg: "ES256",

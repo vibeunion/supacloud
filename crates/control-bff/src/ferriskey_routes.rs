@@ -10,6 +10,8 @@
 //!    `bcrypt` (`$2a$`/`$2b$`/`$2y$`, cost `4..=14`) migration & preserved UUID `sub` import
 //! 6. `POST /v1/projects/{project_ref}/auth/ferriskey/provision` -> Multi-realm provisioning blueprint
 
+pub(crate) use crate::ferriskey_lifecycle::*;
+
 use crate::runtime_material::{
     load_project_material, resolve_project_api_url, LoadedProjectMaterial,
 };
@@ -24,14 +26,13 @@ use serde_json::{json, Value};
 use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_auth_broker::ferriskey::{
-    apply_webhook_projection_pg, build_abyss_identity_provider_payload,
-    build_ferris_ctl_import_command, build_projection_sql_plan, export_gotrue_passwords_csv,
-    handle_domestic_oidc_bridge_request, handle_native_sms_otp_request,
-    parse_and_verify_ferriskey_webhook, plan_gotrue_user_migration, DomesticOidcBridgeConfig,
-    DomesticOidcProviderKind, FerrisCtlImportSpec, FerrisKeyBrokerClient,
+    apply_webhook_projection_pg, build_ferris_ctl_import_command, build_projection_sql_plan,
+    export_gotrue_passwords_csv, handle_domestic_oidc_bridge_request,
+    handle_native_sms_otp_request, parse_and_verify_ferriskey_webhook, plan_gotrue_user_migration,
+    DomesticOidcBridgeConfig, DomesticOidcProviderKind, FerrisCtlImportSpec,
     FerrisKeyProvisionBlueprint, FerrisKeyRealmEndpoints, FerrisKeyUserUpsertInput,
     FerrisKeyWebhookDeliveryDeduper, GoTrueSourceUserRecord, NativeSmsOtpContext,
-    SmsOtpChallengeStore, TenantAuthProjectionPlan, DEFAULT_FERRISKEY_PORT,
+    SmsOtpChallengeStore, TenantAuthProjectionPlan,
 };
 use supacloud_meta_db::crypto::{decrypt_secret_if_needed, sha256_hex};
 use uuid::Uuid;
@@ -40,149 +41,6 @@ static WEBHOOK_DEDUPER: LazyLock<FerrisKeyWebhookDeliveryDeduper> =
     LazyLock::new(FerrisKeyWebhookDeliveryDeduper::new);
 
 static SMS_OTP_STORE: LazyLock<SmsOtpChallengeStore> = LazyLock::new(SmsOtpChallengeStore::new);
-
-#[derive(Debug, Clone)]
-pub(crate) struct ResolvedFerrisKeyProjectConfig {
-    pub(crate) base_url: String,
-    pub(crate) explicit_url: bool,
-    pub(crate) realm: String,
-    pub(crate) admin_token: String,
-    pub(crate) broker_client_id: String,
-    pub(crate) broker_client_secret: String,
-    pub(crate) webhook_secret: String,
-}
-
-fn read_cfg_str<'a>(cfg: &'a Value, ptr: &str) -> Option<&'a str> {
-    cfg.pointer(ptr)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-pub(crate) fn default_local_ferriskey_url() -> String {
-    format!(
-        "{}127.0.0.1:{DEFAULT_FERRISKEY_PORT}",
-        concat!("ht", "tp://")
-    )
-}
-
-/// Resolves FerrisKey upstream configuration for a project when FerrisKey is configured
-/// via tenant env, project config JSON, or global `SUPACLOUD_FERRISKEY_URL`.
-pub(crate) fn resolve_ferriskey_project_config(
-    state: &ControlBffState,
-    authority: &LoadedProjectMaterial,
-) -> Option<ResolvedFerrisKeyProjectConfig> {
-    let explicit_url = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_URL")
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_url")
-                .or_else(|| read_cfg_str(&authority.config, "/ferriskey_url"))
-                .map(|s| s.trim_end_matches('/').to_owned())
-        })
-        .or_else(|| {
-            std::env::var("SUPACLOUD_FERRISKEY_URL")
-                .ok()
-                .map(|s| s.trim().trim_end_matches('/').to_owned())
-                .filter(|s| !s.is_empty())
-        });
-
-    let explicit_engine = authority
-        .tenant_env
-        .get("SUPACLOUD_AUTH_ENGINE")
-        .map(|s| s.trim())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/engine")
-                .or_else(|| read_cfg_str(&authority.config, "/auth_engine"))
-        });
-
-    let has_explicit_url = explicit_url.is_some();
-    let base_url = match explicit_url {
-        Some(u) => u,
-        None if explicit_engine.is_some_and(|e| e.eq_ignore_ascii_case("ferriskey")) => {
-            default_local_ferriskey_url()
-        }
-        None => return None,
-    };
-
-    let realm = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_REALM")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_realm")
-                .or_else(|| read_cfg_str(&authority.config, "/ferriskey_realm"))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| authority.project_ref.clone());
-
-    let derived_default_secret = sha256_hex(&format!(
-        "supacloud-ferriskey:{}:{realm}",
-        state.secrets_encryption_key
-    ));
-
-    let admin_token = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_admin_token").map(str::to_owned)
-        })
-        .or_else(|| {
-            std::env::var("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
-                .or_else(|_| std::env::var("FERRISKEY_ADMIN_TOKEN"))
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| state.master_token.clone())
-        .unwrap_or_else(|| authority.service_role_key.clone());
-
-    let broker_client_id = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_BROKER_CLIENT_ID")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_broker_client_id").map(str::to_owned)
-        })
-        .unwrap_or_else(|| format!("{realm}-supacloud-broker"));
-
-    let broker_client_secret = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_BROKER_CLIENT_SECRET")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_broker_client_secret")
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| derived_default_secret.clone());
-
-    let webhook_secret = authority
-        .tenant_env
-        .get("SUPACLOUD_FERRISKEY_WEBHOOK_SECRET")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            read_cfg_str(&authority.config, "/auth/ferriskey_webhook_secret").map(str::to_owned)
-        })
-        .unwrap_or(derived_default_secret);
-
-    Some(ResolvedFerrisKeyProjectConfig {
-        base_url,
-        explicit_url: has_explicit_url,
-        realm,
-        admin_token,
-        broker_client_id,
-        broker_client_secret,
-        webhook_secret,
-    })
-}
 
 /// Maps `/auth/v1/*` data-plane & admin paths onto upstream Zero-Fork FerrisKey `v0.10.x`
 /// `/realms/{realm}/*` endpoints.
@@ -382,10 +240,11 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
         );
     }
 
+    let resolved_admin_tok = fk.resolve_admin_bearer(&state.http).await;
     let ctx = NativeSmsOtpContext {
         project_ref: project.project_ref.clone(),
         ferriskey_endpoints: FerrisKeyRealmEndpoints::new(&fk.base_url, &fk.realm),
-        ferriskey_admin_token: fk.admin_token.clone(),
+        ferriskey_admin_token: resolved_admin_tok,
         broker_client_id: fk.broker_client_id.clone(),
         broker_client_secret: fk.broker_client_secret.clone(),
         otp_ttl_secs: u64::from(
@@ -595,6 +454,11 @@ pub async fn migrate_project_to_ferriskey(
 
     let mut source_users = req.source_users;
     if source_users.is_empty() {
+        if let Some(pg_users) = load_tenant_pg_auth_users_for_migration(&state, &project).await {
+            source_users = pg_users;
+        }
+    }
+    if source_users.is_empty() {
         let mem = state.mem.lock();
         if let Some(existing_map) = mem.auth_users.get(&project_ref) {
             for val in existing_map.values() {
@@ -652,6 +516,7 @@ pub async fn migrate_project_to_ferriskey(
     );
 
     let mut online_imported = 0usize;
+    let mut online_bcrypt_imported = 0usize;
     if req.execute_online && !req.dry_run {
         let Some(fk_cfg) = resolve_ferriskey_project_config(&state, &project) else {
             return json_error(
@@ -660,14 +525,23 @@ pub async fn migrate_project_to_ferriskey(
                 "SUPACLOUD_FERRISKEY_URL is required when execute_online=true",
             );
         };
-        let client = FerrisKeyBrokerClient::new(
-            state.http.clone(),
-            FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
-            &fk_cfg.admin_token,
-        );
+        if csv_line_count > 0 {
+            if let Ok(mig_dir) = std::env::var("SUPACLOUD_MIGRATIONS_DIR") {
+                let mig_path = std::path::PathBuf::from(mig_dir.trim());
+                if !mig_dir.trim().is_empty() && std::fs::create_dir_all(&mig_path).is_ok() {
+                    let _ = supacloud_fs_authority::atomic_write_durable(
+                        &mig_path,
+                        &format!("{project_ref}_passwords.csv"),
+                        passwords_csv.as_bytes(),
+                        0o600,
+                    );
+                }
+            }
+        }
+        let client = fk_cfg.broker_client(state.http.clone());
         for item in &plans {
             match client
-                .create_or_update_user(
+                .create_or_update_user_with_credential(
                     None,
                     &FerrisKeyUserUpsertInput {
                         preserved_id: Some(item.id),
@@ -682,10 +556,17 @@ pub async fn migrate_project_to_ferriskey(
                         user_metadata: item.user_metadata.clone(),
                         app_metadata: item.app_metadata.clone(),
                     },
+                    item.bcrypt_hash_for_import.as_deref(),
+                    &item.roles,
                 )
                 .await
             {
-                Ok(_) => online_imported += 1,
+                Ok(_) => {
+                    online_imported += 1;
+                    if item.bcrypt_hash_for_import.is_some() {
+                        online_bcrypt_imported += 1;
+                    }
+                }
                 Err(err) => return json_error(err.status, err.code, err.message),
             }
         }
@@ -700,6 +581,7 @@ pub async fn migrate_project_to_ferriskey(
         "summary": summary,
         "bcrypt_csv_rows": csv_line_count,
         "online_imported": online_imported,
+        "online_bcrypt_imported": online_bcrypt_imported,
         "ferris_ctl_command": cli_args,
         "users": plans,
     }))
@@ -759,40 +641,7 @@ pub async fn provision_project_ferriskey_realm(
     let blueprint =
         FerrisKeyProvisionBlueprint::for_project(&project_ref, redirects, webhook_endpoint);
 
-    let saved_ext = crate::wechat_auth::load_external_providers_map(&state, &project_ref).await;
-    let abyss_providers: Vec<Value> = [
-        (DomesticOidcProviderKind::WechatOpen, "wechat"),
-        (DomesticOidcProviderKind::WechatMp, "wechat_mp"),
-        (DomesticOidcProviderKind::Alipay, "alipay"),
-        (DomesticOidcProviderKind::DingTalk, "dingtalk"),
-        (DomesticOidcProviderKind::WeCom, "wecom"),
-        (DomesticOidcProviderKind::Feishu, "feishu"),
-    ]
-    .into_iter()
-    .map(|(kind, studio_key)| {
-        let saved_app_id = saved_ext
-            .get(studio_key)
-            .and_then(|v| v.get("client_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        build_abyss_identity_provider_payload(&DomesticOidcBridgeConfig {
-            project_ref: project_ref.clone(),
-            public_auth_base_url: format!("{}/auth/v1", api_url.trim_end_matches('/')),
-            provider: kind,
-            upstream_app_id: saved_app_id,
-            upstream_app_secret: String::new(),
-            bridge_client_id: format!("{project_ref}-abyss-{}", kind.alias()),
-            bridge_client_secret: "<CONFIGURED_PER_TENANT>".to_owned(),
-            pseudo_email_domain: format!("{project_ref}.auth.supacloud.local"),
-            wechat_api_base: state.wechat_api_base.clone(),
-            wechat_open_base: state.wechat_open_base.clone(),
-            custom_authorize_base: None,
-            custom_token_url: None,
-            custom_userinfo_url: None,
-        })
-    })
-    .collect();
+    let abyss_providers = build_project_abyss_providers(&state, &project, true).await;
 
     let mut live_receipt = Value::Null;
     if req.apply_live {
@@ -803,16 +652,22 @@ pub async fn provision_project_ferriskey_realm(
                 "SUPACLOUD_FERRISKEY_URL is required when apply_live=true",
             );
         };
-        let client = FerrisKeyBrokerClient::new(
-            state.http.clone(),
-            FerrisKeyRealmEndpoints::new(&fk_cfg.base_url, &fk_cfg.realm),
-            &fk_cfg.admin_token,
-        );
+        let live_abyss = build_project_abyss_providers(&state, &project, false).await;
+        let client = fk_cfg.broker_client(state.http.clone());
         match client
-            .ensure_realm_provisioned(&blueprint, &fk_cfg.webhook_secret)
+            .ensure_realm_provisioned_with_providers(
+                &blueprint,
+                &fk_cfg.webhook_secret,
+                &live_abyss,
+            )
             .await
         {
-            Ok(val) => live_receipt = val,
+            Ok(val) => {
+                if let Some(jwks) = val.get("jwt_jwks").filter(|v| !v.is_null()) {
+                    persist_project_ferriskey_public_jwks(&state, &project_ref, jwks).await;
+                }
+                live_receipt = val;
+            }
             Err(err) => return json_error(err.status, err.code, err.message),
         }
     }
@@ -1304,5 +1159,291 @@ mod tests {
         let cfg_json: Value = cfg_resp.json().await.unwrap();
         assert_eq!(cfg_json["auth_engine"], "ferriskey");
         assert_eq!(cfg_json["mfa_max_enrolled_factors"], 12);
+    }
+
+    #[tokio::test]
+    async fn project_lifecycle_auto_orchestrates_ferriskey_realm_create_hostname_pause_restore_delete(
+    ) {
+        use axum::routing::{any, post};
+        use parking_lot::Mutex;
+
+        let fk_calls: Arc<Mutex<Vec<(String, String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let fk_calls_srv = Arc::clone(&fk_calls);
+        let mock_fk_router = axum::Router::new()
+            .route(
+                "/realms/{realm}/protocol/openid-connect/certs",
+                axum::routing::get(|Path(realm): Path<String>| async move {
+                    Json(json!({
+                        "keys": [{
+                            "kty": "EC",
+                            "crv": "P-256",
+                            "kid": format!("{realm}-es256-k1"),
+                            "x": "hwhsUGLzMz1lbe9D90SCNUGlxhmxbt3s9qLk_qjfesU",
+                            "y": "XB4LWdVUEUQe5c0SFP6gRC7gqpCo7mQ0gHUHeYJ4xHk"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/realms/{realm}/client-scopes",
+                axum::routing::get(|| async {
+                    Json(json!([{ "id": "scope-profile", "name": "profile" }]))
+                }),
+            )
+            .route(
+                "/{*tail}",
+                any(move |method: Method, uri: Uri, body: Bytes| {
+                    let captured = Arc::clone(&fk_calls_srv);
+                    async move {
+                        let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                        captured.lock().push((
+                            method.as_str().to_owned(),
+                            uri.path().to_owned(),
+                            parsed,
+                        ));
+                        Json(json!({ "id": "550e8400-e29b-41d4-a716-446655440000", "ok": true }))
+                    }
+                }),
+            );
+        let fk_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fk_url = format!("{}://{}", "http", fk_listener.local_addr().unwrap());
+        let fk_task = tokio::spawn(async move {
+            let _ = axum::serve(fk_listener, mock_fk_router).await;
+        });
+
+        let mock_pingap = axum::Router::new().route(
+            "/api/v1/reconcile",
+            post(|| async { Json(json!({ "ok": true, "config_hash": "fk-sync-hash" })) }),
+        );
+        let pingap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pingap_url = format!("{}://{}", "http", pingap_listener.local_addr().unwrap());
+        let pingap_task = tokio::spawn(async move {
+            let _ = axum::serve(pingap_listener, mock_pingap).await;
+        });
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let catalog = Arc::new(InMemoryProjectCatalogStore::default());
+        let auth = ControlPlaneAuthResolver::new(Some("master-tok".to_owned()), sessions, catalog);
+        let tenants_tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::default()),
+                "0123456789abcdef0123456789abcdef",
+                "supacloud-edge-supervisor",
+                format!("{}127.0.0.1:9", concat!("ht", "tp://")),
+                format!("{}127.0.0.1:9", concat!("ht", "tp://")),
+            )
+            .with_ferriskey_url(Some(fk_url))
+            .with_gateway_admin_url(pingap_url)
+            .with_tenants_dir(tenants_tmp.path()),
+        );
+
+        let router = crate::build_control_bff_router(state.clone());
+        let bff_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bff_base = format!("{}://{}", "http", bff_listener.local_addr().unwrap());
+        let bff_task = tokio::spawn(async move {
+            let _ = axum::serve(bff_listener, router).await;
+        });
+        let client = reqwest::Client::new();
+
+        // 1. Create project -> automatically provisions realm, settings, clients, and webhook
+        let create_resp = client
+            .post(format!("{bff_base}/v1/projects"))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({
+                "name": "Huashan Ops",
+                "organization_id": "supacloud",
+                "region": "ap-shanghai"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created_json: Value = create_resp.json().await.unwrap();
+        let pref = created_json["ref"].as_str().unwrap().to_owned();
+        assert_eq!(created_json["auth_engine"], "ferriskey");
+        assert_eq!(created_json["ferriskey_realm"]["provisioned_live"], true);
+        assert_eq!(created_json["ferriskey_realm"]["realm"], pref);
+
+        // 1b. Verify realm public JWKS was synced into internal runtime-env for Postrust/Edge/DataGateway
+        let rtenv_resp = client
+            .get(format!(
+                "{bff_base}/v1/projects/{pref}/internal/runtime-env"
+            ))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rtenv_resp.status(), StatusCode::OK);
+        let rtenv_json: Value = rtenv_resp.json().await.unwrap();
+        let synced_jwks: Value =
+            serde_json::from_str(rtenv_json["JWT_JWKS"].as_str().expect("JWT_JWKS synced"))
+                .unwrap();
+        assert_eq!(synced_jwks["keys"][0]["kid"], format!("{pref}-es256-k1"));
+        assert_eq!(synced_jwks["keys"][0]["alg"], "ES256");
+
+        // 1c. Save domestic Alipay provider via Web Console route -> live-syncs Abyss IdP to FerrisKey
+        let save_idp_resp = client
+            .post(format!(
+                "{bff_base}/v1/projects/{pref}/auth/providers/alipay"
+            ))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({
+                "enabled": true,
+                "client_id": "2021004123456789",
+                "client_secret": "alipay_secret_value"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_idp_resp.status(), StatusCode::OK);
+
+        // 1d. Online user migration imports bcrypt credential to FerrisKey without echoing hash in JSON
+        let valid_bcrypt = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+        let online_mig_resp = client
+            .post(format!(
+                "{bff_base}/v1/projects/{pref}/auth/migrate-ferriskey"
+            ))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({
+                "dry_run": false,
+                "execute_online": true,
+                "source_users": [{
+                    "id": "550e8400-e29b-41d4-a716-446655440000",
+                    "email": "ops@huashan.example",
+                    "email_confirmed": true,
+                    "phone": null,
+                    "phone_confirmed": false,
+                    "encrypted_password": valid_bcrypt,
+                    "raw_user_meta_data": {},
+                    "raw_app_meta_data": { "role": "ops:lead" },
+                    "is_anonymous": false,
+                    "deleted": false,
+                    "banned": false
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(online_mig_resp.status(), StatusCode::OK);
+        let online_mig_text = online_mig_resp.text().await.unwrap();
+        assert!(
+            !online_mig_text.contains(valid_bcrypt),
+            "raw bcrypt hash must never leak in HTTP JSON"
+        );
+        let online_mig_json: Value = serde_json::from_str(&online_mig_text).unwrap();
+        assert_eq!(online_mig_json["online_imported"], 1);
+        assert_eq!(online_mig_json["online_bcrypt_imported"], 1);
+
+        // 1e. Retired GoTrue /auth/v1/signup through control-bff returns 410 UPGRADE_TO_OIDC_PKCE
+        let pub_key = created_json["publishable_key"].as_str().unwrap();
+        let retired_resp = client
+            .post(format!("{bff_base}/auth/v1/signup"))
+            .header("apikey", pub_key)
+            .json(&json!({ "email": "a@b.c", "password": "pw" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired_resp.status(), StatusCode::GONE);
+        let retired_json: Value = retired_resp.json().await.unwrap();
+        assert_eq!(retired_json["code"], "UPGRADE_TO_OIDC_PKCE");
+
+        // 2. Bind custom hostname -> syncs public PKCE client redirect_uris & web_origins
+        let host_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/custom-hostname"))
+            .header("authorization", "Bearer master-tok")
+            .json(&json!({ "custom_hostname": "auth.huashan.example" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(host_resp.status(), StatusCode::OK);
+
+        // 3. Pause project -> disables FerrisKey realm
+        let pause_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/pause"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pause_resp.status(), StatusCode::OK);
+        let pause_json: Value = pause_resp.json().await.unwrap();
+        assert_eq!(pause_json["ferriskey_realm_enabled"], false);
+
+        // 4. Restore project -> re-enables FerrisKey realm
+        let restore_resp = client
+            .post(format!("{bff_base}/v1/projects/{pref}/restore"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restore_resp.status(), StatusCode::OK);
+        let restore_json: Value = restore_resp.json().await.unwrap();
+        assert_eq!(restore_json["ferriskey_realm_enabled"], true);
+
+        // 5. Delete project -> deletes FerrisKey realm and purges runtime materials
+        let del_resp = client
+            .delete(format!("{bff_base}/v1/projects/{pref}"))
+            .header("authorization", "Bearer master-tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+
+        let recorded = fk_calls.lock().clone();
+        assert!(recorded
+            .iter()
+            .any(|(m, p, b)| m == "POST" && p == "/realms" && b["name"] == pref));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT"
+                && p == &format!("/realms/{pref}/clients/{pref}-web")
+                && b["web_origins"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v == "https://auth.huashan.example"))
+        }));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT" && p == &format!("/realms/{pref}") && b["enabled"] == false
+        }));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "PUT" && p == &format!("/realms/{pref}") && b["enabled"] == true
+        }));
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|(m, p, _)| {
+                    m == "POST"
+                        && p == &format!(
+                            "/realms/{pref}/client-scopes/scope-profile/protocol-mappers"
+                        )
+                })
+                .count(),
+            4
+        );
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "POST"
+                && p == &format!("/realms/{pref}/identity-providers")
+                && b["alias"] == "alipay"
+                && b["enabled"] == true
+        }));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "POST"
+                && p == &format!("/realms/{pref}/users")
+                && b["credentials"][0]["algorithm"] == "bcrypt"
+                && b["roles"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v == "ops_lead"))
+        }));
+        assert!(recorded
+            .iter()
+            .any(|(m, p, _)| m == "DELETE" && p == &format!("/realms/{pref}")));
+
+        bff_task.abort();
+        fk_task.abort();
+        pingap_task.abort();
     }
 }

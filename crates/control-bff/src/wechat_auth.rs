@@ -228,6 +228,8 @@ pub(crate) async fn persist_non_wechat_oauth_provider(
         }
     }
 
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(state, project_ref)
+        .await;
     Ok(stored)
 }
 
@@ -280,7 +282,17 @@ pub async fn post_auth_wechat_handler(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    wechat::post_auth_wechat(state, project_ref, method, uri, headers, payload).await
+    let st_clone = Arc::clone(&state);
+    let pref_clone = project_ref.clone();
+    let resp = wechat::post_auth_wechat(state, project_ref, method, uri, headers, payload).await;
+    if resp.status().is_success() {
+        let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(
+            &st_clone,
+            &pref_clone,
+        )
+        .await;
+    }
+    resp
 }
 
 pub async fn post_auth_wechat_miniprogram_handler(
@@ -302,7 +314,18 @@ pub async fn post_auth_wechat_open_handler(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    wechat::post_auth_wechat_open(state, project_ref, method, uri, headers, payload).await
+    let st_clone = Arc::clone(&state);
+    let pref_clone = project_ref.clone();
+    let resp =
+        wechat::post_auth_wechat_open(state, project_ref, method, uri, headers, payload).await;
+    if resp.status().is_success() {
+        let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(
+            &st_clone,
+            &pref_clone,
+        )
+        .await;
+    }
+    resp
 }
 
 pub async fn post_auth_wechat_mp_handler(
@@ -313,7 +336,17 @@ pub async fn post_auth_wechat_mp_handler(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    wechat::post_auth_wechat_mp(state, project_ref, method, uri, headers, payload).await
+    let st_clone = Arc::clone(&state);
+    let pref_clone = project_ref.clone();
+    let resp = wechat::post_auth_wechat_mp(state, project_ref, method, uri, headers, payload).await;
+    if resp.status().is_success() {
+        let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(
+            &st_clone,
+            &pref_clone,
+        )
+        .await;
+    }
+    resp
 }
 
 pub async fn build_studio_providers_response(

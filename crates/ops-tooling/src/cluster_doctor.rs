@@ -102,6 +102,103 @@ pub fn evaluate_mesh_secret_policy(
     }
 }
 
+/// Evaluates cluster-wide Zero-Fork FerrisKey IAM key consistency (FERRISKEY_MASTER_KEY,
+/// SUPACLOUD_FERRISKEY_WEBHOOK_SECRET, and isolated supacloud_iam PostgreSQL database).
+pub fn evaluate_ferriskey_cluster_iam_policy(
+    auth_engine: Option<&str>,
+    master_key: Option<&str>,
+    webhook_secret: Option<&str>,
+    iam_db_present: bool,
+) -> HealthReport {
+    let engine = auth_engine
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ferriskey");
+    if !engine.eq_ignore_ascii_case("ferriskey") {
+        return HealthReport {
+            component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!("Legacy auth engine '{engine}' active; FerrisKey multi-realm disabled"),
+            recommendation: Some(
+                "Set SUPACLOUD_AUTH_ENGINE=ferriskey across all cluster nodes to converge on Zero-Fork OIDC 2.1."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    if !iam_db_present {
+        return HealthReport {
+            component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+            status: "ERROR".to_owned(),
+            message: "Isolated 'supacloud_iam' PostgreSQL database is missing on cluster primary"
+                .to_owned(),
+            recommendation: Some(
+                "Bootstrap supacloud_iam with 'REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC' before starting FerrisKey nodes."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let Some(mk) = master_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return HealthReport {
+            component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+            status: "ERROR".to_owned(),
+            message: "FERRISKEY_MASTER_KEY is missing on this cluster node".to_owned(),
+            recommendation: Some(
+                "Distribute an identical 64-hex FERRISKEY_MASTER_KEY across all nodes running supacloud-ferriskey."
+                    .to_owned(),
+            ),
+        };
+    };
+
+    if mk.len() < 32 {
+        return HealthReport {
+            component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "FERRISKEY_MASTER_KEY ({}) is shorter than 32 chars ({} chars)",
+                secret_short_fingerprint(mk),
+                mk.len()
+            ),
+            recommendation: Some(
+                "Use a 64-character hex FERRISKEY_MASTER_KEY across all cluster nodes.".to_owned(),
+            ),
+        };
+    }
+
+    let webhook_collides = webhook_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|wh| wh == mk);
+    if webhook_collides {
+        return HealthReport {
+            component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+            status: "ERROR".to_owned(),
+            message: "SUPACLOUD_FERRISKEY_WEBHOOK_SECRET reuses FERRISKEY_MASTER_KEY".to_owned(),
+            recommendation: Some(
+                "Provision an independent SUPACLOUD_FERRISKEY_WEBHOOK_SECRET separate from FERRISKEY_MASTER_KEY."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let wh_fp = webhook_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(secret_short_fingerprint)
+        .unwrap_or_else(|| "derived-per-project".to_owned());
+
+    HealthReport {
+        component: "Cluster IAM Plane (FerrisKey)".to_owned(),
+        status: "OK".to_owned(),
+        message: format!(
+            "supacloud_iam isolated | master_key={} | webhook_secret={wh_fp}",
+            secret_short_fingerprint(mk)
+        ),
+        recommendation: None,
+    }
+}
+
 pub fn evaluate_clock_skew_report(skew_ms: i64) -> HealthReport {
     let abs_ms = skew_ms.unsigned_abs();
     if abs_ms >= CLOCK_SKEW_ERROR_MS as u64 {
@@ -586,6 +683,31 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
     } else {
         None
     };
+
+    let fk_engine = std::env::var("SUPACLOUD_AUTH_ENGINE").ok();
+    let fk_master_key = std::env::var("FERRISKEY_MASTER_KEY").ok();
+    let fk_webhook_secret = std::env::var("SUPACLOUD_FERRISKEY_WEBHOOK_SECRET").ok();
+    if fk_engine
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("ferriskey"))
+        || fk_master_key.is_some()
+        || std::env::var("SUPACLOUD_IAM_DATABASE_URL").is_ok()
+    {
+        let iam_db_present = primary
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'supacloud_iam')",
+                &[],
+            )
+            .await
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        out.push(evaluate_ferriskey_cluster_iam_policy(
+            fk_engine.as_deref(),
+            fk_master_key.as_deref(),
+            fk_webhook_secret.as_deref(),
+            iam_db_present,
+        ));
+    }
 
     let (live_nodes, stale_nodes) = nodes_summary.unwrap_or((0, 0));
     let (live_leases, active_pg_slots) = leases_summary.unwrap_or((0, 0));
@@ -1089,5 +1211,31 @@ mod tests {
             1,
         );
         assert_eq!(w17_err.status, "ERROR");
+
+        let fk_missing_db = evaluate_ferriskey_cluster_iam_policy(
+            Some("ferriskey"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
+            false,
+        );
+        assert_eq!(fk_missing_db.status, "ERROR");
+
+        let fk_colliding = evaluate_ferriskey_cluster_iam_policy(
+            Some("ferriskey"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            true,
+        );
+        assert_eq!(fk_colliding.status, "ERROR");
+
+        let fk_ok = evaluate_ferriskey_cluster_iam_policy(
+            Some("ferriskey"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
+            true,
+        );
+        assert_eq!(fk_ok.status, "OK");
+        assert!(fk_ok.message.contains("supacloud_iam isolated"));
+        assert!(fk_ok.message.contains("master_key=sha256:"));
     }
 }

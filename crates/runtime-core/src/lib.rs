@@ -6,6 +6,7 @@ pub mod cluster_lease;
 pub mod cluster_lsn;
 pub mod cluster_mesh;
 pub mod edge_guard;
+pub mod ferriskey_guard;
 pub mod jwt;
 pub mod lifecycle;
 pub mod observability;

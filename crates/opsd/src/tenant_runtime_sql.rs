@@ -261,6 +261,88 @@ pub fn quote_sql_literal(val: &str) -> Result<String, String> {
     Ok(format!("'{}'", val.replace('\'', "''")))
 }
 
+fn validate_pg_ident(label: &str, ident: &str) -> Result<(), String> {
+    let mut chars = ident.chars();
+    let Some(first) = chars.next() else {
+        return Err(format!("{label} cannot be empty"));
+    };
+    if !first.is_ascii_lowercase()
+        || ident.len() > 63
+        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(format!(
+            "{label} '{ident}' must match ^[a-z][a-z0-9_]{{0,62}}$"
+        ));
+    }
+    Ok(())
+}
+
+pub fn render_iam_database_bootstrap_sql(
+    iam_db_name: &str,
+    iam_role: &str,
+) -> Result<String, String> {
+    validate_pg_ident("IAM database name", iam_db_name)?;
+    validate_pg_ident("IAM role name", iam_role)?;
+    Ok(format!(
+        r#"DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{iam_role}') THEN
+    CREATE ROLE {iam_role} LOGIN NOINHERIT;
+  END IF;
+END
+$$;
+REVOKE CONNECT ON DATABASE {iam_db_name} FROM PUBLIC;
+GRANT ALL PRIVILEGES ON DATABASE {iam_db_name} TO {iam_role}, postgres;
+"#
+    ))
+}
+
+pub async fn ensure_iam_database(
+    admin_conn: &PostgresConnectionConfig,
+    iam_db_name: &str,
+) -> Result<(), String> {
+    validate_pg_ident("IAM database name", iam_db_name)?;
+    let check_sql = format!("SELECT 1 FROM pg_database WHERE datname = '{iam_db_name}';");
+    let exists_out =
+        run_tenant_psql_or_throw(admin_conn, &["-t", "-A", "-c", &check_sql], "check iam db")
+            .await?;
+    if exists_out.trim() != "1" {
+        let create_sql = format!("CREATE DATABASE {iam_db_name};");
+        run_tenant_psql_or_throw(
+            admin_conn,
+            &["-v", "ON_ERROR_STOP=1", "-c", &create_sql],
+            "create iam database",
+        )
+        .await?;
+    }
+    let grant_sql = render_iam_database_bootstrap_sql(iam_db_name, "supacloud_iam")?;
+    let (dir, file) = write_temp_tenant_sql("iam", "iam-db-bootstrap", &grant_sql)?;
+    let grant_res = run_tenant_psql_or_throw(
+        admin_conn,
+        &["-v", "ON_ERROR_STOP=1", "-f", &file.display().to_string()],
+        "harden iam database privileges",
+    )
+    .await;
+    cleanup_temp_dir(&dir);
+    grant_res?;
+
+    let mut iam_conn = admin_conn.clone();
+    iam_conn.database = iam_db_name.to_owned();
+    for stmt in [
+        "CREATE EXTENSION IF NOT EXISTS pgcrypto",
+        r#"CREATE EXTENSION IF NOT EXISTS "uuid-ossp""#,
+        "GRANT USAGE, CREATE ON SCHEMA public TO supacloud_iam",
+    ] {
+        run_tenant_psql_or_throw(
+            &iam_conn,
+            &["-v", "ON_ERROR_STOP=1", "-c", stmt],
+            "initialize iam database extensions",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub fn render_auth_init_sql() -> String {
     format!(
         r#"CREATE TABLE IF NOT EXISTS auth.users (
@@ -728,5 +810,13 @@ mod tests {
         let pre_sql = render_postrust_prerequest_sql(None, None, None).unwrap();
         assert!(pre_sql.contains("realm_access,roles"));
         assert!(pre_sql.contains("jsonb_set(claims, '{role}', to_jsonb(role_claim), true)"));
+    }
+
+    #[test]
+    fn iam_database_bootstrap_sql_enforces_connect_isolation_and_rejects_unsafe_ident() {
+        let sql = render_iam_database_bootstrap_sql("supacloud_iam", "supacloud_iam").unwrap();
+        assert!(sql.contains("CREATE ROLE supacloud_iam LOGIN NOINHERIT;"));
+        assert!(sql.contains("REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;"));
+        assert!(render_iam_database_bootstrap_sql("supacloud-iam;DROP", "supacloud_iam").is_err());
     }
 }
