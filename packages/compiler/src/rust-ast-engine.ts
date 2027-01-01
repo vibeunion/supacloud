@@ -665,6 +665,22 @@ function touchWorkerIdleTimer(): void {
   workerIdleTimer.unref?.();
 }
 
+function setPipeRef(stream: unknown, ref: boolean): void {
+  if (!stream || typeof stream !== "object") return;
+  if (ref) {
+    if ("ref" in stream && typeof stream.ref === "function") stream.ref();
+  } else if ("unref" in stream && typeof stream.unref === "function") {
+    stream.unref();
+  }
+}
+
+function syncWorkerPipeRefs(): void {
+  if (!activeWorkerProc) return;
+  const ref = pendingWorkerReqs.size > 0;
+  setPipeRef(activeWorkerProc.stdout, ref);
+  setPipeRef(activeWorkerProc.stderr, ref);
+}
+
 export function disposeRustAstWorker(): void {
   if (workerIdleTimer) {
     clearTimeout(workerIdleTimer);
@@ -688,6 +704,8 @@ export function disposeRustAstWorker(): void {
   pendingWorkerReqs.clear();
 }
 
+process.once("beforeExit", disposeRustAstWorker);
+
 function ensureRustAstWorker(cmd: readonly string[]): ChildProcessWithoutNullStreams | null {
   const key = cmd.join("\0");
   if (activeWorkerProc && activeWorkerCmdKey === key && !activeWorkerProc.killed) {
@@ -699,6 +717,8 @@ function ensureRustAstWorker(cmd: readonly string[]): ChildProcessWithoutNullStr
   try {
     const child = spawn(exe, [...prefixArgs, "worker"], { stdio: ["pipe", "pipe", "pipe"] });
     child.unref();
+    setPipeRef(child.stdout, false);
+    setPipeRef(child.stderr, false);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       workerBuffer += chunk;
@@ -726,6 +746,7 @@ function ensureRustAstWorker(cmd: readonly string[]): ChildProcessWithoutNullStr
         }
         nl = workerBuffer.indexOf("\n");
       }
+      syncWorkerPipeRefs();
       touchWorkerIdleTimer();
     });
     const onExit = () => {
@@ -758,6 +779,7 @@ export async function runRustAstBatchAsync(
     const line = `${JSON.stringify({ requestId, files, ops })}\n`;
     const workerResp = await new Promise<RustBatchAstResponse | null>((resolvePromise) => {
       pendingWorkerReqs.set(requestId, { resolve: resolvePromise, ops });
+      syncWorkerPipeRefs();
       if (workerIdleTimer) {
         clearTimeout(workerIdleTimer);
         workerIdleTimer = null;
@@ -765,6 +787,7 @@ export async function runRustAstBatchAsync(
       worker.stdin.write(line, "utf8", (err) => {
         if (err) {
           pendingWorkerReqs.delete(requestId);
+          syncWorkerPipeRefs();
           resolvePromise(null);
         }
       });

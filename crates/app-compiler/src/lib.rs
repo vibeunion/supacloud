@@ -57,14 +57,20 @@ mod tests {
         let raw = include_str!("../../contracts/contracts/app-compiler-ast.vectors.json");
         let doc: Value = serde_json::from_str(raw).expect("valid app-compiler-ast.vectors.json");
 
-        for case in doc["archSummaryCases"].as_array().expect("archSummaryCases") {
+        for case in doc["archSummaryCases"]
+            .as_array()
+            .expect("archSummaryCases")
+        {
             let name = case["name"].as_str().unwrap();
             let file = case["file"].as_str().unwrap();
             let code = case["code"].as_str().unwrap();
             let summary = arch_summary::analyze_arch_source_file(file, code);
             let actual = serde_json::to_value(&summary).unwrap();
             for (k, exp_val) in case["expect"].as_object().unwrap() {
-                assert_eq!(&actual[k], exp_val, "archSummary '{name}' field '{k}' mismatch");
+                assert_eq!(
+                    &actual[k], exp_val,
+                    "archSummary '{name}' field '{k}' mismatch"
+                );
             }
         }
 
@@ -87,7 +93,10 @@ mod tests {
                 .iter()
                 .map(|v| v.as_str().unwrap())
                 .collect();
-            assert_eq!(actual_kinds, expected_kinds, "monomorphic '{name}' mismatch");
+            assert_eq!(
+                actual_kinds, expected_kinds,
+                "monomorphic '{name}' mismatch"
+            );
         }
 
         for case in doc["legacyAotCases"].as_array().expect("legacyAotCases") {
@@ -105,12 +114,10 @@ mod tests {
                 case["expectedCount"].as_u64().unwrap() as usize,
                 "legacyAot '{name}' count mismatch: {actual}"
             );
-            if let Some(exp_autofix) = case.get("expectedFirstAutofixKind").and_then(Value::as_str) {
+            if let Some(exp_autofix) = case.get("expectedFirstAutofixKind").and_then(Value::as_str)
+            {
                 assert_eq!(
-                    violations[0]
-                        .autofix
-                        .as_ref()
-                        .map(|a| a.kind.as_str()),
+                    violations[0].autofix.as_ref().map(|a| a.kind.as_str()),
                     Some(exp_autofix),
                     "legacyAot '{name}' autofix mismatch"
                 );
@@ -141,11 +148,7 @@ mod tests {
             let file = case["file"].as_str().unwrap();
             let code = case["code"].as_str().unwrap();
             let res = metrics::compute_file_class_metrics(file, code);
-            assert_eq!(
-                res.classes.len(),
-                1,
-                "metrics '{name}' expected 1 class"
-            );
+            assert_eq!(res.classes.len(), 1, "metrics '{name}' expected 1 class");
             let cls = &res.classes[0];
             assert_eq!(
                 cls.constructor_param_count,
@@ -195,7 +198,11 @@ mod tests {
                 let req: linq_sql::LinqCompileRequest =
                     serde_json::from_value(case["request"].clone()).unwrap();
                 let out = linq_sql::compile_linq_content_map(code, &req);
-                assert!(out.diagnostics.is_empty(), "linq '{name}' unexpected diags: {:?}", out.diagnostics);
+                assert!(
+                    out.diagnostics.is_empty(),
+                    "linq '{name}' unexpected diags: {:?}",
+                    out.diagnostics
+                );
                 assert_eq!(
                     out.compiled_sql.as_deref(),
                     case["expectedSql"].as_str(),
@@ -217,7 +224,8 @@ mod tests {
                     );
                 }
                 assert!(
-                    verify_zero_eval_and_zero_elysia_bundle_source(&out.runtime_java_script).is_ok(),
+                    verify_zero_eval_and_zero_elysia_bundle_source(&out.runtime_java_script)
+                        .is_ok(),
                     "linq '{name}' runtime JS must pass zero-eval gate"
                 );
             }
@@ -228,7 +236,11 @@ mod tests {
                 let name = case["name"].as_str().unwrap();
                 let code = case["code"].as_str().unwrap();
                 let out = telemetry_aot::compile_logdef_content_map(code, "utf-16");
-                assert!(out.diagnostics.is_empty(), "logdef '{name}' unexpected diags: {:?}", out.diagnostics);
+                assert!(
+                    out.diagnostics.is_empty(),
+                    "logdef '{name}' unexpected diags: {:?}",
+                    out.diagnostics
+                );
                 for snippet in case["expectedTsSnippets"].as_array().unwrap() {
                     let s = snippet.as_str().unwrap();
                     assert!(
@@ -244,7 +256,8 @@ mod tests {
                     );
                 }
                 assert!(
-                    verify_zero_eval_and_zero_elysia_bundle_source(&out.runtime_java_script).is_ok(),
+                    verify_zero_eval_and_zero_elysia_bundle_source(&out.runtime_java_script)
+                        .is_ok(),
                     "logdef '{name}' runtime JS must pass zero-eval gate"
                 );
             }

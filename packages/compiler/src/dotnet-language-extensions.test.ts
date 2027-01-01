@@ -377,7 +377,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
     expect(viteLinqJs).toBe(loadedByPath.get(linqPath));
 
     // 4. SupaCloudLanguageServer Hover preview & live SC4255 composite-index diagnostics on `.linq`
-    const notifications: Array<{ method: string; params: unknown }> = [];
+    const notifications: Array<{ method: string; params?: unknown }> = [];
     const lsp = new SupaCloudLanguageServer({
       rootDir: root,
       onNotification: (n) => notifications.push(n),
@@ -388,7 +388,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
       params: { textDocument: { uri: linqUri, text: SAMPLE_LINQ } },
     });
 
-    const initialLinqDiagNotif = notifications.findLast(
+    const initialLinqDiagNotif = [...notifications].reverse().find(
       (n) => n.method === "textDocument/publishDiagnostics" && (n.params as { uri?: string }).uri === linqUri,
     )?.params as { diagnostics?: Array<{ code?: string; severity?: number; message?: string; range?: { start?: { line?: number } } }> } | undefined;
     expect(initialLinqDiagNotif?.diagnostics).toHaveLength(1);
@@ -417,7 +417,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
       method: "textDocument/didOpen",
       params: { textDocument: { uri: zmodelUri, text: indexedZmodel } },
     });
-    const clearedLinqDiagNotif = notifications.findLast(
+    const clearedLinqDiagNotif = [...notifications].reverse().find(
       (n) => n.method === "textDocument/publishDiagnostics" && (n.params as { uri?: string }).uri === linqUri,
     )?.params as { diagnostics?: unknown[] } | undefined;
     expect(clearedLinqDiagNotif?.diagnostics).toEqual([]);
@@ -473,7 +473,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
     await writeFile(linqPath, SAMPLE_LINQ, "utf8");
     await writeFile(readSqlPath, sampleReadSql, "utf8");
 
-    const notifications: Array<{ method: string; params: unknown }> = [];
+    const notifications: Array<{ method: string; params?: unknown }> = [];
     const lsp = new SupaCloudLanguageServer({
       rootDir: root,
       onNotification: (n) => notifications.push(n),
@@ -491,7 +491,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
       params: { textDocument: { uri: readSqlUri, text: sampleReadSql } },
     });
 
-    const initialReadSqlNotif = notifications.findLast(
+    const initialReadSqlNotif = [...notifications].reverse().find(
       (n) => n.method === "textDocument/publishDiagnostics" && (n.params as { uri?: string }).uri === readSqlUri,
     )?.params as { diagnostics?: Array<{ code?: string; severity?: number }> } | undefined;
     expect(initialReadSqlNotif?.diagnostics).toHaveLength(1);
@@ -540,10 +540,10 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
     const repairedZmodel = await readFile(zmodelPath, "utf8");
     expect(repairedZmodel).toContain("@@index([tenantId, totalCents])");
 
-    const latestLinqNotif = notifications.findLast(
+    const latestLinqNotif = [...notifications].reverse().find(
       (n) => n.method === "textDocument/publishDiagnostics" && (n.params as { uri?: string }).uri === linqUri,
     )?.params as { diagnostics?: unknown[] } | undefined;
-    const latestReadSqlNotif = notifications.findLast(
+    const latestReadSqlNotif = [...notifications].reverse().find(
       (n) => n.method === "textDocument/publishDiagnostics" && (n.params as { uri?: string }).uri === readSqlUri,
     )?.params as { diagnostics?: unknown[] } | undefined;
     expect(latestLinqNotif?.diagnostics).toEqual([]);
@@ -705,6 +705,7 @@ describe(".NET / Metalama / Native-AOT language boundary extensions on Rust Oxc 
         status: string;
         customerId: string;
         orderCount: number;
+        distinctCustomers: number;
         totalRevenue: number;
         minOrderCents: number;
         maxOrderCents: number;

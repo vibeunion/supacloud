@@ -31,9 +31,8 @@ const DB_MUTATION_METHODS: &[&str] = &[
     "deleteMany",
 ];
 
-const ROUTE_DECORATOR_NAMES: &[&str] = &[
-    "Get", "Post", "Put", "Patch", "Delete", "Head", "Options",
-];
+const ROUTE_DECORATOR_NAMES: &[&str] =
+    &["Get", "Post", "Put", "Patch", "Delete", "Head", "Options"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,7 +154,9 @@ fn read_member_prop<'a>(expr: &'a Expression<'a>) -> Option<(&'a Expression<'a>,
     }
 }
 
-fn read_member_enum_prop<'a>(member: &'a MemberExpression<'a>) -> Option<(&'a Expression<'a>, &'a str)> {
+fn read_member_enum_prop<'a>(
+    member: &'a MemberExpression<'a>,
+) -> Option<(&'a Expression<'a>, &'a str)> {
     match member {
         MemberExpression::StaticMemberExpression(m) => Some((&m.object, m.property.name.as_str())),
         MemberExpression::ComputedMemberExpression(m) => {
@@ -290,7 +291,12 @@ impl<'src> ArchSummaryVisitor<'src> {
         }
     }
 
-    fn inspect_call_like(&mut self, callee_raw: &Expression<'_>, args: &[oxc_ast::ast::Argument<'_>], span_start: u32) {
+    fn inspect_call_like(
+        &mut self,
+        callee_raw: &Expression<'_>,
+        args: &[oxc_ast::ast::Argument<'_>],
+        span_start: u32,
+    ) {
         let line = self.lines.line_at(span_start);
         let callee = unwrap_expr(callee_raw);
 
@@ -300,7 +306,11 @@ impl<'src> ArchSummaryVisitor<'src> {
                 prop == "require" && matches!(unwrap_expr(obj), Expression::ImportMeta(_))
             });
         if is_require {
-            if let Some(spec) = args.first().and_then(|a| a.as_expression()).and_then(static_string_value) {
+            if let Some(spec) = args
+                .first()
+                .and_then(|a| a.as_expression())
+                .and_then(static_string_value)
+            {
                 self.summary.imports.push(ArchImportRef {
                     specifier: spec.to_owned(),
                     line,
@@ -415,13 +425,12 @@ impl<'a> Visit<'a> for ArchSummaryVisitor<'_> {
         let line = self.lines.line_at(decl.span.start);
         if let Some(specifier) = decl.source.value.as_str() {
             let all_specs_type = decl.specifiers.as_ref().is_some_and(|specs| {
-                !specs.is_empty()
-                    && specs.iter().all(|s| {
-                        matches!(
-                            s,
-                            ImportDeclarationSpecifier::ImportSpecifier(is) if is.import_kind.is_type()
-                        )
-                    })
+                !specs.is_empty() && specs.iter().all(|s| {
+                    matches!(
+                        s,
+                        ImportDeclarationSpecifier::ImportSpecifier(is) if is.import_kind.is_type()
+                    )
+                })
             });
             let type_only = decl.import_kind.is_type() || all_specs_type;
             self.summary.imports.push(ArchImportRef {
@@ -509,8 +518,7 @@ impl<'a> Visit<'a> for ArchSummaryVisitor<'_> {
                 == Some("process_immediately")
             && matches!(unwrap_expr(&prop.value), Expression::BooleanLiteral(b) if b.value)
         {
-            self.summary.process_immediately_true_line =
-                Some(self.lines.line_at(prop.span.start));
+            self.summary.process_immediately_true_line = Some(self.lines.line_at(prop.span.start));
         }
         walk::walk_object_property(self, prop);
     }
@@ -673,7 +681,8 @@ pub fn analyze_arch_source_file(file: &str, raw_content: &str) -> ArchSourceSumm
     }
 
     let tsx_alloc = Allocator::default();
-    let tsx_parsed = Parser::new(&tsx_alloc, &prepared, SourceType::tsx().with_module(true)).parse();
+    let tsx_parsed =
+        Parser::new(&tsx_alloc, &prepared, SourceType::tsx().with_module(true)).parse();
     if !tsx_parsed.fatal_error
         && (parsed.fatal_error || tsx_parsed.diagnostics.len() < parsed.diagnostics.len())
     {

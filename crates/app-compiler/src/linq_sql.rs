@@ -308,7 +308,11 @@ fn extract_root_query_expr<'a>(
             }
         }
     }
-    candidate.ok_or((0, 1, "Empty `.linq` query module; expected `from(\"Model\")...`."))
+    candidate.ok_or((
+        0,
+        1,
+        "Empty `.linq` query module; expected `from(\"Model\")...`.",
+    ))
 }
 
 /// Compiles a `.linq` source file into paired TypeScript 7.1 `contentMapper` virtual declarations,
@@ -384,7 +388,11 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
         return empty_linq_fallback(diagnostics);
     }
 
-    let Some(from_arg0) = from_call.arguments.first().and_then(Argument::as_expression) else {
+    let Some(from_arg0) = from_call
+        .arguments
+        .first()
+        .and_then(Argument::as_expression)
+    else {
         let sp = from_call.span();
         diagnostics.push(make_diag(
             source,
@@ -487,7 +495,10 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                         stage.method_span.0,
                         stage.method_span.1,
                         4102,
-                        format!("`.{}()` requires a target model name and join predicate lambda.", stage.method),
+                        format!(
+                            "`.{}()` requires a target model name and join predicate lambda.",
+                            stage.method
+                        ),
                         encoding,
                     ));
                     continue;
@@ -945,15 +956,15 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
                             };
                             // Also record `g.key.<prop>` sort column onto access_accs!
                             let group_key_col = ctx.resolve_group_key_ref(body_expr);
-                            let col_sql = if let Some((gk_sql, _, (g_ti, ref g_col))) = group_key_col
-                            {
-                                if !g_col.is_empty() {
-                                    access_accs[g_ti].push_order_by(g_col, dir, stage_line);
-                                }
-                                gk_sql
-                            } else {
-                                ctx.translate_expr(body_expr, None)
-                            };
+                            let col_sql =
+                                if let Some((gk_sql, _, (g_ti, ref g_col))) = group_key_col {
+                                    if !g_col.is_empty() {
+                                        access_accs[g_ti].push_order_by(g_col, dir, stage_line);
+                                    }
+                                    gk_sql
+                                } else {
+                                    ctx.translate_expr(body_expr, None)
+                                };
                             order_keys.push(OrderKeyMeta {
                                 table_idx: resolved_col.map(|(ti, _, _)| ti),
                                 field: resolved_col.map(|(_, tf, _)| tf),
@@ -1240,10 +1251,7 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
     if !has_explicit_select {
         if !group_keys.is_empty() {
             for gk in &group_keys {
-                let alias = gk
-                    .key_prop
-                    .clone()
-                    .unwrap_or_else(|| gk.field.name.clone());
+                let alias = gk.key_prop.clone().unwrap_or_else(|| gk.field.name.clone());
                 projected_cols.push(ProjectedLinqColumn {
                     sql_expr: format!("{} AS {}", gk.sql_expr, quote_pg_ident(&alias)),
                     alias,
@@ -1282,7 +1290,10 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
             .iter()
             .filter_map(|c| c.table_col.clone())
             .collect();
-        if !distinct_tcs.is_empty() && distinct_tcs.len() == projected_cols.len() && distinct_tcs.len() <= 3 {
+        if !distinct_tcs.is_empty()
+            && distinct_tcs.len() == projected_cols.len()
+            && distinct_tcs.len() <= 3
+        {
             let first_ti = distinct_tcs[0].0;
             if distinct_tcs.iter().all(|(ti, _)| *ti == first_ti) {
                 let d_line = access_accs[first_ti].decl_line;
@@ -1293,7 +1304,11 @@ pub fn compile_linq_content_map(source: &str, req: &LinqCompileRequest) -> Compi
         }
     }
 
-    let select_kw = if distinct { "SELECT DISTINCT" } else { "SELECT" };
+    let select_kw = if distinct {
+        "SELECT DISTINCT"
+    } else {
+        "SELECT"
+    };
     let select_list = if projected_cols.is_empty() {
         "1".to_owned()
     } else {

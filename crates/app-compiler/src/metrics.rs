@@ -136,7 +136,10 @@ impl<'a> Visit<'a> for BodyMetricsCounter {
     }
 }
 
-fn measure_function_body(body: Option<&FunctionBody<'_>>, lines: &LineIndex<'_>) -> (usize, usize, usize) {
+fn measure_function_body(
+    body: Option<&FunctionBody<'_>>,
+    lines: &LineIndex<'_>,
+) -> (usize, usize, usize) {
     let Some(fb) = body else {
         return (1, 0, 1);
     };
@@ -149,7 +152,10 @@ fn measure_function_body(body: Option<&FunctionBody<'_>>, lines: &LineIndex<'_>)
     (loc, counter.statements, counter.complexity)
 }
 
-fn measure_arrow_body(body: &ArrowFunctionBody<'_>, lines: &LineIndex<'_>) -> (usize, usize, usize) {
+fn measure_arrow_body(
+    body: &ArrowFunctionBody<'_>,
+    lines: &LineIndex<'_>,
+) -> (usize, usize, usize) {
     match body {
         ArrowFunctionBody::FunctionBody(fb) => measure_function_body(Some(fb), lines),
         other => {
@@ -198,8 +204,8 @@ impl<'a> Visit<'a> for ClassMetricsVisitor<'_> {
                 for member in &cls.body.body {
                     match member {
                         ClassElement::MethodDefinition(m) => {
-                            let param_count =
-                                m.value.params.items.len() + usize::from(m.value.params.rest.is_some());
+                            let param_count = m.value.params.items.len()
+                                + usize::from(m.value.params.rest.is_some());
                             if m.kind == MethodDefinitionKind::Constructor {
                                 ctor_params = param_count;
                             } else {
@@ -373,7 +379,13 @@ fn match_expr(
         (Expression::NullLiteral(_), Expression::NullLiteral(_)) => true,
         (Expression::ThisExpression(_), Expression::ThisExpression(_)) => true,
         (Expression::ParenthesizedExpression(a), Expression::ParenthesizedExpression(b)) => {
-            match_expr(&a.expression, &b.expression, pat_lines, target_lines, bindings)
+            match_expr(
+                &a.expression,
+                &b.expression,
+                pat_lines,
+                target_lines,
+                bindings,
+            )
         }
         (Expression::AwaitExpression(a), Expression::AwaitExpression(b)) => {
             match_expr(&a.argument, &b.argument, pat_lines, target_lines, bindings)
@@ -451,31 +463,71 @@ fn match_expr(
         }
         (Expression::ObjectExpression(a), Expression::ObjectExpression(b)) => {
             a.properties.len() == b.properties.len()
-                && a.properties.iter().zip(b.properties.iter()).all(|(pa, pb)| match (pa, pb) {
-                    (ObjectPropertyKind::ObjectProperty(oa), ObjectPropertyKind::ObjectProperty(ob)) => {
-                        oa.computed == ob.computed
-                            && oa.kind == ob.kind
-                            && match_prop_key(&oa.key, &ob.key, pat_lines, target_lines, bindings)
-                            && match_expr(&oa.value, &ob.value, pat_lines, target_lines, bindings)
-                    }
-                    (ObjectPropertyKind::SpreadProperty(sa), ObjectPropertyKind::SpreadProperty(sb)) => {
-                        match_expr(&sa.argument, &sb.argument, pat_lines, target_lines, bindings)
-                    }
-                    _ => false,
-                })
+                && a.properties
+                    .iter()
+                    .zip(b.properties.iter())
+                    .all(|(pa, pb)| match (pa, pb) {
+                        (
+                            ObjectPropertyKind::ObjectProperty(oa),
+                            ObjectPropertyKind::ObjectProperty(ob),
+                        ) => {
+                            oa.computed == ob.computed
+                                && oa.kind == ob.kind
+                                && match_prop_key(
+                                    &oa.key,
+                                    &ob.key,
+                                    pat_lines,
+                                    target_lines,
+                                    bindings,
+                                )
+                                && match_expr(
+                                    &oa.value,
+                                    &ob.value,
+                                    pat_lines,
+                                    target_lines,
+                                    bindings,
+                                )
+                        }
+                        (
+                            ObjectPropertyKind::SpreadProperty(sa),
+                            ObjectPropertyKind::SpreadProperty(sb),
+                        ) => match_expr(
+                            &sa.argument,
+                            &sb.argument,
+                            pat_lines,
+                            target_lines,
+                            bindings,
+                        ),
+                        _ => false,
+                    })
         }
         (Expression::ArrayExpression(a), Expression::ArrayExpression(b)) => {
             a.elements.len() == b.elements.len()
-                && a.elements.iter().zip(b.elements.iter()).all(|(ea, eb)| match (ea, eb) {
-                    (ArrayExpressionElement::SpreadElement(sa), ArrayExpressionElement::SpreadElement(sb)) => {
-                        match_expr(&sa.argument, &sb.argument, pat_lines, target_lines, bindings)
-                    }
-                    (ArrayExpressionElement::Elision(_), ArrayExpressionElement::Elision(_)) => true,
-                    (oa, ob) => match (oa.as_expression(), ob.as_expression()) {
-                        (Some(xa), Some(xb)) => match_expr(xa, xb, pat_lines, target_lines, bindings),
-                        _ => false,
-                    },
-                })
+                && a.elements
+                    .iter()
+                    .zip(b.elements.iter())
+                    .all(|(ea, eb)| match (ea, eb) {
+                        (
+                            ArrayExpressionElement::SpreadElement(sa),
+                            ArrayExpressionElement::SpreadElement(sb),
+                        ) => match_expr(
+                            &sa.argument,
+                            &sb.argument,
+                            pat_lines,
+                            target_lines,
+                            bindings,
+                        ),
+                        (
+                            ArrayExpressionElement::Elision(_),
+                            ArrayExpressionElement::Elision(_),
+                        ) => true,
+                        (oa, ob) => match (oa.as_expression(), ob.as_expression()) {
+                            (Some(xa), Some(xb)) => {
+                                match_expr(xa, xb, pat_lines, target_lines, bindings)
+                            }
+                            _ => false,
+                        },
+                    })
         }
         (Expression::TemplateLiteral(a), Expression::TemplateLiteral(b)) => {
             a.quasis.len() == b.quasis.len()
@@ -579,14 +631,20 @@ fn match_stmt(
     bindings: &mut BTreeMap<String, String>,
 ) -> bool {
     match (pat, target) {
-        (Statement::ExpressionStatement(a), Statement::ExpressionStatement(b)) => {
-            match_expr(&a.expression, &b.expression, pat_lines, target_lines, bindings)
+        (Statement::ExpressionStatement(a), Statement::ExpressionStatement(b)) => match_expr(
+            &a.expression,
+            &b.expression,
+            pat_lines,
+            target_lines,
+            bindings,
+        ),
+        (Statement::ReturnStatement(a), Statement::ReturnStatement(b)) => {
+            match (&a.argument, &b.argument) {
+                (None, None) => true,
+                (Some(ea), Some(eb)) => match_expr(ea, eb, pat_lines, target_lines, bindings),
+                _ => false,
+            }
         }
-        (Statement::ReturnStatement(a), Statement::ReturnStatement(b)) => match (&a.argument, &b.argument) {
-            (None, None) => true,
-            (Some(ea), Some(eb)) => match_expr(ea, eb, pat_lines, target_lines, bindings),
-            _ => false,
-        },
         (Statement::ThrowStatement(a), Statement::ThrowStatement(b)) => {
             match_expr(&a.argument, &b.argument, pat_lines, target_lines, bindings)
         }
@@ -600,7 +658,13 @@ fn match_stmt(
         }
         (Statement::IfStatement(a), Statement::IfStatement(b)) => {
             match_expr(&a.test, &b.test, pat_lines, target_lines, bindings)
-                && match_stmt(&a.consequent, &b.consequent, pat_lines, target_lines, bindings)
+                && match_stmt(
+                    &a.consequent,
+                    &b.consequent,
+                    pat_lines,
+                    target_lines,
+                    bindings,
+                )
                 && match (&a.alternate, &b.alternate) {
                     (None, None) => true,
                     (Some(sa), Some(sb)) => match_stmt(sa, sb, pat_lines, target_lines, bindings),
@@ -703,7 +767,13 @@ impl<'a> Visit<'a> for SyntaxPatternVisitor<'_, '_> {
     fn visit_statement(&mut self, stmt: &Statement<'a>) {
         if let PatternRoot::Stmt(pat_stmt) = self.pat {
             let mut bindings = BTreeMap::new();
-            if match_stmt(pat_stmt, stmt, self.pat_lines, self.target_lines, &mut bindings) {
+            if match_stmt(
+                pat_stmt,
+                stmt,
+                self.pat_lines,
+                self.target_lines,
+                &mut bindings,
+            ) {
                 let sp = stmt.span();
                 self.push_match(sp.start, sp.end, bindings);
             }
@@ -714,7 +784,13 @@ impl<'a> Visit<'a> for SyntaxPatternVisitor<'_, '_> {
     fn visit_expression(&mut self, expr: &Expression<'a>) {
         if let PatternRoot::Expr(pat_expr) = self.pat {
             let mut bindings = BTreeMap::new();
-            if match_expr(pat_expr, expr, self.pat_lines, self.target_lines, &mut bindings) {
+            if match_expr(
+                pat_expr,
+                expr,
+                self.pat_lines,
+                self.target_lines,
+                &mut bindings,
+            ) {
                 let sp = expr.span();
                 self.push_match(sp.start, sp.end, bindings);
             }
@@ -739,12 +815,8 @@ pub fn search_syntax_pattern_in_source(
         .into_owned();
     let pat_lines = LineIndex::new(&rewritten);
     let pat_alloc = Allocator::default();
-    let pat_parsed = Parser::new(
-        &pat_alloc,
-        &rewritten,
-        SourceType::ts().with_module(true),
-    )
-    .parse();
+    let pat_parsed =
+        Parser::new(&pat_alloc, &rewritten, SourceType::ts().with_module(true)).parse();
     if pat_parsed.fatal_error || pat_parsed.program.body.len() != 1 {
         return Vec::new();
     }
