@@ -44,7 +44,7 @@
     "@svadmin/core": "^0.94.0",
     "@svadmin/sveltekit": "0.16.1",
     "@svadmin/ui": "0.164.0",
-    "@tanstack/svelte-query": "^6.4.12",
+    "@tanstack/svelte-query": "^6.4.15",
     "docx-preview": "0.4.1",
     "eventsource-parser": "^4.1.4",
     "lucide-svelte": "^1.0.1",
