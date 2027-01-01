@@ -4,7 +4,7 @@
 
 **用 AI 构建类型明确的业务应用，把多个隔离项目稳定运行在自己掌控的基础设施上。**
 
-SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离、Release Saga 原子发布、Pingap 网关路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成、240 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁以及按变更范围收敛的验证闭环。
+SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离、Release Saga 原子发布、Pingap 网关路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成、260 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁以及按变更范围收敛的验证闭环。
 
 [快速开始](#快速开始) · [选择运行边界](#选择运行边界) · [架构设计](#架构设计) · [文档导航](#文档导航)
 

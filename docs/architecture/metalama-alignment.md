@@ -65,7 +65,9 @@ invariant:
 | ZModel Data-Classification Log Redaction & `[LogProperties]` (`Flashtrace` + `.NET Compliance.Redaction`) | ZModel `@pii` / `@password` / `@deny` cross-checked against structured logger payloads; `.logdef` `logProperties` compile-time nested DTO flattening & `@deny` field omission | **`SC6022`** (`redact_log_pii_field` QuickFix) and `.logdef` **`4263`** (`LOGGEN035` rejecting direct complex-object template interpolation) |
 | Roslyn `IOperation` & `NetAnalyzers` (`CA2016`, `CA2000`, `CA1849`, `CA1068`, `CA2254`, `CA2200`, `CA5394`) | Flow-sensitive checks for `AbortSignal`, `Disposable`, blocking `*Sync` I/O, dynamic log templates, swallowed/causeless `catch` blocks, and `Math.random()` in governed scopes | **`SC6017`–`SC6021`**, **`SC6023`** (`preserve_error_cause`), and **`SC6024`** (`replace_insecure_random` WebCrypto CSPRNG QuickFix) |
 
-## CLI & MCP Workflows (`metalama-mcp` Parity)
+## CLI & MCP Workflows (`Metalama.Mcp` 2027.0 Parity)
+
+For a side-by-side 16-dimension AOP matrix and concrete syntax comparison against `.NET Metalama`, `NestJS 12`, `AdonisJS v6`, and `Elysia 2 + IoC`, see [Framework Comparison Section 5](../framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison).
 
 ```sh
 # Unified CLI / MCP verb (`supacloud app aspects` or top-level `supacloud aspects`)
@@ -74,8 +76,17 @@ supacloud app aspects --diff [--target <name>] [--format json]
 supacloud app aspects --metrics [--target <name>] [--format json]
 supacloud app aspects --materialize [--strip-config] [--write] [--format json]
 
-# Low-level compiler CLI (including .supacloud/aspects.introspection.json persistent index)
-supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--introspect] [--diff] [--materialize] [--strip-config] [--write] [--json]
+# Low-level compiler CLI (.mlsym persistent index, multi-app workspace, static HTML diff, SARIF 2.1.0 & VCS gate)
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--introspect] [--workspace] [--diff] [--ade] [--html <report.html>] [--materialize] [--strip-config] [--write] [--json]
+supacloud-compiler check [rootDir] [--strict] [--vcs-clean] [--sarif <report.sarif.json>] [--json]
+
+# Read-only Metalama.Mcp-aligned compiler MCP tools (also served over stdio via `supacloud mcp serve`)
+supacloud-compiler mcp-tool app_aspect_introspect --args '{"workspace":true}'
+supacloud-compiler mcp-tool app_aspect_preview_diff --args '{"target":"OrdersController.list","adeMarkdown":true}'
+supacloud-compiler mcp-tool app_syntax_pattern_search --args '{"pattern":"auditTrace($(evt), $(status))"}'
+supacloud-compiler mcp-tool app_compiler_diagnostics_sarif --args '{}'
+supacloud-compiler mcp-tool app_diagnostic_explain --args '{"code":"SC4258"}'
+supacloud-compiler mcp-tool app_code_metrics --args '{"module":"orders","minCyclomaticComplexity":5}'
 
 # Generate zero-any, SC4051-immutable static aspect scaffold
 supacloud app generate --kind aspect --module <module> --name <aspect-name>

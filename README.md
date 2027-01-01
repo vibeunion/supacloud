@@ -8,7 +8,7 @@ SupaCloud combines a self-hosted multi-project Rust control and data plane (`30`
 an optional compile-time application engineering layer (`22` TypeScript packages). The platform handles
 per-project PostgreSQL 19 isolation, atomic Release Sagas, Pingap gateway routing,
 observability, upgrades and recovery. The application layer pairs a multi-core Rust Oxc AST engine (`crates/app-compiler`) and TypeScript 7.1 `contentMapper` (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) to give developers
-and AI agents deterministic zero-eval static AOT code generation, 240 compiler diagnostics (`SC1xxx`–`SC8xxx`), compile-time `SC4255` B-tree index & `EXPLAIN` verification, and changed-scope verification.
+and AI agents deterministic zero-eval static AOT code generation, 260 compiler diagnostics (`SC1xxx`–`SC8xxx`), compile-time `SC4255` B-tree index & `EXPLAIN` verification, and changed-scope verification.
 
 [Start vibecoding](#quick-start) · [Choose a runtime](#choose-your-boundary) · [Understand the architecture](#architecture) · [Read the docs](#documentation)
 

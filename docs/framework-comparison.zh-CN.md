@@ -145,3 +145,421 @@ Metalama 是工业界成熟的 .NET 编译期 AOP 与架构验证标杆，SupaCl
 ### Metalama / .NET Roslyn 生态 Wave-5 与 Wave-6 终局收官补记
 
 截至 Wave-5 与 Wave-6 终局收官，SupaCloud 在严格维持零反射、零业务方法体改写、零 `eval` / `Proxy` 五项硬上限的前提下，已完整吸收 Metalama `2025.1`–`2027.0`（含 `Metalama.Mcp`、`Metalama.Framework.Workspaces`、`Metalama.Patterns.Caching`、`Metalama.Extensions.Architecture.Aspects`）与 `.NET 9 / 10.2` Roslyn 生态的全部非侵入式工程能力：包括 `CachingProfile` 命名缓存契约（`SC4056`）、双层 L1+L2 `LayeredReadCacheStore`（默认 `prefer-primary` 主库防脏回填）、分片集群 `{hashTag}` 同槽共置（`createPgRedisCacheStore`）及级联标签依赖 DAG（`SC4057`）、`.logdef` 强类型指标 AOT 生成器与高基数/PII 维度门禁（`4264` / `SC6025`）、OASIS `SARIF 2.1.0` CI 代码扫描导出（`--sarif`）、零脚本自包含静态 HTML 织入双栏对比报告（`aspects --html`）、六项编译器与切面只读 MCP 工具（`app_aspect_introspect` / `app_aspect_preview_diff` / `app_syntax_pattern_search` / `app_compiler_diagnostics_sarif` / `app_diagnostic_explain` / `app_code_metrics`）、`@Closed()` / `InternalOnlyImplement` 受限实现门禁（`SC4258`）、`includeDerivedTypes` 派生类引用限制传递（`SC4240` / `SC4251`）、派生类命名规约（`SC4243`）、传染式 `@Experimental`（`SC4039`）、Fabric 与 `[Durable]` 编译器 AST 句柄泄漏校验（`SC4051`）、多应用 Workspace 切面聚合内省（`aspects --workspace`）、平台工具链兼容矩阵门禁（`SC4058`）、`--vcs-clean` 封闭构建干净源码门禁，以及自操作死分支与动态/静态正则 ReDoS 安全门禁（`SC6026` / `SC6027` / `SC6028`，总计 **260** 项结构化编译诊断）。
+
+## 5. 横切面（AOP）能力全景矩阵与五框架同场景语法对照
+
+在实际业务工程中，“如何以最小侵入性统一实施鉴权、限流、多租户读缓存、写后缓存级联失效、结构化指标与入参/出参契约”直接决定了框架在百模块规模下的可维护性与运行期损耗。本节专门针对 **SupaCloud**、**.NET 9/10 + Metalama（`2026.1` LTS / `2027.0`）**、**NestJS 12**、**AdonisJS v6** 以及 **Elysia 2（含接入 `tsyringe` / `inversify` 等外部 IoC 容器）** 的横切面（AOP）能力与同场景代码写法进行逐项对照。
+
+### 5.1 十六维 AOP 与架构即代码支持度对比表
+
+| AOP / 架构治理维度 | SupaCloud (`@supacloud/app` + `compiler`) | .NET 9/10 + Metalama (`2026.1`–`2027.0`) | NestJS 12 | AdonisJS v6 | Elysia 2 + IoC (`macro` + `tsyringe`) |
+| --- | --- | --- | --- | --- | --- |
+| **1. 织入时机与编译器依赖** | **编译期静态展开**（官方标准 TS `7.1` `contentMapper` + 纯安全 Rust `oxc_parser`，**零编译器分叉**） | **编译期 MSIL / Roslyn 重写**（需将官方 `csc` 替换为专有 `Metalama.Compiler`） | **运行期动态拼接**（启动期扫描 `reflect-metadata` + 请求期构建拦截链） | **运行期中间件栈**（`start/kernel.ts` 懒加载类 + 请求期实例化） | **运行期钩子队列**（路由注册期按链式顺序压栈 + 运行期 `tsyringe` 反射解析） |
+| **2. 切点边界与代码透明度** | **显式四边界**（`Module` / `Route` / `Command` / `Job`），不改写业务方法体，调试栈 100% 透明 | **任意粒度**（含私有方法、属性 Getter/Setter、字段与事件重写，以及 `[Introduce]` 合成隐式成员） | 控制器类与路由方法级（`@UseGuards` / `@UseInterceptors` / `@UsePipes`）；非 HTTP 服务调用需另引第三方代理 | **仅 HTTP 路由层**（`Server` / `Router` / `Named` 三层中间件）；Service 或后台任务直接调用不经过中间件 | **仅 HTTP 路由实例链**（`onBeforeHandle` / `resolve` / `onAfterHandle`）；普通 IoC Service 方法无原生切面边界 |
+| **3. 跨层级联与配置深度合并** | **8 层确定性特化度级联**（`defaultAspects` -> 项目 `fabrics` -> `transitiveModuleFabric` -> `moduleFabric` -> `inherited` -> `controllerFabric` -> `@Controller` -> 操作级），内置 `optionsStrategy: "merge"` 编译期常量折叠 | 完整 `ProjectFabric` / `TransitiveProjectFabric` / `NamespaceFabric` / `TypeFabric` + `IHierarchicalOptions<T>` | 3 层（全局 `APP_INTERCEPTOR` -> 控制器级 -> 方法级），多层级参数合并需手写 `Reflector.getAllAndMerge` | 3 层固定顺序（`server.use` -> `router.use` -> 路由/分组 `.use(middleware.xxx(opts))`），无跨模块传递 Fabric | 依赖链式 `.guard()` / `.use()` / `.macro()` 词法注册先后顺序；后注册钩子不回溯生效于前序插件路由 |
+| **4. 切面内 DI 注入与作用域证明** | `defineInjectableAspectFactory({ deps })` 接入同一编译期静态 DI 解析器，编译期阻断单例捕获请求对象（`SC1002`）与循环依赖（`SC1001`） | `[IntroduceDependency]` 注入目标类构造器或 `IServiceProvider` 服务定位器 | 拦截器标 `@Injectable()` 注入依赖；若全局单例拦截器误注入 `Scope.REQUEST` 服务将导致静默降级或运行期异常 | 中间件类标 `@inject()` 由运行期 IoC 容器按请求解析（需开启 `container_bindings_middleware`） | 原生钩子仅读取链式 `decorate`/`resolve` 上下文；接入 `tsyringe` 需在钩子内手动 `container.resolve()`，无编译期作用域 DAG 校验 |
+| **5. 拓扑排序与互斥校验** | 声明式 `order: { before, after }`（支持精确名、`role:<role>` 与 `*` 轴心）Kahn 拓扑排序 + 环路报错 `SC4034` + 切面互斥 `conflictsWith`（`SC4053`） | `[AspectOrder]` 属性拓扑排序 | 完全按装饰器数组书写顺序执行；顺序写反（如缓存置于鉴权前）编译期零告警 | 完全按 `kernel.ts` 与 `.use([...])` 数组顺序执行 | 完全按 `.use()` / `.onBeforeHandle()` 链式调用顺序执行 |
+| **6. 目标挂载资格门禁** | 内置 `eligibility` 编译期门禁（**`SC4035`**）：读缓存挂载到 `POST`、`@Command` 或 `@Sse` 流式路由立即阻断编译，`ifEligible: true` 自动安全跳过 | `BuildEligibility` 编译期强校验（`LAMA0037` 等） | **无编译期校验**（误将 `@UseInterceptors(CacheInterceptor)` 挂在写接口或流式端点上仅在运行期产生事故） | **无编译期校验** | **无编译期校验** |
+| **7. 切面无状态与 AST 泄漏防护** | **`SC4051`** 编译期静态审计切面与 Fabric 闭包写操作及 `ts.Program` / `TypeChecker` 驻留泄漏（对标 `[ImmutableType]` + `[Durable]`） | `LAMA0870`–`LAMA0879` `[ImmutableType]` 与 `#1829` `[Durable]` 编译期校验 | 无（拦截器实例属性跨请求共享可变状态极易引发并发串租户 Bug） | 中间件默认每请求新建实例，但模块顶层闭包可变状态无静态检查 | 插件/宏闭包内可变状态无静态检查 |
+| **8. 写操作事务账本与返回恒等** | `@Command` 强制单次 `next()` 调用（`EXECUTION_CONTINUATION_REUSED`）与 `Object.is` 返回对象恒等 + 递归冻结，确保幂等回执与审计账本零篡改 | 允许切面内循环多次调用 `meta.Proceed()` 或任意替换返回值 | RxJS `next.handle().pipe(retry(3), map(...))` 可多次重放下游 Handler 或替换响应对象，易破坏写幂等 | `await next()` 后可任意覆写 `ctx.response`，无内置单事务命令回执保护 | `onAfterHandle` / `mapResponse` 可直接替换返回值，无内置命令事务账本保护 |
+| **9. 缓存 Profile、双层 L1+L2 与集群同槽失效** | `CachingProfile`（`SC4056`）+ `createLayeredReadCacheStore`（默认 `prefer-primary`）+ `createPgRedisCacheStore({ clusterHashTag })` 同槽防 `CROSSSLOT` + 编译期级联标签 DAG（`SC4057`） | `Metalama.Patterns.Caching`（`CachingProfile`、`LayeredCachingBackend`、`PreferMaster`、Redis `{hashTag}`、`CacheItem.Dependencies`） | `@nestjs/cache-manager`（基础 TTL 键值缓存，无编译期租户 `varyBy` 门禁 `SC4044` 或标签依赖 DAG 校验） | `@adonisjs/cache`（基于 BentoCache 的运行期多级 L1+L2 与标签缓存，无编译期租户隔离/标签闭合校验） | 无官方内置缓存切面，需在 `onBeforeHandle` / `onAfterHandle` 手写缓存读写与键拼接 |
+| **10. 前置/后置契约与 OpenAPI / WebMCP 投射** | 配置级与行内 `contracts` 编译生成单态 `generated/contracts.ts`（`SC6014`/`SC6015` + 静态正则 ReDoS 门禁 `SC6028`），自动投射至 OpenAPI 3.1 与 W3C WebMCP | `Metalama.Patterns.Contracts` 编译期织入 C# 入参/返回值断言，但不自动投射至 HTTP OpenAPI 或 WebMCP | `ValidationPipe`（`class-validator` 运行期反射校验），与 `@nestjs/swagger` 装饰器需双份维护或依赖 CLI 插件 | VineJS 预编译 Schema 请求校验，需显式在控制器内调用 `request.validateUsing()` | 路由内联 TypeBox `t.Object` 同时驱动请求校验与 OpenAPI，但缺少跨 Schema 自动织入的后置/跨字段不变量契约 |
+| **11. 架构即代码、受限实现与派生传递** | 内置 `layer-architecture`（`SC4250`）、`archPredicates` + `includeDerivedTypes`（`SC4240`/`SC4251`）、`@Internal`（`SC4257`）、`@Closed()`（`SC4258`）、`syntax-pattern`（`SC4256`）、AST 度量（`SC4249`） | `Metalama.Extensions.Architecture` + `Validation` + `Metrics`（`CanOnlyBeUsedFrom`、`InternalOnlyImplement`、`IncludeDerivedTypes`） | 无内置编译器门禁（需外部拼装 `eslint-plugin-boundaries` 或 Nx 模块标签，无法感知 DI Token 派生链） | 无内置架构依赖编译器门禁 | 无内置架构依赖编译器门禁 |
+| **12. 零 `eval` 与单二进制 Native AOT** | **100% 原生支持**（零 `reflect-metadata`、零 `Proxy`、零 `new Function`，直通 Stage-2 `bun build --compile --aot`） | 支持 .NET NativeAOT，但部分依赖运行期反射序列化的扩展需额外 Source Generator 适配 | `reflect-metadata`、`class-transformer` 与动态模块阻碍纯静态裁剪与严格零 `eval` 沙箱 | 面向 Node.js 运行时与动态 `import()` 懒加载控制器/中间件，无单二进制 Native AOT 管线 | 原生 `TypeCompiler` 依赖 `new Function`（零 `eval` 阻断）；叠加 `tsyringe` 后进一步引入 `reflect-metadata` AOT 慢路径（`SC4108`） |
+| **13. 源码物化脱钩（`divorce`）** | `supacloud app aspects --materialize --strip-config --write` 一键将全部隐式 Fabric 与契约无损还原为普通显式 TS 代码并校验等价性 | `metalama divorce` CLI 将织入代码物化回普通 C# 源码 | 不适用（本身即为运行期框架耦合代码） | 不适用 | 不适用 |
+| **14. IDE 切面透视与 AI MCP 工具链** | `.mlsym` `O(1)` 反向索引 + LSP 入向 CodeLens / 织入跳转 + **6 项只读编译器 MCP 工具**（含离线错误码百科 `app_diagnostic_explain` 与 `app_code_metrics`） | VS `Aspect Explorer` + `.mlsym` + `Metalama.Mcp`（`2027.0`） | 无原生切面织入链 IDE 静态透视或编译器 MCP | 无原生中间件有效链静态 LSP 透视 | 无原生钩子有效链静态 LSP 透视（依赖 TS 悬停查看深层推导类型） |
+| **15. 声明式切面测试与审计报告** | `.aspect-test.ts`（`// @expect-diagnostic` + `.snap` + `.fixed.ts`）、`--sarif`（SARIF 2.1.0 + QuickFix）与零脚本 `aspects --html` 双栏 Diff 报告 | `Metalama.Testing.AspectTesting` + `HtmlWriter` + MSBuild `<ErrorLog>` SARIF | 需启动 `Test.createTestingModule` + `supertest` 运行期集成测试验证拦截器顺序 | 需启动 `testUtils.httpServer()` 运行期 HTTP 测试验证中间件 | 需通过 `app.handle(new Request(...))` 运行期调用验证钩子 |
+| **16. PR 防回退治理棘轮** | **`SC4230` / `SC4233` 纯 AST 棘轮**：PR 中删减切面策略、放宽缓存租户隔离、移除 `includeDerivedTypes` 或扩大豁免面直接阻断合入 | 无内置 Git 基线棘轮（依赖外部 Roslyn Baseline / Sonar 规则） | 无 | 无 | 无 |
+
+### 5.2 同一业务场景下五款框架的 AOP 语法全景对照
+
+为直观对比语法表达力、类型安全性与运行期代价，以下用五款框架实现**完全相同的订单垂直切片横切需求**：
+
+- **读边界 `GET /orders/:orderId`**：要求自动织入① **静态 DI 注入的耗时指标切面**（必须在读缓存之前执行以统计真实命中耗时）、② **多租户隔离的命名 Profile 读缓存**（标签 `orders:detail`，自动排除追踪参数 `traceId`）；
+- **写边界 `POST /orders/:orderId/approve`**：要求① **前置字段契约校验**（审批备注 `note` 非空且去首尾空格）、② **权限守卫**（`orders:approve`）、③ **单事务持久化执行且严禁篡改返回对象身份**、④ **成功后级联失效** `orders:detail` 与下游汇总标签 `orders:list`；
+- **架构封装边界**：支付网关基类 `PaymentGatewayBase` 允许跨模块构造器 DI 注入，但严禁 `billing` 以外的模块私自继承或实现。
+
+#### 1) SupaCloud（`@supacloud/app` + `@supacloud/compiler`：编译期 8 层静态边界 AOP）
+
+```ts
+// 1. 定义可静态 DI 注入、带编译期资格与偏序约束的无状态切面 (SC4034 / SC4035 / SC4051)
+import {
+  Body, Closed, Command, Controller, Get, METRICS_COLLECTOR, Module, Param, Post,
+  cacheInvalidationAspect, defineInjectableAspectFactory, defineModuleFabric,
+  profileReadCacheAspect, type MetricsCollector,
+} from "@supacloud/app";
+import { t, type Static } from "@supacloud/host";
+import { Effect } from "effect";
+
+export const orderMetricsAspect = defineInjectableAspectFactory(
+  {
+    effectKind: "observer",
+    role: "telemetry",
+    deps: [METRICS_COLLECTOR] as const,
+    inheritable: true,
+    // 编译期拓扑保证在任何 read-cache 角色切面外层执行，环冲突直接报 SC4034
+    order: { before: ["role:read-cache"] },
+  },
+  (_cfg: void, collector: MetricsCollector) => async (ctx, next) => {
+    const sample = collector.recordStart({
+      kind: ctx.kind,
+      operation: ctx.name,
+      module: ctx.target?.module,
+      dimensions: {},
+    });
+    const started = performance.now();
+    try {
+      const res = await next();
+      await sample.finish("ok", performance.now() - started);
+      return res; // @Command 边界强制校验 Object.is(res, committedValue)
+    } catch (err) {
+      await sample.finish("error", performance.now() - started);
+      throw err;
+    }
+  },
+);
+
+// 2. 模块级 Fabric：同一处声明架构校验 (verify) 与按边界自动织入 (weave)
+const ordersFabric = defineModuleFabric({
+  verify: {
+    requireCommandGovernance: { requirePermission: true, requireIdempotency: true, requireAudit: true },
+    requireCacheGovernance: true,
+    codeMetrics: { maxCyclomaticComplexity: 10, maxConstructorDeps: 6 },
+  },
+  weave: [
+    { targets: ["route", "command"], aspects: [orderMetricsAspect()] },
+  ],
+});
+
+// 3. @Closed() (SC4258)：允许 orders 模块通过构造器 DI 注入，但严禁非 billing 模块 extends/implements
+@Closed({ reason: "核心清算网关仅允许 billing 模块扩展适配器", allowModules: ["billing"] })
+export class PaymentGatewayBase {}
+
+// 4. 业务控制器与持久化 @Command：零样板手工包裹，前置契约与级联缓存标签全部在编译期闭合
+const OrderIdParams = t.Object({ orderId: t.String({ format: "uuid" }) });
+const ApproveBody = t.Object({ note: t.String({ maxLength: 200 }) });
+const OrderDto = t.Object({ orderId: t.String(), status: t.String() });
+
+@Command({
+  name: "orders.approve",
+  permission: "orders:approve",
+  idempotency: "required",
+  transaction: "required",
+  audit: "orders.approved",
+})
+export class ApproveOrderCommand {
+  execute(orderId: string, _body: Static<typeof ApproveBody>) {
+    return Effect.succeed({ orderId, status: "approved" });
+  }
+}
+
+@Controller("/orders")
+export class OrdersController {
+  constructor(private readonly approveCmd: ApproveOrderCommand) {}
+
+  @Get("/:orderId", {
+    params: OrderIdParams,
+    responses: { 200: OrderDto },
+    tags: ["orders:detail"],
+    aspects: [
+      // 编译期折叠 supacloud.config.ts 中的 cacheGovernance.profiles["hot-detail"] (SC4056)
+      // 若误挂到 @Post 或 @Sse 路由上，编译期直接报 SC4035 阻断！
+      profileReadCacheAspect({ profile: "hot-detail", excludeKeyFields: ["traceId"] }),
+    ],
+  })
+  getDetail(@Param("orderId") orderId: string) {
+    return Effect.succeed({ orderId, status: "pending" });
+  }
+
+  @Post("/:orderId/approve", {
+    params: OrderIdParams,
+    body: ApproveBody,
+    responses: { 200: OrderDto },
+    command: ApproveOrderCommand,
+    // 编译期根据 cacheGovernance.tagDependencies 自动静态展开为 ["orders:detail", "orders:list"] (SC4057)
+    invalidateTags: ["orders:detail"],
+    // 编译生成单态 generated/contracts.ts 校验器并同步投射至 OpenAPI 3.1 & W3C WebMCP (SC6014/SC6028)
+    contracts: [{ path: "note", notEmpty: true, trimmed: true }],
+    aspects: [cacheInvalidationAspect({})],
+    effect: { required: true, dependencies: [], errors: [] },
+  })
+  approve(@Param("orderId") orderId: string, @Body() body: Static<typeof ApproveBody>) {
+    return this.approveCmd.execute(orderId, body);
+  }
+}
+
+@Module({
+  name: "orders",
+  fabric: ordersFabric,
+  providers: [ApproveOrderCommand],
+  controllers: [OrdersController],
+})
+export class OrdersModule {}
+```
+
+#### 2) .NET 9/10 + Metalama（`2026.1` LTS / `2027.0`：Roslyn 编译器分叉 + 方法体 AST 重写）
+
+```csharp
+// 需安装 Metalama.Framework 并以专有 Metalama.Compiler 替换官方 Roslyn csc 编译器
+using Metalama.Extensions.Architecture.Aspects;
+using Metalama.Framework.Aspects;
+using Metalama.Framework.Eligibility;
+using Metalama.Framework.Fabrics;
+using Metalama.Patterns.Caching.Aspects;
+using Metalama.Patterns.Contracts;
+
+[AspectOrder(AspectOrderDirection.RunTime, typeof(OrderMetricsAttribute), typeof(CacheAttribute))]
+[assembly: AspectOrder(AspectOrderDirection.RunTime, typeof(OrderMetricsAttribute), typeof(CacheAttribute))]
+
+public sealed class OrderMetricsAttribute : OverrideMethodAspect
+{
+    // 向目标业务类隐式合成注入私有字段 _metrics ([Introduce] 改变类结构)
+    [IntroduceDependency]
+    private readonly IMetricsCollector _metrics;
+
+    public override void BuildEligibility(IEligibilityBuilder<IMethod> builder)
+        => builder.MustNotBeStatic();
+
+    // T# 模板在编译期重写目标方法内部 MSIL/AST 控制流
+    public override dynamic? OverrideMethod()
+    {
+        var sw = ValueStopwatch.StartNew();
+        try
+        {
+            var result = meta.Proceed(); // 内联替换为原方法体
+            this._metrics.RecordOk(meta.Target.Method.Name, sw.GetElapsedTime());
+            return result;
+        }
+        catch
+        {
+            this._metrics.RecordError(meta.Target.Method.Name, sw.GetElapsedTime());
+            throw;
+        }
+    }
+}
+
+// ProjectFabric 跨命名空间批量织入
+internal sealed class OrdersFabric : ProjectFabric
+{
+    public override void AmendProject(IProjectAmender amender)
+    {
+        amender.SelectTypesDerivedFrom(typeof(OrdersController))
+               .SelectMany(t => t.Methods)
+               .AddAspectIfEligible<OrderMetricsAttribute>();
+    }
+}
+
+// 受限实现门禁 (SupaCloud @Closed / SC4258 的上游对标原型)
+[InternalOnlyImplement]
+public interface IPaymentGateway {}
+
+public class OrdersController
+{
+    [Cache(ProfileName = "hot-detail")]
+    public OrderDto GetDetail(Guid orderId, [NotCacheKey] string? traceId = null)
+        => new(orderId, "pending");
+
+    [InvalidateCache(nameof(GetDetail))]
+    public OrderDto Approve(Guid orderId, [NotEmpty] string note)
+        => new(orderId, "approved");
+}
+```
+
+#### 3) NestJS 12（运行期 `reflect-metadata` + RxJS `Observable` 拦截链）
+
+```ts
+// 依赖 reflect-metadata 与 rxjs；每次请求分配 ExecutionContext + Observable 管道
+import {
+  Body, CallHandler, Controller, ExecutionContext, Get, Injectable,
+  Module, NestInterceptor, Param, ParseUUIDPipe, Post, SetMetadata,
+  UseGuards, UseInterceptors,
+} from "@nestjs/common";
+import { CacheInterceptor, CacheTTL } from "@nestjs/cache-manager";
+import { Observable, tap } from "rxjs";
+
+@Injectable()
+export class OrderMetricsInterceptor implements NestInterceptor {
+  constructor(private readonly metrics: MetricsService) {}
+
+  intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const started = performance.now();
+    const handlerName = `${ctx.getClass().name}.${ctx.getHandler().name}`;
+    return next.handle().pipe(
+      tap({
+        next: () => this.metrics.recordOk(handlerName, performance.now() - started),
+        error: () => this.metrics.recordError(handlerName, performance.now() - started),
+      }),
+    );
+  }
+}
+
+// 注意：
+// 1. 装饰器数组顺序完全靠人工维护；若将 CacheInterceptor 写在 OrderMetricsInterceptor 前，缓存命中将漏记指标且编译期零告警。
+// 2. 若误把 @UseInterceptors(CacheInterceptor) 标在 @Post 上，TypeScript 与 Nest CLI 均不会报错。
+// 3. 缺少内置标签级联失效 DAG 与单事务 @Command 返回身份冻结，需在业务方法内手写 cacheManager.del(...)。
+@Controller("orders")
+@UseInterceptors(OrderMetricsInterceptor)
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Get(":orderId")
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(30_000)
+  getDetail(@Param("orderId", ParseUUIDPipe) orderId: string) {
+    return this.orders.getDetail(orderId);
+  }
+
+  @Post(":orderId/approve")
+  @UseGuards(PermissionsGuard)
+  @SetMetadata("permission", "orders:approve")
+  async approve(@Param("orderId", ParseUUIDPipe) orderId: string, @Body() dto: ApproveOrderDto) {
+    const res = await this.orders.approve(orderId, dto);
+    await this.orders.evictOrderCaches(orderId); // 散落在业务代码中的手工缓存清理
+    return res;
+  }
+}
+
+@Module({ controllers: [OrdersController], providers: [OrdersService, OrderMetricsInterceptor] })
+export class OrdersModule {}
+```
+
+#### 4) AdonisJS v6（运行期 `@inject()` IoC + 三层 `HttpContext` 中间件栈 + Bouncer）
+
+```ts
+// app/middleware/order_metrics_middleware.ts —— 清晰的下游/上游 await next() 模型，但仅作用于 HTTP 路由层
+import { inject } from "@adonisjs/core";
+import type { HttpContext } from "@adonisjs/core/http";
+import type { NextFn } from "@adonisjs/core/types/http";
+import MetricsService from "#services/metrics_service";
+
+@inject()
+export default class OrderMetricsMiddleware {
+  constructor(private metrics: MetricsService) {}
+
+  async handle(ctx: HttpContext, next: NextFn) {
+    const started = performance.now();
+    try {
+      await next();
+      this.metrics.recordOk(ctx.route?.name ?? ctx.request.url(), performance.now() - started);
+    } catch (error) {
+      this.metrics.recordError(ctx.route?.name ?? ctx.request.url(), performance.now() - started);
+      throw error;
+    }
+  }
+}
+
+// start/routes.ts + app/controllers/orders_controller.ts
+import router from "@adonisjs/core/services/router";
+import cache from "@adonisjs/cache/services/main";
+import vine from "@vinejs/vine";
+import { middleware } from "#start/kernel";
+
+const approveValidator = vine.compile(vine.object({ note: vine.string().trim().minLength(1).maxLength(200) }));
+
+router
+  .group(() => {
+    router.get("/orders/:orderId", async ({ params, auth }) => {
+      // 缓存读写、租户前缀拼接与标签注册需在 Handler 内部命令式调用 BentoCache
+      return cache.namespace(`tenant:${auth.user!.tenantId}`).getOrSet({
+        key: `order:${params.orderId}`,
+        ttl: "30s",
+        tags: ["orders:detail"],
+        factory: () => ({ orderId: params.orderId, status: "pending" }),
+      });
+    });
+
+    router.post("/orders/:orderId/approve", async ({ params, request, bouncer }) => {
+      await bouncer.authorize("orders:approve");
+      const payload = await request.validateUsing(approveValidator);
+      const result = { orderId: params.orderId, status: "approved", note: payload.note };
+      // 标签失效同样靠业务代码手工触发；漏失效或拼错标签名无编译期 SC4045/SC4057 校验
+      await cache.deleteByTag({ tags: ["orders:detail", "orders:list"] });
+      return result;
+    });
+  })
+  .use([middleware.auth(), middleware.orderMetrics()]);
+```
+
+#### 5) Elysia 2 + IoC（`macro` 生命周期钩子 + `tsyringe` 外部依赖注入容器）
+
+在 Elysia 中接入 IoC 通常面临**“原生链式上下文推导”**与**“外部装饰器 IoC 容器（`tsyringe` / `inversify` / `elysiajs-di`）”**之间的结构性张力：
+
+```ts
+// 接入 tsyringe 必须开启 emitDecoratorMetadata 并全局引入 reflect-metadata（触发 AOT 慢路径 SC4108）
+import "reflect-metadata";
+import { Elysia, t } from "elysia";
+import { container, injectable, singleton } from "tsyringe";
+
+@singleton()
+class MetricsCollector {
+  record(op: string, ms: number, ok: boolean) { /* ... */ }
+}
+
+@injectable()
+class OrdersService {
+  constructor(private readonly metrics: MetricsCollector) {}
+  async approve(orderId: string, note: string) {
+    return { orderId, status: "approved" as const, note };
+  }
+}
+
+// 通过 Elysia 1.2+/2.0 对象式 macro 封装鉴权、耗时与手工缓存钩子
+const governancePlugin = new Elysia({ name: "orders-governance" }).macro({
+  permission(requiredPerm: string) {
+    return {
+      beforeHandle({ headers, status }) {
+        const perms = (headers["x-permissions"] ?? "").split(",");
+        if (!perms.includes(requiredPerm)) return status(403, { code: "FORBIDDEN" });
+      },
+    };
+  },
+  observed(operationName: string) {
+    return {
+      async beforeHandle({ store }) {
+        (store as Record<string, number>)[operationName] = performance.now();
+      },
+      afterHandle({ store }) {
+        const started = (store as Record<string, number>)[operationName] ?? performance.now();
+        // 钩子与 IoC 容器割裂：需在运行时通过全局 container.resolve 手动拉取单例
+        container.resolve(MetricsCollector).record(operationName, performance.now() - started, true);
+      },
+    };
+  },
+});
+
+// 注意三项工程边界：
+// 1. 钩子严格依赖链式注册先后顺序：若在 .use(governancePlugin) 之前声明的路由，不会继承插件内的 onError / 钩子。
+// 2. t.Object 默认由 Elysia 在运行期通过 TypeCompiler (new Function) 动态生成校验函数，在严格零 eval / Edge 沙箱中直接阻断。
+// 3. 若改用 elysiajs-di / elysia-decorator 等 @Controller 装饰器包装层以获得构造器注入，则会丢失 Elysia 链式返回类型推导（Eden Treaty 无法直接零生成同步类型），同时仍无编译期切面资格 (SC4035) 或作用域泄漏 (SC1002) 证明。
+export const ordersApp = new Elysia({ prefix: "/orders" })
+  .use(governancePlugin)
+  .get(
+    "/:orderId",
+    async ({ params }) => ({ orderId: params.orderId, status: "pending" }),
+    {
+      params: t.Object({ orderId: t.String({ format: "uuid" }) }),
+      observed: "orders.getDetail",
+    },
+  )
+  .post(
+    "/:orderId/approve",
+    async ({ params, body }) => {
+      const svc = container.resolve(OrdersService);
+      return await svc.approve(params.orderId, body.note.trim());
+    },
+    {
+      params: t.Object({ orderId: t.String({ format: "uuid" }) }),
+      body: t.Object({ note: t.String({ minLength: 1, maxLength: 200 }) }),
+      permission: "orders:approve",
+      observed: "orders.approve",
+    },
+  );
+```
+
+### 5.3 核心架构结论：为什么“静态边界 Fabric + 零容器 DI”是 TypeScript AOT 后端的最优解
+
+从上述五套真实代码的对照可以清晰看到三条分水岭：
+
+1. **相比 NestJS 12 与 AdonisJS v6**：SupaCloud 保留了完全一致的 `@Module` / `@Controller` / 构造器 DI 业务可读性，但将原本发生在每一次 HTTP 请求上的反射元数据读取、RxJS `Observable` 包装与容器动态查找**100% 移到了构建期**，同时补齐了运行期框架无法实现的编译期挂载资格门禁（`SC4035`）、拓扑环路检测（`SC4034`）、切面无状态校验（`SC4051`）与缓存标签 DAG 校验（`SC4057`）。
+2. **相比 Elysia 2 + 外部 IoC（`tsyringe` / `inversify`）**：在微框架上外挂装饰器 IoC 容器往往陷入“既引入了 `reflect-metadata` 与 `new Function` 破坏零 `eval` AOT，又打断了链式泛型丢失 Eden 类型推导，同时还没有真正的模块化作用域与非 HTTP 任务边界治理”的双输局面；SupaCloud 在保持扁平类方法签名（百模块级 `tsc` 秒级增量检查）的同时，直接由同一个 `ApplicationGraph` 零反射生成端到端强类型 `client.ts`、OpenAPI 3.1 与 Stage-2 Native AOT 二进制。
+3. **相比 .NET 9/10 + Metalama**：SupaCloud 吸收了 Metalama 最具工程价值的 8 层 Fabric 级联、`BuildEligibility`、`CachingProfile` / 双层缓存 / 级联标签、`@Closed()` / `includeDerivedTypes` 架构门禁、`divorce` 物化与 `Metalama.Mcp` 工具链，但通过**主动冻结五项硬架构上限**（只织入显式边界、不注入合成类成员、不执行图灵完备编译期用户脚本、不重放 `@Command` `next()`、零专有编译器分叉），实现了标准 TypeScript `tsc` 零插件兼容与从代码切面到 PostgreSQL 19 `FORCE RLS` / `SC4255` 索引计划的全栈编译期闭合。

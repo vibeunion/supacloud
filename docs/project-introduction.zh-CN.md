@@ -13,7 +13,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 - 每个项目拥有独立 PostgreSQL 数据库（`supa_<ref>`）、独立数据库角色、独立 Postrust 与 GoTrue 进程、独立 `enc:v2:` HKDF-SHA256 + AAD 密码学边界与 Pingap 路由；
 - 纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`）将租户控制编排、Release Saga 原子发布、零控制面数据网关与异步工作流监管解耦到独立 systemd 守护进程；
 - Web Console（Svelte 5 + `@svadmin/*`）以及默认纯 Rust 原生运行的开发者 CLI（`supacloud`）、运维 CLI（`supacloud-admin`）与统一分发器（`supacloudctl`）覆盖日常交付与四层免 SSH 运维；
-- 可选的编译期应用工程层（`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、`.linq`/`.logdef` 语言拓展、240 项 `SCxxxx` 诊断（含 `SC4255` 复合索引与 `EXPLAIN` 门禁）与行级安全策略前移到编译阶段；
+- 可选的编译期应用工程层（`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、`.linq`/`.logdef` 语言拓展、260 项 `SCxxxx` 诊断（含 `SC4255` 复合索引与 `EXPLAIN` 门禁）与行级安全策略前移到编译阶段；
 - 独立的纯 Rust 单文件运行时（`supacloud-standalone`）在单个可执行文件内集成私有 Unix Socket PostgreSQL、Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker，满足本地开发、每工作树 CI 与小型单项目部署。
 
 ## 2. 三个互补的产品层次
@@ -93,9 +93,9 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 
 | 分组 | 核心 Packages | 职责边界 |
 | --- | --- | --- |
-| 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器、`production: true` 启动门禁与静态切面原语；三档渐进式 AOT 代码生成（`bundle/index.aot.ts` 强约束）、`doctor --production`、Metalama 7 层级联 Fabric 治理与 LSP；零 Elysia 原生 `Bun.serve` 宿主（`@supacloud/host`）；交付契约、Stage-2 `delivery_tier` 与测试工具 |
+| 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器、`production: true` 启动门禁与静态切面原语；三档渐进式 AOT 代码生成（`bundle/index.aot.ts` 强约束）、`doctor --production`、Metalama 8 层级联 Fabric 治理、机械化证伪与 LSP；零 Elysia 原生 `Bun.serve` 宿主（`@supacloud/host`）；交付契约、Stage-2 `delivery_tier` 与测试工具 |
 | 数据库治理与持久化编排 | `@supacloud/db`、`@supacloud/db-zenstack`、`@supacloud/model-tooling`、`@supacloud/commands`、`@supacloud/contracts`、`@supacloud/approval`、`@supacloud/worker` | 运行期零 `eval` 数据库原语与延迟加载 `libpg-query` 的离线治理拆分；ZenStack v3 ZModelIR 与 `FORCE ROW LEVEL SECURITY` 策略编译；四态持久化事务 Command 与审计账本；Maker-Checker 持久化审批状态机与项目队列 Worker |
-| 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；Rust 原生 CLI 优先的 npm 分发包装器（含 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 扩展（239 项诊断） |
+| 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；Rust 原生 CLI 优先的 npm 分发包装器（含 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 扩展（260 项诊断） |
 
 ## 4. 关键工程机制
 
@@ -122,7 +122,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 为同时适配 Bun Standalone 字节码模式（`--compile --bytecode --trim`）与原生 AOT 模式（`--compile --aot --trim`，要求类型保留侧车 `bundle/index.aot.ts` 并支持 `--pgo-auto`），编译器在 `verifyZeroEval` 门禁下严禁输出 `eval`、`new Function`、`node:vm`、动态 `import()` 或运行期 `Proxy`：
 
 - 数据热路径（TypeBox 路由校验与参数转换、单遍 JSON 响应序列化、构造器静态 DI 工厂、位置直调器、PII 路径前缀树脱敏、编译期字段契约、静态 SQL Row Mapper）全部展开为单态静态 TypeScript；
-- 横切治理采用编译期 7 层级联 Fabric（`defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < inherited < @Controller < operation`），在编译期完成拓扑排序（`SC4034`、`SC4038`）、挂载资格检查（`SC4035`）、目标契约检查（`SC4036`）、ReBAC v1.2 校验（`SC4040`–`SC4043`）及缓存/存储/队列/媒体静态门禁（`SC4044`–`SC4050`），不改写业务方法体 AST，也不破坏 `@Command` 单一事务回执与 `Object.is` 返回值完整性。
+- 横切治理采用编译期 8 层级联 Fabric（`defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < controllerFabric < inherited < @Controller < operation`），在编译期完成拓扑排序（`SC4034`、`SC4038`）、挂载资格检查（`SC4035`）、目标契约检查（`SC4036`）、ReBAC v1.2 校验（`SC4040`–`SC4043`）及缓存/存储/队列/媒体静态门禁（`SC4044`–`SC4050`），不改写业务方法体 AST，也不破坏 `@Command` 单一事务回执与 `Object.is` 返回值完整性。
 
 ### 4.4 单一 Database Contract 与双命令账本隔离
 

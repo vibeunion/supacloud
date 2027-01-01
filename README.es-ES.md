@@ -8,7 +8,7 @@ SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust (`3
 una capa opcional de ingeniería de aplicaciones en tiempo de compilación (`22` paquetes TypeScript). La
 plataforma gestiona el aislamiento por proyecto en PostgreSQL 19, Release Sagas
 atómicas, enrutamiento con Pingap, observabilidad, actualizaciones y
-recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval, 240
+recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval, 260
 diagnósticos del compilador (`SC1xxx`–`SC8xxx`), verificación de índices compuestos `SC4255` + `EXPLAIN` y validación acotada al alcance modificado.
 
 [Empezar con vibecoding](#inicio-rápido) · [Elegir un límite](#elige-tu-límite) · [Entender la arquitectura](#arquitectura) · [Leer la documentación](#documentación)

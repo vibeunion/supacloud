@@ -41,7 +41,9 @@ SupaCloud 以 **Metalama** 作为编译期策略织入、架构治理与代码�
 | LSP `Aspect Explorer` 入向透视与织入目标导航（`Visual Studio Tools` + `2027.0` `.mlsym`） | 切面声明行 `"Aspect Explorer: Woven on N target(s)"` 入向 CodeLens、`textDocument/references` 隐式织入目标跳转与 `supacloud.aspectExplorer` 工作区层级树 | 基于 `.mlsym` `aspectUsageIndex` `O(1)` 反向定位所有显式及通过 Fabric/Policy 隐式织入该切面的边界目标 |
 | Roslyn `IOperation` / `NetAnalyzers` 异步、日志、异常因果链与加密随机源门禁 | 检测 `AbortSignal` 签名与透传（`CA1068`/`CA2016`）、`using` 释放（`CA2000`）、`*Sync` 阻塞 I/O（`CA1849`）、动态日志模板（`CA2254`）、吞异常/丢失 `{ cause }`（`CA1031`/`CA2200`）与 `Math.random()`（`CA5394`） | **`SC6017`–`SC6021`**、**`SC6023`**（`preserve_error_cause`）与 **`SC6024`**（`replace_insecure_random` 升级至 WebCrypto CSPRNG） |
 
-## 2. CLI 与 MCP 工作流
+## 2. CLI 与 MCP 工作流（对齐 `Metalama.Mcp` 2027.0）
+
+关于 SupaCloud 与 `.NET Metalama`、`NestJS 12`、`AdonisJS v6`、`Elysia 2 + IoC` 的 16 维 AOP 支持矩阵及同一业务场景完整代码对比，详见[框架架构对比第 5 节](../framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)。
 
 ```sh
 # 统一研发 CLI / MCP 入口
@@ -50,25 +52,93 @@ supacloud app aspects --diff [--target <name>] [--format json]
 supacloud app aspects --metrics [--target <name>] [--format json]
 supacloud app aspects --materialize [--strip-config] [--write] [--format json]
 
-# 底层编译器 CLI（含 .supacloud/aspects.introspection.json 持久化内省索引）
-supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--introspect] [--diff] [--materialize] [--strip-config] [--write] [--json]
+# 底层编译器 CLI（含 .mlsym 持久化内省、跨应用 --workspace 聚合、零脚本静态 HTML 双栏报告、SARIF 2.1.0 与 --vcs-clean 门禁）
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--introspect] [--workspace] [--diff] [--ade] [--html <report.html>] [--materialize] [--strip-config] [--write] [--json]
+supacloud-compiler check [rootDir] [--strict] [--vcs-clean] [--sarif <report.sarif.json>] [--json]
+
+# 只读编译器 MCP 工具集（同样由 `supacloud mcp serve` 原生通过 JSON-RPC stdio 暴露）
+supacloud-compiler mcp-tool app_aspect_introspect --args '{"workspace":true}'
+supacloud-compiler mcp-tool app_aspect_preview_diff --args '{"target":"OrdersController.list","adeMarkdown":true}'
+supacloud-compiler mcp-tool app_syntax_pattern_search --args '{"pattern":"auditTrace($(evt), $(status))"}'
+supacloud-compiler mcp-tool app_compiler_diagnostics_sarif --args '{}'
+supacloud-compiler mcp-tool app_diagnostic_explain --args '{"code":"SC4258"}'
+supacloud-compiler mcp-tool app_code_metrics --args '{"module":"orders","minCyclomaticComplexity":5}'
 
 # 生成零 any、符合 SC4051 无状态约束的静态切面脚手架
 supacloud app generate --kind aspect --module <module> --name <aspect-name>
 ```
 
-## 3. 原生宿主协议映射与队列死信分流（`@supacloud/host`）
+## 3. 编译期架构能力与全链路工程闭环
 
-`@supacloud/host` 统一将切面与编译期契约异常映射为结构化 HTTP / SSE 错误响应（`422 ASPECT_PRECONDITION_FAILED`、`401 ASPECT_CACHE_IDENTITY_REQUIRED`、`403 ROUTE_PERMISSION_DENIED`、`429 ASPECT_RATE_LIMITED`、`503 ASPECT_BULKHEAD_REJECTED` / `ASPECT_CIRCUIT_OPEN`、`504 ASPECT_TIMEOUT` 及脱敏 `500`）；在后台队列 Worker 中，确定性契约/身份/权限拒绝（`isNonRetryableAspectProtocolError`）直接转入死信队列（`queue.deadLetter`）而不空耗重试配额，瞬态限流/熔断/超时则正常退避释放（`queue.release`）。
+### 3.1 8 层 Fabric 特化度级联、就近 `TypeFabric` 与架构即代码
+
+1. **传递式模块 Fabric（`defineTransitiveModuleFabric`）与控制器级就近 `TypeFabric`（`defineControllerFabric`）**：
+   - `ModuleFabricScope = "module" | "importers" | "module-and-importers"` 配合 `includeTransitive?: boolean` 可沿直接与多跳 `@Module({ imports })` 依赖图自动传递 `verify` 规则与 `weave` 切面策略（当消费者集合为空时自动跳过，避免无引用 SDK 模块向全局泄漏策略）。
+   - `@Controller({ fabric })` 类级 `verify` + `weave` 降级为第 5 层级联策略，与项目、模块、继承链及操作级无缝融合。
+   - **确定性 8 层特化度级联**：Tier 0（`defaultAspects`）-> Tier 1（项目 `fabrics` / `aspectPolicies`）-> Tier 2（`transitiveModuleFabric`，跨 SDK 同层冲突触发 `SC4033`）-> Tier 3（所属模块 `moduleFabric`）-> Tier 4（`inherited` 继承链）-> Tier 5（`controllerFabric`）-> Tier 6（`@Controller({ aspects })`）-> Tier 7（操作级显式 `aspects`）。配合 `optionsStrategy: "merge"`，编译器在构建期将 8 层普通对象参数递归合并为单一提升常量 `__configuredAspect_<Module>_<name>_<hash8>`，并由 `SC4038`（`explicit-aspect-order-violation`）+ `reorder_explicit_aspects` 自动修复、`SC4230` 棘轮与 `divorce` 物化完整覆盖。
+2. **`Metalama.Extensions.Architecture` 对称架构门禁（`SC4240`、`SC4250`、`SC4251`、`SC4252`、`SC4258`）与角色级 `skipAspects`**：
+   - `layer-architecture`（`SC4250`）跨直接 `@Module` 导入、重导出模块/Provider 与 `providedIn: "root"` 令牌强制执行 N 层有向无环架构矩阵，支持 `requireAllModulesLayered`、`excludeModules` 与 `remove_module_import` QuickFix。
+   - `can-only-be-used-from`（`SC4240`）与负向对偶 `cannot-be-used-from`（`SC4251`）支持 `archPredicates`（`and` / `or` / `not`）、`ReferenceKinds`（区分 `type-import`、`value-import`、`di-inject`、`new-instantiation`、`inheritance`）以及 **`includeDerivedTypes: true`**（将 `targetTokens` 访问限制沿静态继承链与 DI Token 别名传递至全部派生子类）。
+   - `extractClassHeritageContract` 零反射提取传递 `extends` 基类与 `implements` 接口契约至 `ControllerNode` / `CommandNode` / `JobNode` / `ProviderNode`，同时驱动基于接口匹配的 Fabric 织入、`implement-contract`（`SC4252`）、`derived-naming-convention`（`SC4243`）与 `@Closed()` / `internal-only-implement`（`SC4258`）。
+   - `skipAspects` 支持精确名称、`"role:<role>"` 与 `"*"`（`SC4032` 校验），精确区分控制器级豁免（跳过 Tier 0–5）与操作级豁免（跳过 Tier 0–6），同时保留操作级显式替换切面。
+
+### 3.2 Schema 驱动编译期契约、机械化证伪（Falsification）与无损 `divorce` 物化
+
+1. **零样板编译期契约自动织入与就近 `contracts`**：
+   - `ContractValidatorSpec.target`（`{ module?, route?, command?, job?, schema? }`）在编译、`checkProject` 与 LSP 实时诊断中对照提取的 TypeBox Schema 校验字段路径（`SC6014`）、规则类型兼容性（`SC6015`）及静态正则灾难性回溯风险（`SC6028`）。
+   - 配置级 `autoWeave`（绑定 `target` 时默认开启）与路由/`@Command`/`@Job` 就近声明的 `contracts` 统一编译进 `generated/contracts.ts`，并在 `generated/application.ts` 内自动织入单态 `create<Pascal>ContractAspect()`（消除 `src -> generated` 循环引用，同时保持非 Command 管线单态内联展开与 `@Command` `Object.is` 返回引用恒等）。
+2. **防回退 `SemanticSnapshot` 与 `GovernanceRatchet`（`SC4230` / `SC4234`）**：
+   - 将 `@Command({ input, output })` Schema 指纹、`controller.fabric`、`suppressDiagnostics`、`cacheGovernance`、`platformRequirements` 与就近 `contracts` 纳入语义快照与 AST 棘轮，逐规则阻止删减或弱化契约。
+3. **自动织入契约的无损 `metalama divorce` 物化**：
+   - `materializeProjectAspects` 生成 `src/aspects/contracts.materialized.ts`，在开启 `--strip-config` 时剥离就近与配置级隐式规则，并通过 `verifyAspectDivorceEquivalence` 校验阶段顺序与合并参数 100% 等价。
+4. **机械化属性证伪、反例收缩（Shrinking）与 CLI Cram 回归验证**：
+   - 直接复用现有 TypeBox JSON Schema 与 `ContractValidatorSpec`（零第二套契约 DSL），提供确定性种子属性生成（`conforming` / `adversarial` / `mixed`）、结构化反例收缩（`runPropertyFalsification`）、权限矩阵证伪（`falsifyGovernancePermissionMatrix`）与 CLI Cram 交互快照验证（`verifyCramTranscript`）。
+
+### 3.3 切面/Fabric 不可变性、AST 代码度量与目标感知审计豁免
+
+1. **切面与 Fabric 无状态及 `[Durable]` 句柄防泄漏校验（`SC4051`）**：
+   - 静态扫描 `defineStaticAspect*`、`defineBoundaryAdvice`、`defineInjectableAspect*` 及 `define*Fabric` 回调，阻断改写外部词法变量、模块单例或捕获集合（除非委派给静态 DI 端口或显式声明非空 `stateful: { reason }`），并禁止在切面或 Fabric 中驻留 `ts.Program` / `ts.SourceFile` / `ts.TypeChecker` 等编译器 AST 句柄。
+2. **切面互斥（`SC4053`）、未使用切面卫生（`SC4054`）与流式资格保护（`SC4035` / `SC4036`）**：
+   - 内置读缓存切面原生携带 `forbidStreaming: true`，物理封堵在 `@Sse` / `@Ndjson` 流式 `GET` 路由上误挂读缓存的隐患；`scanUnusedProjectStaticAspects` 自动检出 `src/` 中从未被织入或引用的死切面（`SC4054`）。
+3. **编译期 AST 代码度量（`SC4249`）与参数级诊断豁免（`SC4052` / `SC4233`）**：
+   - 确定性 AST 度量（有效代码行数、语句数、圈复杂度、参数个数、构造器依赖扇入）可在 `ArchitectureRule`、项目/模块/控制器 Fabric 中分层设卡，也可通过 MCP `app_code_metrics` 按模块实时查询。
+   - 受严格白名单与必填 `reason` 约束的 `suppressDiagnostics: [{ code, target?, reason }]` 在豁免失效时报告 `SC4052`（附带目标感知移除 QuickFix），移除 `target` 放大豁免范围则触发 `SC4233` 阻断。
+4. **标准静态 DI 切面令牌与 `[CacheKey]` / `[NotCacheKey]` 投影**：
+   - `READ_CACHE_STORE === READ_CACHE_STORE_PORT`、`RATE_LIMIT_STORE === RATE_LIMIT_STORE_PORT`、`METRICS_COLLECTOR === METRICS_COLLECTOR_PORT`、`CACHING_PROFILES` 与 `CACHE_LOCK_MANAGER` 统一支撑 `readCacheAspect`、`profileReadCacheAspect`、`cacheInvalidationAspect`、`rateLimitAspect` 与 `injectableMetricsAspect`。
+
+### 3.4 原生宿主协议映射、信封归一化与一等公民取消语义（`@supacloud/host`）
+
+1. **HTTP / Command / Job 信封自动归一化与确定性缓存键**：
+   - 编译产出的 `validate<Pascal>Contract` 与运行期 `createContractAspect` 在路由管线上自动解包 `{ body, params, query }` 信封（在扁平 `@Command`/`@Job` 入参上零额外分配）；`createDeterministicCacheKey` 自动剥离 `request`、`headers`、`cookie` 等易变传输元数据。
+2. **结构化 HTTP/SSE 错误映射与后台队列死信分流**：
+   - `@supacloud/host` 统一将切面与契约异常映射为 `422 ASPECT_PRECONDITION_FAILED`、`401 ASPECT_CACHE_IDENTITY_REQUIRED`、`403 ROUTE_PERMISSION_DENIED`、`429 ASPECT_RATE_LIMITED`、`503 ASPECT_BULKHEAD_REJECTED` / `ASPECT_CIRCUIT_OPEN`、`504 ASPECT_TIMEOUT` 及脱敏 `500`；在后台队列 Worker 中，确定性契约/身份/权限拒绝（`isNonRetryableAspectProtocolError`）直接转入死信队列（`queue.deadLetter`）而不空耗重试配额，瞬态限流/熔断/超时则正常退避释放（`queue.release`）。
+3. **一等公民取消（Cancellation）语义**：
+   - `isCancellationError` 统一识别 `AbortError` 与 Effect 中断标记：`createCircuitBreakerAspect` 默认不将调用方主动取消计入故障阈值避免误开路，`createOtelAspect` 标注 `supacloud.cancelled: true`，宿主将纯中断映射为 `499 EFFECT_INTERRUPTED`。
+
+### 3.5 OpenAPI 3.1、W3C WebMCP 与零 `eval` 受控智能体编排投射
+
+1. **契约与切面语义自动投射至 OpenAPI 3.1、WebMCP 与 `/.well-known/model-context.json`**：
+   - 无条件前置契约自动叠加至 OpenAPI 3.1 `parameters` / `requestBody`（保留 `$ref` 的 `allOf` 覆盖）与 `generated/webmcp.ts`（`WEBMCP_TOOL_CATALOG`）；同时根据已织入的鉴权、租户缓存、背压与超时切面自动推导 `bearerAuth` 及 `401`/`403`/`429`/`503`/`504` 响应契约，并输出 `x-supacloud.aspects` 与 `x-supacloud.contracts` 扩展元数据。
+2. **按权限收敛的客户端智能体编排沙箱**：
+   - `renderGovernedAgentOrchestratorModule` 生成严格受限于 `ModelContextManifest` 的零 `eval` 工具箱（强制携带 `idempotencyKey` 与 `AbortSignal`）；`validateAgentOrchestrationScript` 在沙箱运行前静态拦截 `eval`、`Function`、动态 `import()`、`process`、`Bun.spawn`、`node:*` 与未授权工具调用。
+
+### 3.6 增量编译缓存完备性、ADE 语义审阅与后端单态 AOT 治理扩展
+
+1. **增量编译缓存完备性与阶段耗时遥测**：
+   - `COMPILER_CODEGEN_TEMPLATE_EPOCH`、`optionsKeyOf` 与 `ModuleDependencyGraph` 保障增量失效零漏判，`CompileStats` 暴露 `timingsMs` 与 `moduleCacheHitRatio`。
+2. **声明优先 ADE 审阅、词法 Token Diff 与内联 Mermaid 管线图**：
+   - `renderAspectDiffPreview` 与 `formatAspectAdeReviewMarkdown`（`aspects --diff --ade`）过滤纯排版换行噪音并输出 `flowchart LR` 切面管线图，对接 VS Code `supacloud.previewAspectDiff` / `supacloud.previewAspectAde` 面板。
+3. **后端 AOT 遗留包隔离（`SC4253`）与 JSC 单态对象形状守护（`SC4254`）**：
+   - `forbid-legacy-aot-packages`（**`SC4253`**）拦截 CommonJS 语法与 `bcrypt`/`jsonwebtoken`/`uuid`/`ajv`/`ioredis` 等遗留依赖并提供 `replace_legacy_aot_import` AST 修复；`require-monomorphic-aot-shapes`（**`SC4254`**）拦截 `delete` 属性删除与分叉的 `return { ... }` 键顺序，配合 `AotCompatRegistry` 与平台封闭白名单 `KNOWN_ZERO_EVAL_PACKAGE_SHIMS` 保障 Stage-1/Stage-2 Native AOT 峰值性能（详见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)）。
 
 ## 4. 五项硬架构上限（为何有意排除其余动态/侵入式特性）
 
 在冻结的零反射、零动态求值 AOT 执行契约下，SupaCloud 已到达编译期 Metalama 对齐的理论边界，以下五类机制因违反核心不变量被永久排除：
 
-1. **任意业务方法内部或私有辅助函数 AST 改写（`OverrideMethod` 内部拦截、`OverrideFieldOrProperty`）**：破坏仅在模块/路由/Command/Job 显式边界织入的可预测性。
-2. **向现有类动态注入成员或合成接口实现（`[Introduce]`、Mixins）**：破坏标准 `tsc` 与编辑器零插件类型检查；跨切面依赖统一走静态构造器 DI（`defineInjectableAspect`）与 `generated/*.ts`。
-3. **编译期图灵完备命令式模板执行或运行期多次重入 `next()` 循环**：破坏确定性封闭构建、单次 continuation 结构化并发（`EXECUTION_CONTINUATION_REUSED`）与单一 `@Command` 事务账本。
-4. **篡改或短路 `@Command` 返回值**：违反 `Object.is(result, value)` 数据完整性护栏，确保幂等回执与审计日志记录的始终是真实提交的业务对象。
+1. **任意业务方法内部或私有辅助函数 AST 改写（`OverrideMethod` 内部拦截、`OverrideFieldOrProperty`、`OverrideEvent`）**：违反仅在 `Module` / `Route` / `Command` / `Job` 显式边界织入的原则，避免将副作用隐藏在黑盒内部辅助调用中并破坏 `inspect` / `executionPlan` 确定性。
+2. **向现有类动态注入成员或合成接口实现（`[Introduce]`、`Adviser.ImplementInterface`、`INotifyPropertyChanged`）**：破坏标准 `tsc` 与编辑器零插件类型检查；跨切面能力统一走显式静态构造器 DI（`defineInjectableAspect`）与 `generated/*.ts` 代码生成。
+3. **编译期图灵完备命令式 T# 模板执行或运行期多次重入 `next()` 循环**：破坏确定性封闭构建、单次 continuation 结构化并发（`EXECUTION_CONTINUATION_REUSED`）与单一 `@Command` 事务/回执/审计账本。
+4. **篡改或短路 `@Command` 返回值**：违反 `Object.is(result, value)` 数据完整性护栏（`ASPECT_RESULT_REPLACED` / `ASPECT_CONTINUATION_REQUIRED`），确保幂等回执与审计日志记录的始终是真实提交的领域对象。
 5. **运行期动态切点、`Proxy`、`reflect-metadata` 或 `eval` / `new Function`**：违反 `verifySelfContainedZeroEvalBundle` 零动态求值门禁与单态直接调用分发（详见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)）。
 
 ## 5. Wave-5 非侵入式生态收官特性（Metalama 2025.1–2027.0 / .NET 9–10.2 / Roslyn NetAnalyzers）

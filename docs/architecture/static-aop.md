@@ -4,7 +4,7 @@
 
 Status: **FROZEN**. The implemented static aspect pipeline and Angular-style constructor dependency-injection semantics are frozen: runtime pointcut discovery, method proxies, reflection containers, and browser-surface Angular APIs are permanently excluded. `@supacloud/app` and `@supacloud/app/core` never import `@angular/core`; the bundler external compatibility bridge is isolated inside `@supacloud/app/runtime`, and `createApplication` exposes no `injector` property.
 
-Start from the [Application Framework & Native Host Guide](../application-framework.md) for day-to-day feature engineering; see [metalama-alignment.md](metalama-alignment.md) for the 8-tier compile-time Fabric cascade and ceiling proofs, and [tiered-aot-governance.md](tiered-aot-governance.md) for 3-tier AOT delivery rules.
+Start from the [Application Framework & Native Host Guide](../application-framework.md) for day-to-day feature engineering; see [metalama-alignment.md](metalama-alignment.md) for the 8-tier compile-time Fabric cascade and ceiling proofs, [framework-comparison.md Section 5](../framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison) for the 16-dimension AOP matrix and side-by-side syntax comparison against `.NET Metalama`, `NestJS`, `AdonisJS`, and `Elysia + IoC`, and [tiered-aot-governance.md](tiered-aot-governance.md) for 3-tier AOT delivery rules.
 
 ## Architectural Baseline
 
@@ -69,5 +69,6 @@ Every aspect obeys six hard invariants:
 ## Implementation & Verification References
 
 - Runtime continuation and scope teardown contract: `packages/app/EXECUTION.md`
-- Static DI / AOP regression suites: `packages/compiler/src/framework-architecture.test.ts`, `packages/compiler/src/static-di-aop.test.ts`
-- Metalama alignment and hard ceiling proofs: [metalama-alignment.md](metalama-alignment.md)
+- Static DI / AOP and Metalama Waves 2–6 regression suites: `packages/compiler/src/framework-architecture.test.ts`, `packages/compiler/src/static-di-aop.test.ts`, `packages/compiler/src/metalama-ecosystem-wave2.test.ts` through `metalama-ecosystem-wave6.test.ts`
+- Metalama alignment and hard ceiling proofs (260 cataloged diagnostics + 6 read-only compiler MCP tools): [metalama-alignment.md](metalama-alignment.md)
+- Five-framework 16-dimension AOP matrix & side-by-side syntax comparison: [framework-comparison.md](../framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison)

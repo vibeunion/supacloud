@@ -4,14 +4,14 @@
 
 SupaCloud 可选应用工程栈以 **Metalama 编译期 Fabric 与架构治理**为主参考，结合 NestJS 风格业务模块组织、Angular 风格静态构造器依赖注入与 Micronaut 风格静态直接调用代码生成，为运行在原生 `Bun.serve`（`@supacloud/host`）与 Edge Worker 上的 TypeScript 后端提供零动态求值（zero-eval）AOT 工程闭环。
 
-关于静态 DI 语义、编译期 AOP 五项硬上限与三档渐进式 AOT 派生规范，详见 [architecture/static-aop.md](architecture/static-aop.md)、[architecture/metalama-alignment.zh-CN.md](architecture/metalama-alignment.zh-CN.md) 与 [architecture/tiered-aot-governance.zh-CN.md](architecture/tiered-aot-governance.zh-CN.md)。
+关于静态 DI 语义、编译期 AOP 五项硬上限、三档渐进式 AOT 派生规范及与 Metalama / NestJS / AdonisJS / Elysia (IoC) 的横切面语法对照，详见 [architecture/static-aop.zh-CN.md](architecture/static-aop.zh-CN.md)、[architecture/metalama-alignment.zh-CN.md](architecture/metalama-alignment.zh-CN.md)、[architecture/tiered-aot-governance.zh-CN.md](architecture/tiered-aot-governance.zh-CN.md) 与 [framework-comparison.zh-CN.md](framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)。
 
 ## 1. 编译执行管线与核心子包
 
 ```text
 TypeScript 业务声明 (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql / .graphql
   -> crates/app-compiler (Rust Oxc 多核并行语法扫描、AOT 形状/零 eval 门禁、.linq/.logdef 降级)
-  -> @supacloud/compiler (TS 7.1 contentMapper、DI 图校验、8 层 Fabric 织入、240 项 SC 诊断、SC4255 索引/EXPLAIN 校验)
+  -> @supacloud/compiler (TS 7.1 contentMapper、DI 图校验、8 层 Fabric 织入、260 项 SC 诊断、SC4255 索引/EXPLAIN 校验)
     -> generated/* (单态工厂、TypeBox Code() 校验器、O(K) 单遍 JSON 序列化器、静态 SQL Row Mapper、强类型客户端)
       -> @supacloud/host (零 Elysia 原生 Bun.serve 宿主；兼容 Bytecode 与 Native AOT)
         -> Stage-2 derive-binary / opsd delivery_tier (compatible | aot-compatible | native-aot)
@@ -20,7 +20,7 @@ TypeScript 业务声明 (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql
 | 子包 / Crate | 核心职责 |
 | --- | --- |
 | `crates/app-compiler` | 基于 `oxc_parser` 与 `rayon` 多核并行的 Rust AST 数据面（含常驻 NDJSON `worker` 与 `SUPACLOUD_DISABLE_RUST_AST=1` 确定性回退），负责 8 通道跨文件语法治理扫描（`SC4108`、`SC4230`/`SC4236`、`SC4249`、`SC4253`、`SC4254`、统一零 `eval`/零 Elysia 校验）以及 `.linq` / `.logdef` 源码降级转译。 |
-| `@supacloud/app` | 业务装饰器（`@Module`、`@Injectable`、`@Inject`、`@Controller`、`@Get`/`@Post`/...、`@Command`、`@Query`、`@Job`、`@Schedule`、`@InfraResource`、`@RequirePermission`）、静态切面原语（`defineStaticAspect`、`defineInjectableAspect`、`defineModuleFabric`、`defineTransitiveModuleFabric`）、DI 内置切面与平台 Token（`DB_CLIENT`、`REQUEST_CONTEXT`、`JOB_CONTEXT`、`READ_CACHE_STORE`、`RATE_LIMIT_STORE`、`METRICS_COLLECTOR`）。根入口与 `@supacloud/app/core` 完全零 Angular 依赖（`@supacloud/app/runtime` 隔离可选客户端桥接）。 |
+| `@supacloud/app` | 业务与架构装饰器（`@Module`、`@Injectable`、`@Inject`、`@Controller`、`@Get`/`@Post`/...、`@Command`、`@Query`、`@Job`、`@Schedule`、`@InfraResource`、`@RequirePermission`、`@Internal`、`@Closed`、`@Immutable`、`@Experimental`）、8 层静态切面原语（`defineStaticAspect`、`defineInjectableAspect`、`defineModuleFabric`、`defineTransitiveModuleFabric`、`defineControllerFabric`）、二级缓存与 `pgredis` 适配器（`createLayeredReadCacheStore`、`createPgRedisCacheStore`）、DI 内置切面与平台 Token（`DB_CLIENT`、`REQUEST_CONTEXT`、`JOB_CONTEXT`、`READ_CACHE_STORE`、`RATE_LIMIT_STORE`、`METRICS_COLLECTOR`）。根入口与 `@supacloud/app/core` 完全零 Angular 依赖（`@supacloud/app/runtime` 隔离可选客户端桥接）。 |
 | `@supacloud/compiler` | TypeScript 7.1 `contentMapper` 虚拟模块管道、静态依赖/作用域/边界校验器、8 层 Metalama Fabric 织入器（含 `defineControllerFabric`）、`SC4255` B-tree 复合索引与 PGlite/PG `EXPLAIN` 校验器、单态 TypeBox AOT 校验/解码与 `O(K)` 单遍响应序列化器（`typebox-aot.ts`）、三档 `publishAot` / `aotProfile`（`compatible` \| `aot-compatible` \| `strict`）与 `bundle/index.aot.ts` 打包器、Stage-2 `derive-binary`（含 `--pgo-auto`）与 `explain-aot`、`doctor --production`、OpenAPI 3.1 与多语言 `client-sdk` 生成器、`.supacloud/ai-digest.md`、`migrate` 自动源码迁移与 `SupaCloudLanguageServer` LSP。 |
 | `@supacloud/host` | 直接构建于 `Bun.serve` 与 Web 标准 `Request`/`Response` 之上的零 Elysia HTTP 与 Worker 宿主（`bun-native`），提供 `t.*` 静态 HTTP 参数强转 Schema、`createHttpPolicySuite`、`commandGovernance`、`production: true` 启动就绪校验（`assertProductionApplicationReady`）、零 Fiber Effect 快路径与隔离的请求/任务生命周期。 |
 | `@supacloud/testing` | `createTestModule` Provider 覆写、`testRequest` / `testJson` / `testJsonError` HTTP 断言、`runAspectTestScenario` 切面管线快照测试、PGlite / PostgreSQL 18+ 测试夹具与 RLS 权限矩阵断言辅助工具。 |
@@ -150,4 +150,21 @@ SupaCloud 将编译管线划分为**多核 Rust 语法数据面**与 **TypeScrip
    - **`.logdef`**：对齐 `.NET [LoggerMessage]`，编译生成带 `logger.isEnabled(level)` 短路守卫的零分配结构化日志函数、编译期 `pii` / `secret` 字段自动脱敏，以及支持 `using scope = beginScope(...)`（`Symbol.dispose`）的词法追踪作用域；
    - **`.read.sql` 与 `.graphql`**：直接导入经 Schema 校验的参数化只读 SQL 查询器与零运行时依赖 GraphQL 操作客户端。
 
-关于 `.linq` / `.read.sql` 的 `SC4255` B-tree 复合索引校验与 PGlite / PostgreSQL `EXPLAIN` 退化检测，详见[数据库治理手册](database-governance.zh-CN.md#4-编译期查询复合索引校验sc4255与-pglite--postgresql-explain-退化门禁)；与 NestJS、AdonisJS、Elysia、Fastify 及 .NET / Metalama 的横向机制对比详见[框架架构对比与选型指南](framework-comparison.zh-CN.md)。
+关于 `.linq` / `.read.sql` 的 `SC4255` B-tree 复合索引校验与 PGlite / PostgreSQL `EXPLAIN` 退化检测，详见[数据库治理手册](database-governance.zh-CN.md#4-编译期查询复合索引校验sc4255与-pglite--postgresql-explain-退化门禁)。
+
+## 7. 编译期 8 层静态 AOP、代码即架构（Architecture-as-Code）与 6 项只读编译器 MCP
+
+SupaCloud 在严格锁定五项硬架构上限（显式四类边界、零合成类成员 `[Introduce]`、零图灵完备编译期用户脚本、`@Command` `Object.is` 返回值身份保持、零运行期 `Proxy`/`reflect-metadata`/`eval`）的前提下，将 Metalama `2026.1` LTS / `2027.0` 的工程闭环完整下沉到编译期：
+
+1. **8 层特化度 Fabric 级联与静态拓扑编织**：
+   - 按 `defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < controllerFabric < inherited < @Controller < operation` 确定性归并，通过 `orderAfter` / `orderBefore` 执行零模糊拓扑排序（环依赖或缺失锚点以 `SC4034` / `SC4038` 阻断），通过 `conflictsWith` 执行静态互斥检查（`SC4054`）。
+   - `defineInjectableAspect` 由同一个零容器静态 DI 图注入强类型服务并支持 `SC1002` 生命周期逃逸检查；热路径契约（前置/后置字段契约、PII 前缀树脱敏、`compiledCacheKey` `SC4055`）直接内联为单态 TypeScript。
+2. **代码即架构（`@Internal`、`@Closed`、`includeDerivedTypes` 与 `@Immutable`）**：
+   - `@Internal({ allowModules?, allowTags?, allowBoundaries?, allowReferenceKinds? })`（`SC4257`）精细控制符号入向可见性，支持区分 `type-import` 与 `value-import`、模块内阻断 `@Controller` 跨层直注 `@Command`/`@Job` 私有服务，以及拦截绕过 DI 的直接 `new`；
+   - `@Closed()` / `internal-only-implement`（`SC4258`）允许外部模块正常导入与构造器 DI 注入，但阻断未经授权的跨模块 `implements` / `extends`；`can-only-be-used-from`（`SC4240`）与 `cannot-be-used-from`（`SC4251`）支持 `includeDerivedTypes: true` 将访问限制沿静态继承链传递至全部派生子类；`@Immutable()`（`SC4256`）执行深层不可变字段证明。
+3. **命名缓存档案（`CachingProfile`）、二级 `L1+L2` 缓存与 `pgredis` `{hashTag}` 同槽内聚**：
+   - `supacloud.config.ts` 统一声明 `cachingProfiles`（`SC4056`）与防环 `tagDependencies` 级联失效 DAG（`SC4057`），运行时结合 `createLayeredReadCacheStore`（`prefer-primary` 降级容错）与 `createPgRedisCacheStore(client, { clusterHashTag })` 彻底消除 Redis Cluster 多键 `CROSSSLOT` 报错（详见 [pgredis-runtime.zh-CN.md](pgredis-runtime.zh-CN.md#21-命名缓存档案cachingprofile二级-l1l2-容错缓存与-clusterhashtag-同槽标签内聚)）。
+4. **对标 `Metalama.Mcp` 的 6 项只读编译器 MCP 工具与 `.mlsym` 自省资源**：
+   - `supacloud mcp serve --project-dir .` 原生暴露 `app_aspect_introspect`、`app_aspect_preview_diff`、`app_syntax_pattern_search`、`app_compiler_diagnostics_sarif`（SARIF 2.1.0）、`app_diagnostic_explain`（离线检索全部 260 项 `SCxxxx` 文档）与 `app_code_metrics`（方法圈复杂度与模块行数度量），以及 `.mlsym` 对齐的只读自省资源。
+
+关于与 **.NET Metalama**、**NestJS 12**、**AdonisJS v6** 及 **Elysia 2（with IoC）** 的 16 维 AOP 能力全景矩阵与同场景完整代码对照，详见[框架架构对比与选型指南第 5 节](framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)。
