@@ -348,7 +348,7 @@ DUMP_FILE="$(jq -r '.evidence.backup_directory + "/control-plane.pgdump"' "$OUT_
 IAM_DUMP_FILE="$(jq -r '.evidence.backup_directory + "/iam-plane.pgdump"' "$OUT_DIR/cp-preflight.json")"
 test -s "$DUMP_FILE"
 test -s "$IAM_DUMP_FILE"
-jq -e '.iam_backup_file == "iam-plane.pgdump" and (.iam_backup_sha256 | length) == 64' "$SAFETY_RECEIPT" >/dev/null
+jq -e '.iam_backup_file == "iam-plane.pgdump" and (.iam_sha256 | length) == 64' "$SAFETY_RECEIPT" >/dev/null
 
 "$PLATFORMD_BIN" production-gate-runner gate3 \
   --api-url "http://127.0.0.1:${API_PORT}" \
