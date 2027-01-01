@@ -1,18 +1,30 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import {
+  planGenericImport,
+  type GenericImportSource,
+  type MigrationImportIssue,
+  type MigrationImportReport,
+} from "./generic-import";
+
+export type { MigrationImportIssue, MigrationImportReport } from "./generic-import";
+
+export type MigrationImportSource = "hasura" | "nhost" | GenericImportSource;
 
 export interface MigrationImportFile {
   file: string;
   name: string;
   sql: string;
-  source: "sql" | "hasura-metadata" | "hasura-application-review" | "nhost";
+  source: "sql" | "hasura-metadata" | "hasura-application-review" | "nhost" | "mysql-ddl" | "csv-import";
 }
 
 export interface MigrationImportPlan {
-  source: "hasura" | "nhost";
+  source: MigrationImportSource;
   files: MigrationImportFile[];
   warnings: string[];
+  errors: MigrationImportIssue[];
+  report?: MigrationImportReport;
   compatibility: {
     supabase_migrations: true;
     pg_graphql: "preserved";
@@ -34,6 +46,11 @@ export async function writeMigrationImportPlan(
     const path = join(outputDirectory, file.file);
     await writeFile(path, file.sql, { flag: "wx", encoding: "utf8" });
     written.push(path);
+  }
+  if (plan.report) {
+    const reportPath = join(outputDirectory, "migration-import-report.json");
+    await writeFile(reportPath, `${JSON.stringify(plan.report, null, 2)}\n`, { flag: "wx", encoding: "utf8" });
+    written.push(reportPath);
   }
   return written;
 }
@@ -93,10 +110,27 @@ function reviewSql(input: {
 }
 
 export function createMigrationImportPlan(input: {
-  source: "hasura" | "nhost";
+  source: MigrationImportSource;
   directory?: string;
   metadata?: unknown;
+  importFile?: string;
+  mappingFile?: string;
 }): MigrationImportPlan {
+  if (input.source === "mysql" || input.source === "csv" || input.source === "sql") {
+    const generic = planGenericImport({
+      source: input.source,
+      ...(input.importFile !== undefined ? { importFile: input.importFile } : {}),
+      ...(input.mappingFile !== undefined ? { mappingFile: input.mappingFile } : {}),
+    });
+    return {
+      source: input.source,
+      files: generic.files,
+      warnings: generic.warnings,
+      errors: generic.errors,
+      report: generic.report,
+      compatibility: { supabase_migrations: true, pg_graphql: "preserved", rls: "manual_review" },
+    };
+  }
   const files: MigrationImportFile[] = [];
   const warnings: string[] = [];
   const root = input.directory;
@@ -145,6 +179,7 @@ export function createMigrationImportPlan(input: {
     source: input.source,
     files,
     warnings,
+    errors: [],
     compatibility: { supabase_migrations: true, pg_graphql: "preserved", rls: "manual_review" },
   };
 }
