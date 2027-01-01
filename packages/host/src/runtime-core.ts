@@ -14,7 +14,7 @@ export interface ApplicationErrorOptions {
   status?: number;
   code?: string;
   details?: unknown;
-  metadata?: ErrorMetadata | undefined;
+  metadata?: ErrorMetadata;
 }
 
 export interface PublicApplicationError extends Error {
@@ -22,7 +22,7 @@ export interface PublicApplicationError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: unknown;
-  readonly metadata?: ErrorMetadata | undefined;
+  readonly metadata?: ErrorMetadata;
 }
 
 export class ApplicationError extends Error implements PublicApplicationError {
@@ -30,7 +30,7 @@ export class ApplicationError extends Error implements PublicApplicationError {
   readonly status: number;
   readonly code: string;
   readonly details?: unknown;
-  readonly metadata?: ErrorMetadata | undefined;
+  readonly metadata?: ErrorMetadata;
 
   constructor(message: string, options: ApplicationErrorOptions = {}) {
     super(message);
@@ -38,7 +38,9 @@ export class ApplicationError extends Error implements PublicApplicationError {
     this.status = options.status ?? 500;
     this.code = options.code ?? "INTERNAL_ERROR";
     this.details = options.details;
-    this.metadata = options.metadata;
+    if (options.metadata !== undefined) {
+      this.metadata = options.metadata;
+    }
   }
 }
 
