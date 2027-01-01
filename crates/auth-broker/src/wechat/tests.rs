@@ -603,7 +603,10 @@ async fn miniprogram_and_mp_logins_match_migrated_legacy_pseudo_email_users_and_
     );
     assert_eq!(new_val["wechat"]["legacy_user_matched"], false);
     assert_eq!(new_val["user"]["user_metadata"]["nickname"], "小程序新用户");
-    assert_eq!(new_val["user"]["user_metadata"]["avatar_url"], "/avatars/a.png");
+    assert_eq!(
+        new_val["user"]["user_metadata"]["avatar_url"],
+        "/avatars/a.png"
+    );
     assert_eq!(mock_state.lock().create_calls, 1);
 }
 
