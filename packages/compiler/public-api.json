@@ -1376,7 +1376,7 @@
     {
       "name": "ContractValidatorSpec",
       "kind": "type",
-      "signature": "export interface ContractValidatorSpec {\n    readonly name: string;\n    readonly fields: readonly ContractFieldRuleSpec[];\n    readonly knownPaths?: readonly string[];\n    readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;\n    readonly target?: ContractTargetBinding;\n    readonly autoWeave?: boolean;\n    readonly origin?: \"config\" | \"inline\";\n    readonly sourceFile?: string;\n    readonly sourceLine?: number;\n}"
+      "signature": "export interface ContractValidatorSpec {\n    readonly name: string;\n    readonly phase?: \"precondition\" | \"postcondition\";\n    readonly fields: readonly ContractFieldRuleSpec[];\n    readonly knownPaths?: readonly string[];\n    readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;\n    readonly target?: ContractTargetBinding;\n    readonly autoWeave?: boolean;\n    readonly origin?: \"config\" | \"inline\";\n    readonly sourceFile?: string;\n    readonly sourceLine?: number;\n}"
     },
     {
       "name": "ControllerFabricNode",
