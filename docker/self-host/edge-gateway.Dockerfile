@@ -1,4 +1,4 @@
-FROM rust:1.100.1-bookworm AS builder
+FROM rust:1.101.0-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config protobuf-compiler cmake clang \
