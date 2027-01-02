@@ -110,7 +110,10 @@ function parseShellVars(scriptPath: string): Record<string, string> {
     if (!line || line.startsWith("#")) continue;
     const m = /^([A-Z0-9_]+)="([^"]*)"$/.exec(line);
     if (m && m[1] && m[2] !== undefined) {
-      out[m[1]] = m[2].replace(/\$\{([A-Z0-9_]+)\}/g, (_, k: string) => out[k] ?? "");
+      out[m[1]] = m[2].replace(
+        /\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g,
+        (_, k: string, fallback: string | undefined) => out[k] ?? fallback ?? "",
+      );
     }
   }
   return out;
