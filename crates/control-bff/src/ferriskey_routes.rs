@@ -221,7 +221,7 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
     }
 
     let secret_id = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
-        &*state,
+        state,
         &project.project_ref,
         supacloud_auth_broker::tencent_sms::SMS_PROVIDER_SCOPE,
         supacloud_auth_broker::tencent_sms::TENCENT_SECRET_ID_NAME,
@@ -229,7 +229,7 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
     .await
     .unwrap_or_default();
     let secret_key = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
-        &*state,
+        state,
         &project.project_ref,
         supacloud_auth_broker::tencent_sms::SMS_PROVIDER_SCOPE,
         supacloud_auth_broker::tencent_sms::TENCENT_SECRET_KEY_NAME,
