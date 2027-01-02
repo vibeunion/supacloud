@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.70.0](https://github.com/vibeunion/supacloud/compare/app-v0.69.0...app-v0.70.0) (2027-01-02)
+
+
+### Features
+
+* **sdk:** ship zero-dependency data-plane client & @supacloud/js/miniprogram and remove @supabase/supabase-js ([#3745](https://github.com/vibeunion/supacloud/issues/3745)) ([c449bb8](https://github.com/vibeunion/supacloud/commit/c449bb827d267374d5aa77f6d716d43128228dc5))
+
 ## [0.69.0](https://github.com/vibeunion/supacloud/compare/app-v0.68.0...app-v0.69.0) (2027-01-01)
 
 

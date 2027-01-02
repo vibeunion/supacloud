@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/js",
-  "version": "0.60.0",
+  "version": "0.61.0",
   "description": "Official zero-middleware client SDK for SupaCloud (Postrust, FerrisKey OIDC, Storage, Realtime, Shapes, Tasks, PGMQ, Mini-Program)",
   "type": "module",
   "sideEffects": false,
