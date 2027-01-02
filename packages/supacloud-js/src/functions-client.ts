@@ -112,7 +112,7 @@ export class SupaCloudFunctionsInvokeClient {
     };
   }
 
-  private async executeRequest(
+  async executeRequest(
     functionName: string,
     options: FunctionInvokeOptions,
   ): Promise<
