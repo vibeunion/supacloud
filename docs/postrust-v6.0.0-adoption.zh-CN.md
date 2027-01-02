@@ -6,12 +6,12 @@ SupaCloud 使用从源码确定性构建的 **Postrust `v6.0.0`** 二进制（�
 
 ## 1. 补丁集审计与上游收敛（`docs/patches/`）
 
-从 `v5.1.0` 升级至 `v6.0.0` 后，源码构建路径（`POSTRUST_VERSION=v6.0.0`）与预编译层路径（`v6.0.0+supacloud.1`）继续统一收敛为**单一受审补丁**；此前所有兼容性补丁保持退役，相关能力已由上游 `v4.0.0`–`v6.0.0` 原生提供：
+从 `v5.1.0` 升级至 `v6.0.0` 后，源码构建路径（`POSTRUST_VERSION=v6.0.0`）与预编译层路径（`v6.0.0+supacloud.2`）继续统一收敛为**单一受审补丁**；此前所有兼容性补丁保持退役，相关能力已由上游 `v4.0.0`–`v6.0.0` 原生提供：
 
 | 补丁文件 | `v6.0.0` 状态 | 处置结论与技术原因 |
 | --- | --- | --- |
-| `docs/patches/postrust-v6.0.0-graphql-type-names.patch` | **保留启用（必需）** | 对跨 Schema 的 PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名执行标识符消毒（`graphql_type_name`）与 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型；同时保证标量描述不依赖字段遍历顺序：仅被消毒改写的名称保留原始 PostgreSQL 类型，数组拼写（`_uuid`/`uuid[]`）归约到叶子类型（`uuid`） |
-| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **退役（被替换）** | 作为回滚制品保留；由于 5.1.0 到 6.0.0 的 GraphQL 源码未变化，v6.0.0 补丁与其字节一致，但源码构建与锁定基线现统一指向 `v6.0.0` |
+| `docs/patches/postrust-v6.0.0-graphql-type-names.patch` | **保留启用（必需）** | 同时包含上游 `postrust/postrust#135`（实时订阅 `NOTIFY` 仅发送 `operation`/`table`/`schema` 变更信号，避免宽行触发 PostgreSQL 8000 字节 `payload string too long` 导致写入事务回滚）与跨 Schema PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名的标识符消毒（`graphql_type_name`）及 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型；同时保证标量描述不依赖字段遍历顺序：仅被消毒改写的名称保留原始 PostgreSQL 类型，数组拼写（`_uuid`/`uuid[]`）归约到叶子类型（`uuid`） |
+| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **退役（被替换）** | 作为回滚制品保留；源码构建与锁定基线现统一指向 `v6.0.0` 超集补丁 |
 | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` | **退役（上游已合入）** | JSON `null` RPC 参数保留 SQL `NULL`（`SqlParam::Null`）及 URL 查询串 `+` 空格解码行为已在 `v4.0.0+` 原生合入 |
 | `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch` | **退役（上游已合入）** | 上游 `v6.0.0` 的 `Cargo.lock` 已原生锁定 `sqlx` `0.9.1` |
 | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` | **退役（统一收敛）** | `build_supacloud_postrust.sh` 与 `build_postrust_temporary_fixes.sh` 现统一应用单一 `postrust-v6.0.0-graphql-type-names.patch` |
@@ -29,6 +29,7 @@ SupaCloud 使用从源码确定性构建的 **Postrust `v6.0.0`** 二进制（�
 
 - 仅以 `authenticator_<ref>` 角色连接对应的 `supa_<ref>` 数据库（受 Pigsty HBA `db: samerole` 配对规则强制约束），并在验签项目 JWT（或 SupAuth 统一认证源 JWKS）后通过 `SET LOCAL ROLE` 切换至 `anon`、`authenticated` 或 `service_role`。
 - 组件期望状态（`active` 与 `paused`）按项目独立持久化并与 FerrisKey 认证服务解耦对账，确保 REST 维护或 Schema 重载绝不中断活跃的 Auth 登录会话。
+- **实时订阅的直连 PostgreSQL URI**：Postrust GraphQL 订阅依赖会话绑定的 `LISTEN/NOTIFY` 连接；事务池（`PG_PORT=6432`）会静默丢弃通知直到周期刷新。因此 SupaCloud 在池化 DSN 与直连地址不同时，使用 `PG_DIRECT_HOST` / `PG_DIRECT_PORT`（默认 `PG_HOST` / `5432`）渲染 `db-direct-uri` / `PGRST_DB_DIRECT_URI`。
 - 在每次 `supacloud-opsd` Release Saga 执行期间（`postrust_schema_synced` 阶段），在 Postrust 通过以下三级递进门禁完成 SQL 迁移收敛前，新的 Edge Functions 与 Pages 前端版本均禁止提前激活：
   1. **第一级（`NOTIFY` 通知）**：发送 `SELECT pg_notify('pgrst', 'reload schema')`，并轮询 Postrust OpenAPI 根文档直至匹配预期的表与 RPC Schema 指纹。
   2. **第二级（`SIGUSR1` 信号）**：比对 `/proc/<pid>/stat` 进程 `starttime` 时钟滴答与 `<ref>_postrust.current`，当 `NOTIFY` 监听滞后时精准投递 `SIGUSR1` 触发重载。

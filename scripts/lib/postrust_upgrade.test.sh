@@ -360,6 +360,9 @@ if [[ "$(id -u)" -gt 0 ]]; then
 
     explicit_false_env=$(run_launcher_with_conf $'openapi-mode = "follow-privileges"\nopenapi-root = false')
     grep -Fqx 'PGRST_OPENAPI_ROOT=false' <<< "$explicit_false_env"
+
+    direct_env=$(run_launcher_with_conf 'db-direct-uri = "postgres://authenticator_t1:pw@127.0.0.1:5432/supa_t1"')
+    grep -Fqx 'PGRST_DB_DIRECT_URI=postgres://authenticator_t1:pw@127.0.0.1:5432/supa_t1' <<< "$direct_env"
 fi
 
 echo "Postrust staged global upgrade checks passed"

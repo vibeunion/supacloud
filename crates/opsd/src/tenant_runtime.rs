@@ -69,6 +69,15 @@ impl TenantRuntimeHostEngine {
             &self.pg_port(),
             &mat.db_name,
         )?;
+        let db_direct_uri = build_postgres_uri(
+            "postgres",
+            &auth_role,
+            &mat.db_password,
+            &self.pg_direct_host(),
+            &self.pg_direct_port(),
+            &mat.db_name,
+        )?;
+        let database_direct_uri = (db_direct_uri != db_uri).then_some(db_direct_uri.as_str());
         let authority_ref = mat
             .authority_project_ref
             .as_deref()
@@ -112,6 +121,7 @@ impl TenantRuntimeHostEngine {
         let conf_content = render_desired_postrust_config(&DesiredPostrustConfigRequest {
             project_ref,
             database_uri: &db_uri,
+            database_direct_uri,
             database_schemas: &schemas,
             jwt_verifier_secret: verifier_secret,
             jwt_audience: jwt_aud,

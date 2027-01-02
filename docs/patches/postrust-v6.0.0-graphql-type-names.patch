@@ -448,3 +448,240 @@ index eafc70e..1c0ac33 100644
      #[test]
      fn test_pg_to_graphql_integer_types() {
          assert_eq!(pg_type_to_graphql("integer"), GraphQLType::Int);
+diff --git a/crates/postrust-graphql/src/subscription/broker.rs b/crates/postrust-graphql/src/subscription/broker.rs
+index 198d92a..a60f83d 100644
+--- a/crates/postrust-graphql/src/subscription/broker.rs
++++ b/crates/postrust-graphql/src/subscription/broker.rs
+@@ -342,6 +342,11 @@ pub fn table_channel_name(schema: &str, table: &str) -> String {
+ }
+ 
+ /// Generate SQL to create a notification trigger for a table.
++///
++/// The notification is only a signal that the table changed: subscribers
++/// answer with a fresh live query, so the payload deliberately carries no row
++/// data. Sending `row_to_json` here would make PostgreSQL reject writes whose
++/// row exceeds the 8000-byte `NOTIFY` payload limit.
+ pub fn create_notify_trigger_sql(schema: &str, table: &str) -> String {
+     let channel = table_channel_name(schema, table);
+     let trigger_name = format!("postrust_notify_{}_{}", schema, table);
+@@ -352,34 +357,12 @@ pub fn create_notify_trigger_sql(schema: &str, table: &str) -> String {
+ -- Create notification function
+ CREATE OR REPLACE FUNCTION {schema}.{function_name}()
+ RETURNS TRIGGER AS $$
+-DECLARE
+-    payload jsonb;
+ BEGIN
+-    IF TG_OP = 'DELETE' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'DELETE',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'old', row_to_json(OLD)
+-        );
+-    ELSIF TG_OP = 'UPDATE' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'UPDATE',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'old', row_to_json(OLD),
+-            'new', row_to_json(NEW)
+-        );
+-    ELSIF TG_OP = 'INSERT' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'INSERT',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'new', row_to_json(NEW)
+-        );
+-    END IF;
+-
+-    PERFORM pg_notify('{channel}', payload::text);
++    PERFORM pg_notify('{channel}', jsonb_build_object(
++        'operation', TG_OP,
++        'table', TG_TABLE_NAME,
++        'schema', TG_TABLE_SCHEMA
++    )::text);
+ 
+     RETURN COALESCE(NEW, OLD);
+ END;
+@@ -438,6 +421,12 @@ mod tests {
+         assert!(sql.contains("CREATE TRIGGER"));
+         assert!(sql.contains("pg_notify"));
+         assert!(sql.contains("postrust_public_users"));
++        assert!(sql.contains("'operation', TG_OP"));
++        assert!(sql.contains("'table', TG_TABLE_NAME"));
++        assert!(sql.contains("'schema', TG_TABLE_SCHEMA"));
++        assert!(!sql.contains("row_to_json"));
++        assert!(!sql.contains("'old'"));
++        assert!(!sql.contains("'new'"));
+     }
+ 
+     #[test]
+diff --git a/crates/postrust-graphql/tests/subscription_integration.rs b/crates/postrust-graphql/tests/subscription_integration.rs
+index 6f8ed3a..41c7c7b 100644
+--- a/crates/postrust-graphql/tests/subscription_integration.rs
++++ b/crates/postrust-graphql/tests/subscription_integration.rs
+@@ -143,13 +143,9 @@ async fn test_notify_broker_receives_insert() {
+     assert_eq!(payload.operation, "INSERT");
+     assert_eq!(payload.table, test_table);
+     assert_eq!(payload.schema, TEST_SCHEMA);
+-    assert!(payload.new.is_some());
++    assert!(payload.new.is_none());
+     assert!(payload.old.is_none());
+ 
+-    let new_data = payload.new.unwrap();
+-    assert_eq!(new_data["name"], "test_user");
+-    assert_eq!(new_data["value"], 42);
+-
+     // Cleanup
+     broker.stop().await;
+     cleanup_test_table(&pool, &test_table)
+@@ -229,14 +225,10 @@ async fn test_notify_broker_receives_update() {
+         TableChangePayload::from_payload(&notification.payload).expect("Failed to parse payload");
+ 
+     assert_eq!(payload.operation, "UPDATE");
+-    assert!(payload.old.is_some());
+-    assert!(payload.new.is_some());
+-
+-    let old_data = payload.old.unwrap();
+-    let new_data = payload.new.unwrap();
+-
+-    assert_eq!(old_data["value"], 10);
+-    assert_eq!(new_data["value"], 100);
++    assert_eq!(payload.table, test_table);
++    assert_eq!(payload.schema, TEST_SCHEMA);
++    assert!(payload.old.is_none());
++    assert!(payload.new.is_none());
+ 
+     broker.stop().await;
+     cleanup_test_table(&pool, &test_table)
+@@ -315,14 +307,11 @@ async fn test_notify_broker_receives_delete() {
+         TableChangePayload::from_payload(&notification.payload).expect("Failed to parse payload");
+ 
+     assert_eq!(payload.operation, "DELETE");
+-    assert!(payload.old.is_some());
++    assert_eq!(payload.table, test_table);
++    assert_eq!(payload.schema, TEST_SCHEMA);
++    assert!(payload.old.is_none());
+     assert!(payload.new.is_none());
+ 
+-    // Verify data() returns old for DELETE
+-    let data = payload.data().expect("Should have data for DELETE");
+-    assert_eq!(data["name"], "delete_test");
+-    assert_eq!(data["value"], 999);
+-
+     broker.stop().await;
+     cleanup_test_table(&pool, &test_table)
+         .await
+@@ -390,7 +379,7 @@ async fn test_notify_broker_multiple_subscribers() {
+ 
+     let payload = TableChangePayload::from_payload(&notification1.payload).unwrap();
+     assert_eq!(payload.operation, "INSERT");
+-    assert_eq!(payload.new.unwrap()["name"], "multi_sub_test");
++    assert_eq!(payload.table, test_table);
+ 
+     broker.stop().await;
+     cleanup_test_table(&pool, &test_table)
+@@ -447,7 +436,7 @@ async fn test_notify_broker_dynamic_channel() {
+ 
+     let payload = TableChangePayload::from_payload(&notification.payload).unwrap();
+     assert_eq!(payload.operation, "INSERT");
+-    assert_eq!(payload.new.unwrap()["name"], "dynamic_test");
++    assert_eq!(payload.table, test_table);
+ 
+     broker.stop().await;
+     cleanup_test_table(&pool, &test_table)
+@@ -485,6 +474,17 @@ async fn test_trigger_sql_is_valid() {
+         .await
+         .expect("Failed to create trigger - SQL is invalid");
+ 
++    // Verify a wide row does not fail `pg_notify` (payload is signal-only, no row data).
++    let wide = "x".repeat(9000);
++    sqlx::query(AssertSqlSafe(format!(
++        "INSERT INTO {}.trigger_test (data) VALUES ($1)",
++        TEST_SCHEMA
++    )))
++    .bind(&wide)
++    .execute(&pool)
++    .await
++    .expect("wide row insert should not exceed pg_notify payload limit");
++
+     // Verify trigger exists
+     let row: (i64,) = sqlx::query_as(
+         r#"
+diff --git a/docs/realtime.md b/docs/realtime.md
+index 58cf160..0911bde 100644
+--- a/docs/realtime.md
++++ b/docs/realtime.md
+@@ -130,40 +130,19 @@ wide only costs a re-read that sends nothing.
+ ## PostgreSQL setup
+ 
+ The server listens on `postrust_<schema>_<table>` and expects a JSON payload
+-with `operation`, `table`, `schema` and the row under `old` or `new`. This is
+-the trigger that produces it:
++with `operation`, `table`, and `schema`. The payload is only a signal that the
++table changed — the answer is read from the table afterwards — so it carries no
++row data. This is the trigger that produces it:
+ 
+ ```sql
+ CREATE OR REPLACE FUNCTION public.postrust_notify_public_orders_fn()
+ RETURNS TRIGGER AS $$
+-DECLARE
+-    payload jsonb;
+ BEGIN
+-    IF TG_OP = 'DELETE' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'DELETE',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'old', row_to_json(OLD)
+-        );
+-    ELSIF TG_OP = 'UPDATE' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'UPDATE',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'old', row_to_json(OLD),
+-            'new', row_to_json(NEW)
+-        );
+-    ELSIF TG_OP = 'INSERT' THEN
+-        payload := jsonb_build_object(
+-            'operation', 'INSERT',
+-            'table', TG_TABLE_NAME,
+-            'schema', TG_TABLE_SCHEMA,
+-            'new', row_to_json(NEW)
+-        );
+-    END IF;
+-
+-    PERFORM pg_notify('postrust_public_orders', payload::text);
++    PERFORM pg_notify('postrust_public_orders', jsonb_build_object(
++        'operation', TG_OP,
++        'table', TG_TABLE_NAME,
++        'schema', TG_TABLE_SCHEMA
++    )::text);
+ 
+     RETURN COALESCE(NEW, OLD);
+ END;
+@@ -182,18 +161,10 @@ generates exactly this, if you would rather not write it per table.
+ ### Two limits worth knowing
+ 
+ `pg_notify` refuses a payload over 8000 bytes — it raises `payload string too
+-long`, which fails the transaction that wrote the row. A wide row, or one with
+-a large `jsonb` column, will not fit. Nothing here reads the payload — it is
+-the *signal* that matters, and the answer is read from the table afterwards —
+-so a trigger that publishes only the key is enough, and safer:
+-
+-```sql
+-PERFORM pg_notify('postrust_public_orders', jsonb_build_object(
+-    'operation', TG_OP,
+-    'table', TG_TABLE_NAME,
+-    'schema', TG_TABLE_SCHEMA
+-)::text);
+-```
++long`, which fails the transaction that wrote the row. Because the generated
++trigger sends no row data, wide rows and large `jsonb` columns do not affect
++writes. If you write a custom trigger, keep its payload minimal for the same
++reason.
+ 
+ A notification is delivered when the transaction commits, and is not delivered
+ at all if it rolls back. That is the behaviour you want, and it means a

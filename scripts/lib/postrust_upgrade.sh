@@ -3,9 +3,10 @@
 # Postrust v6.0.0 (MIT, Copyright 2024 Postrust Contributors).
 # Upstream repository: https://github.com/postrust/postrust (tag v6.0.0)
 # The host installer default is the published temporary layer
-# v6.0.0+supacloud.1. It verifies that layer and the binary inside it.
+# v6.0.0+supacloud.2. It verifies that layer and the binary inside it.
 # POSTRUST_VERSION=v6.0.0 builds the pinned source archive and applies
-# docs/patches/postrust-v6.0.0-graphql-type-names.patch with rustc 1.98.1.
+# docs/patches/postrust-v6.0.0-graphql-type-names.patch (GraphQL type names and
+# signal-only realtime notifications) with rustc 1.98.1.
 # That path does not download the official image. Pins live in postrust_pin.sh.
 # shellcheck source=postrust_pin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"

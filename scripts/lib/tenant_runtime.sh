@@ -15,6 +15,8 @@ POSTRUST_BIN="${POSTRUST_BIN:-${POSTGREST_BIN:-/usr/local/bin/postrust}}"
 GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
 PG_HOST="${PG_HOST:-${POSTGRES_HOST:-localhost}}"
 PG_PORT="${PG_PORT:-${POSTGRES_PORT:-6432}}"
+PG_DIRECT_HOST="${PG_DIRECT_HOST:-$PG_HOST}"
+PG_DIRECT_PORT="${PG_DIRECT_PORT:-5432}"
 PGRST_PORT_BASE="${PGRST_PORT_BASE:-3100}"
 GOTRUE_PORT_BASE="${GOTRUE_PORT_BASE:-4100}"
 PORT_RANGE="${PORT_RANGE:-10000}"
@@ -22,7 +24,7 @@ SUPACLOUD_META_DB="${SUPACLOUD_META_DB:-supacloud_meta}"
 POSTRUST_RTS="${POSTRUST_RTS:-${POSTGREST_RTS:--N1 -M256m -I0.5 -A4m}}"
 POSTRUST_MEMORY_MAX="${POSTRUST_MEMORY_MAX:-${POSTGREST_MEMORY_MAX:-384M}}"
 POSTRUST_CPU_WEIGHT="${POSTRUST_CPU_WEIGHT:-${POSTGREST_CPU_WEIGHT:-40}}"
-POSTRUST_DEFAULT_VERSION="v6.0.0+supacloud.1"
+POSTRUST_DEFAULT_VERSION="v6.0.0+supacloud.2"
 # Host default is the published temporary layer. Explicit POSTRUST_VERSION=v6.0.0
 # is the patched source build. The official unpatched binary is not accepted.
 # shellcheck source=postrust_pin.sh
@@ -870,6 +872,8 @@ generate_tenant_config() {
     assert_safe_config_value "tenant JWT secret" "$jwt_secret" || return 1
     assert_safe_config_value "PostgreSQL host" "$PG_HOST" || return 1
     assert_safe_config_value "PostgreSQL port" "$PG_PORT" || return 1
+    assert_safe_config_value "PostgreSQL direct host" "$PG_DIRECT_HOST" || return 1
+    assert_safe_config_value "PostgreSQL direct port" "$PG_DIRECT_PORT" || return 1
 
     local pgrst_db_schemas="public,storage"
     local pgrst_db_schemas_conf="public, storage"
@@ -912,17 +916,25 @@ generate_tenant_config() {
     encoded_admin_password=$(uri_percent_encode "$admin_db_password") || return 1
     encoded_db_name=$(uri_percent_encode "$db_name") || return 1
     local tenant_db_uri="postgres://${encoded_authenticator_user}:${encoded_db_password}@${PG_HOST}:${PG_PORT}/${encoded_db_name}"
+    local tenant_direct_db_uri="postgres://${encoded_authenticator_user}:${encoded_db_password}@${PG_DIRECT_HOST}:${PG_DIRECT_PORT}/${encoded_db_name}"
     local auth_db_uri="postgres://${encoded_admin_user}:${encoded_admin_password}@${PG_HOST}:${PG_PORT}/${encoded_db_name}"
 
     # 1. Generate Postrust .env and .conf
     local postrust_db_pool postrust_db_pool_acquisition_timeout postrust_prepared_statements postrust_admin_port pgrst_env
+    local postrust_direct_env_line="" postrust_direct_conf_line=""
     postrust_db_pool=$(resolve_postrust_db_pool) || return 1
     postrust_db_pool_acquisition_timeout=$(resolve_postrust_db_pool_acquisition_timeout) || return 1
     postrust_prepared_statements=$(resolve_postrust_prepared_statements) || return 1
     postrust_admin_port=$(resolve_postrust_admin_port "$pgrst_port") || return 1
+    if [[ "$tenant_direct_db_uri" != "$tenant_db_uri" ]]; then
+        postrust_direct_env_line="
+PGRST_DB_DIRECT_URI=$(systemd_env_quote "$tenant_direct_db_uri")"
+        postrust_direct_conf_line="
+db-direct-uri = $(toml_basic_string "$tenant_direct_db_uri")"
+    fi
     pgrst_env=$(cat <<EOF
 # SupaCloud Tenant Postrust Runtime: ${ref}
-PGRST_DB_URI=$(systemd_env_quote "$tenant_db_uri")
+PGRST_DB_URI=$(systemd_env_quote "$tenant_db_uri")${postrust_direct_env_line}
 PGRST_DB_SCHEMAS=$(systemd_env_quote "$pgrst_db_schemas")
 PGRST_DB_EXTRA_SEARCH_PATH="public"
 PGRST_DB_ANON_ROLE="anon"
@@ -946,7 +958,7 @@ EOF
     local pgrst_conf
     pgrst_conf=$(cat <<EOF
 # Postrust config for tenant: ${ref}
-db-uri = $(toml_basic_string "$tenant_db_uri")
+db-uri = $(toml_basic_string "$tenant_db_uri")${postrust_direct_conf_line}
 db-schemas = $(toml_basic_string "$pgrst_db_schemas_conf")
 # Bug Fix: Multi-tenant isolation - extra search path should include tenant-specific schema
 db-extra-search-path = $(toml_basic_string "public, extensions, auth, ${ref}")

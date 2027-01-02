@@ -1,6 +1,6 @@
 //! Unified `/rest/v1/*` and `/graphql/v1` Data API plane for `supacloud-standalone`.
 //!
-//! 1. Primary path: supervises `postrust` (`v6.0.0+supacloud.1`) against the PostgreSQL UDS/TCP DSN,
+//! 1. Primary path: supervises `postrust` (`v6.0.0+supacloud.2`) against the PostgreSQL UDS/TCP DSN,
 //!    translates `sb_publishable_*` / `sb_secret_*` opaque keys into signed role JWTs, rewrites
 //!    upstream `Link` pagination headers to the public `/rest/v1` origin, governs GraphQL depth /
 //!    introspection, and routes `/graphql/v1` to Postrust's `/v1/graphql` endpoint with 100% parity.

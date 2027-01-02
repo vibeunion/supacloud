@@ -172,6 +172,7 @@ fi
 postrust_env_name_for_key() {
     case "$1" in
         db-uri) printf 'PGRST_DB_URI' ;;
+        db-direct-uri) printf 'PGRST_DB_DIRECT_URI' ;;
         db-schemas) printf 'PGRST_DB_SCHEMAS' ;;
         db-extra-search-path) printf 'PGRST_DB_EXTRA_SEARCH_PATH' ;;
         db-anon-role) printf 'PGRST_DB_ANON_ROLE' ;;
