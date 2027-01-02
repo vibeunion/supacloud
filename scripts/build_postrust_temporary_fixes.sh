@@ -4,8 +4,8 @@
 #
 # This is not an upstream Postrust release. Upstream v6.0.0 already incorporates
 # the retired null-RPC, '+' query decoding, sqlx 0.9.1, and REST compatibility
-# fixes; this script applies the remaining multi-schema GraphQL type-name
-# sanitization patch, then produces
+# fixes; this script applies the SupaCloud patch (multi-schema GraphQL type-name
+# sanitization and signal-only subscription NOTIFY payload), then produces
 # a deterministic OCI-style layer for the installer. The resulting binary and
 # layer digests are pinned in scripts/lib/postrust_pin.sh.
 set -euo pipefail
@@ -14,12 +14,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_VERSION="${POSTRUST_SOURCE_VERSION:-v6.0.0}"
 SOURCE_SHA256="0bb1f0a7578b2ba0c9767d57841c9b0e2453c03be86d3671802ea11f4de08510"
 PATCH_FILE="${ROOT_DIR}/docs/patches/postrust-v6.0.0-graphql-type-names.patch"
-PATCH_SHA256="8c893f1882fdc5d679afd5b89aec645f0bee5e9476bcbca9fb9bd36954e6fc8e"
+PATCH_SHA256="6b5f3a7cc17123ab5f107f7af01a2635b5c35342c2c3a9e9fbdca9a1e2442bde"
 UNPATCHED_BINARY_SHA256="4bb6634fd745a83bb2138699aef70d70e79f88d65919806f3bd2f50b39e262d9"
 EXPECTED_BINARY_SHA256="${POSTRUST_EXPECTED_BINARY_SHA256:-}"
 EXPECTED_LAYER_SHA256="${POSTRUST_EXPECTED_LAYER_SHA256:-}"
-OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v6.0.0-supacloud.1}"
-ASSET_NAME="postrust-v6.0.0-supacloud.1-linux-amd64.tar.gz"
+OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v6.0.0-supacloud.2}"
+ASSET_NAME="postrust-v6.0.0-supacloud.2-linux-amd64.tar.gz"
 
 fail() {
     printf 'build_postrust_temporary_fixes: %s\n' "$*" >&2
@@ -86,8 +86,8 @@ mkdir -p "$OUTPUT_DIR"
 install -m 0644 "${work_dir}/${ASSET_NAME}" "${OUTPUT_DIR}/${ASSET_NAME}"
 install -m 0644 "$PATCH_FILE" "${OUTPUT_DIR}/postrust-v6.0.0-graphql-type-names.patch"
 cat > "${OUTPUT_DIR}/postrust-pin.env" <<EOF
-SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v6.0.0+supacloud.1"
-SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v6.0.0-supacloud.1"
+SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v6.0.0+supacloud.2"
+SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v6.0.0-supacloud.2"
 SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME="${ASSET_NAME}"
 SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="${actual_layer_sha256}"
 SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="${actual_binary_sha256}"

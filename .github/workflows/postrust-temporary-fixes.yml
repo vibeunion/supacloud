@@ -1,9 +1,9 @@
 name: Postrust Temporary Fixes
 
-# Build the patched Postrust v6.0.0+supacloud.1 layer (multi-schema GraphQL
-# type-name sanitization atop upstream v6.0.0, which already incorporates
-# null-RPC arguments, '+' URL query decoding, sqlx 0.9.1, and the v4-v6 REST
-# compatibility fixes) inside
+# Build the patched Postrust v6.0.0+supacloud.2 layer (multi-schema GraphQL
+# type-name sanitization and signal-only subscription NOTIFY payload atop
+# upstream v6.0.0, which already incorporates null-RPC arguments, '+' URL query
+# decoding, sqlx 0.9.1, and the v4-v6 REST compatibility fixes) inside
 # rust:1.98.1-bookworm so glibc <= 2.36 compatibility and toolchain parity
 # match scripts/lib/postrust_pin.sh.
 on:
@@ -37,7 +37,7 @@ concurrency:
 
 env:
   RUSTUP_TOOLCHAIN: "1.98.1"
-  RELEASE_TAG: postrust-v6.0.0-supacloud.1
+  RELEASE_TAG: postrust-v6.0.0-supacloud.2
 
 jobs:
   publish:
@@ -69,7 +69,7 @@ jobs:
           cat "dist/${RELEASE_TAG}/postrust-pin.env"
 
       - name: Verify the published checksums
-        working-directory: dist/postrust-v6.0.0-supacloud.1
+        working-directory: dist/postrust-v6.0.0-supacloud.2
         run: sha256sum -c SHA256SUMS
 
       - name: Verify built layer digests match scripts/lib/postrust_pin.sh
@@ -94,7 +94,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.RELEASE_TAG }}
-          path: dist/postrust-v6.0.0-supacloud.1/*
+          path: dist/postrust-v6.0.0-supacloud.2/*
           if-no-files-found: error
 
       - name: Publish the temporary release assets
@@ -104,8 +104,8 @@ jobs:
         run: |
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
-              --title "Postrust v6.0.0+supacloud.1 temporary SupaCloud patch (multi-schema GraphQL type names)" \
-              --notes "Temporary patched Postrust v6.0.0 layer with PostgREST-compatible REST and deterministic multi-schema GraphQL scalar descriptions built on rust:1.98.1-bookworm. See docs/postrust-v6.0.0-adoption.md." \
+              --title "Postrust v6.0.0+supacloud.2 temporary SupaCloud patch (multi-schema GraphQL type names + realtime notify payload)" \
+              --notes "Temporary patched Postrust v6.0.0 layer with PostgREST-compatible REST, deterministic multi-schema GraphQL scalar descriptions, and signal-only subscription NOTIFY payloads built on rust:1.98.1-bookworm. See docs/postrust-v6.0.0-adoption.md." \
               --prerelease --latest=false
           fi
           gh release upload "$RELEASE_TAG" "dist/${RELEASE_TAG}/"* --clobber

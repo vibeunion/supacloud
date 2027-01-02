@@ -41,6 +41,7 @@ fi
 grep -Fq "$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256" "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'RUSTUP_TOOLCHAIN: "1.98.1"' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
+grep -Fq 'postrust-v6.0.0-supacloud.2' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
 grep -Fq '"scripts/lib/postrust_pin.sh"' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
 grep -Fq 'Verify built layer digests match scripts/lib/postrust_pin.sh' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
 grep -Fq 'install Rust 1.98.1' "$temp_build_script"
@@ -81,6 +82,15 @@ if awk '/^name = "sqlx"$/{getline; if ($0 == "version = \"0.9.0\"") found=1} END
 fi
 if grep -Fq 'serde_json::Value::Null => String::new()' "${src}/crates/postrust-core/src/plan/call_plan.rs"; then
     echo "v6.0.0 call_plan.rs unexpectedly maps JSON null to an empty string" >&2
+    exit 1
+fi
+
+# Verify the upstreamed realtime notify payload fix is part of the unified patch
+grep -Fq "jsonb_build_object(" "${src}/crates/postrust-graphql/src/subscription/broker.rs"
+grep -Fq "'operation', TG_OP" "${src}/crates/postrust-graphql/src/subscription/broker.rs"
+grep -Fq "wide row insert should not exceed pg_notify payload limit" "${src}/crates/postrust-graphql/tests/subscription_integration.rs"
+if grep -Fq "'old', row_to_json(OLD)" "${src}/crates/postrust-graphql/src/subscription/broker.rs"; then
+    echo "v6.0.0 patch still serializes row data into pg_notify payloads" >&2
     exit 1
 fi
 

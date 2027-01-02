@@ -6,12 +6,12 @@ SupaCloud 使用从源码确定性构建的 **Postrust `v6.0.0`** 二进制（�
 
 ## 1. 补丁集审计与上游收敛（`docs/patches/`）
 
-从 `v5.1.0` 升级至 `v6.0.0` 后，源码构建路径（`POSTRUST_VERSION=v6.0.0`）与预编译层路径（`v6.0.0+supacloud.1`）继续统一收敛为**单一受审补丁**；此前所有兼容性补丁保持退役，相关能力已由上游 `v4.0.0`–`v6.0.0` 原生提供：
+从 `v5.1.0` 升级至 `v6.0.0` 后，源码构建路径（`POSTRUST_VERSION=v6.0.0`）与预编译层路径（`v6.0.0+supacloud.2`）继续统一收敛为**单一受审补丁**；此前所有兼容性补丁保持退役，相关能力已由上游 `v4.0.0`–`v6.0.0` 原生提供：
 
 | 补丁文件 | `v6.0.0` 状态 | 处置结论与技术原因 |
 | --- | --- | --- |
-| `docs/patches/postrust-v6.0.0-graphql-type-names.patch` | **保留启用（必需）** | 对跨 Schema 的 PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名执行标识符消毒（`graphql_type_name`）与 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型；同时保证标量描述不依赖字段遍历顺序：仅被消毒改写的名称保留原始 PostgreSQL 类型，数组拼写（`_uuid`/`uuid[]`）归约到叶子类型（`uuid`） |
-| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **退役（被替换）** | 作为回滚制品保留；由于 5.1.0 到 6.0.0 的 GraphQL 源码未变化，v6.0.0 补丁与其字节一致，但源码构建与锁定基线现统一指向 `v6.0.0` |
+| `docs/patches/postrust-v6.0.0-graphql-type-names.patch` | **保留启用（必需）** | 同时包含上游 `postrust/postrust#135`（实时订阅 `NOTIFY` 仅发送 `operation`/`table`/`schema` 变更信号，避免宽行触发 PostgreSQL 8000 字节 `payload string too long` 导致写入事务回滚）与跨 Schema PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名的标识符消毒（`graphql_type_name`）及 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型；同时保证标量描述不依赖字段遍历顺序：仅被消毒改写的名称保留原始 PostgreSQL 类型，数组拼写（`_uuid`/`uuid[]`）归约到叶子类型（`uuid`） |
+| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **退役（被替换）** | 作为回滚制品保留；源码构建与锁定基线现统一指向 `v6.0.0` 超集补丁 |
 | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` | **退役（上游已合入）** | JSON `null` RPC 参数保留 SQL `NULL`（`SqlParam::Null`）及 URL 查询串 `+` 空格解码行为已在 `v4.0.0+` 原生合入 |
 | `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch` | **退役（上游已合入）** | 上游 `v6.0.0` 的 `Cargo.lock` 已原生锁定 `sqlx` `0.9.1` |
 | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` | **退役（统一收敛）** | `build_supacloud_postrust.sh` 与 `build_postrust_temporary_fixes.sh` 现统一应用单一 `postrust-v6.0.0-graphql-type-names.patch` |

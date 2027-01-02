@@ -7,13 +7,13 @@ RUNTIME_SCRIPT="${SCRIPT_DIR}/tenant_runtime.sh"
 
 grep -Eq '^umask 077$' "$RUNTIME_SCRIPT"
 grep -Fq 'PGPASSWORD="$db_password" psql' "$RUNTIME_SCRIPT"
-grep -Fq 'v6.0.0+supacloud.1' "$RUNTIME_SCRIPT"
+grep -Fq 'v6.0.0+supacloud.2' "$RUNTIME_SCRIPT"
 grep -Fq 'v6.0.0' "$RUNTIME_SCRIPT"
 grep -Fq 'postrust_pin.sh' "$RUNTIME_SCRIPT"
 grep -Fq '080b4c9df39fa1f26f367d4fcb7cb528d4b534f07e3d2c56c3a6e703866a896d' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq '6d4aa82be751530d98f4b14f1f56f051d6453d8c9daf657a05d2614448b73c47' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq '0bb1f0a7578b2ba0c9767d57841c9b0e2453c03be86d3671802ea11f4de08510' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq '8c893f1882fdc5d679afd5b89aec645f0bee5e9476bcbca9fb9bd36954e6fc8e' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq '6b5f3a7cc17123ab5f107f7af01a2635b5c35342c2c3a9e9fbdca9a1e2442bde' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'postrust-v6.0.0-graphql-type-names' "${SCRIPT_DIR}/postrust_pin.sh"
 if grep -Fq 'POSTRUST_X86_64_SHA256="4bb6634fd745a83bb2138699aef70d70e79f88d65919806f3bd2f50b39e262d9"' "$RUNTIME_SCRIPT"; then
     echo "tenant runtime still pins the unpatched official Postrust binary" >&2
@@ -58,7 +58,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 # shellcheck source=tenant_runtime.sh
 source "$RUNTIME_SCRIPT"
-[[ "$POSTRUST_DEFAULT_VERSION" == "v6.0.0+supacloud.1" ]]
+[[ "$POSTRUST_DEFAULT_VERSION" == "v6.0.0+supacloud.2" ]]
 [[ "$POSTRUST_DEFAULT_VERSION" == "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]]
 [[ "$SUPACLOUD_POSTRUST_RUSTC_VERSION" == "1.98.1" ]]
 [[ "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" == "v6.0.0" ]]
@@ -216,7 +216,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 (
     mkdir -p "$tmp_dir/postrust-bin"
     fake_postrust="$tmp_dir/postrust-bin/postrust"
-    printf '#!/bin/sh\nprintf "Postrust 6.0.0+supacloud.1\\n"\n' > "$fake_postrust"
+    printf '#!/bin/sh\nprintf "Postrust 6.0.0+supacloud.2\\n"\n' > "$fake_postrust"
     chmod 755 "$fake_postrust"
     PATH="$tmp_dir/postrust-bin:$PATH"
     POSTRUST_BIN="$fake_postrust"
@@ -252,7 +252,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
     fi
 
     unset POSTRUST_VERSION
-    printf 'v6.0.0+supacloud.1\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
+    printf 'v6.0.0+supacloud.2\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
     if ensure_postrust >/dev/null 2>&1; then
         echo "tenant start accepted a temporary version with the wrong binary digest" >&2
         exit 1
@@ -262,7 +262,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 (
     mkdir -p "$tmp_dir/postrust-bin"
     fake_postrust="$tmp_dir/postrust-bin/postrust"
-    printf '#!/bin/sh\nprintf "Postrust 6.0.0+supacloud.1\\n"\n' > "$fake_postrust"
+    printf '#!/bin/sh\nprintf "Postrust 6.0.0+supacloud.2\\n"\n' > "$fake_postrust"
     chmod 755 "$fake_postrust"
     PATH="$tmp_dir/postrust-bin:$PATH"
     POSTRUST_BIN="$tmp_dir/missing-postrust"
