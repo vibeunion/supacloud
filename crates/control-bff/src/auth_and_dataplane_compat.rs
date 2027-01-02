@@ -498,7 +498,11 @@ pub async fn post_internal_captcha_verify(
             project.secret_key.as_str(),
         ]
         .iter()
-        .any(|cand| !cand.is_empty() && subtle::ConstantTimeEq::ct_eq(api_key.as_bytes(), cand.as_bytes()).unwrap_u8() == 1);
+        .any(|cand| {
+            !cand.is_empty()
+                && subtle::ConstantTimeEq::ct_eq(api_key.as_bytes(), cand.as_bytes()).unwrap_u8()
+                    == 1
+        });
         if !key_ok {
             return resp;
         }
@@ -562,10 +566,26 @@ pub async fn post_internal_captcha_verify(
         .filter(|s| !s.is_empty());
 
     let is_geetest = provider == "geetest";
-    let geetest_lot = body.get("lot_number").and_then(Value::as_str).unwrap_or("").trim();
-    let geetest_out = body.get("captcha_output").and_then(Value::as_str).unwrap_or("").trim();
-    let geetest_pass = body.get("pass_token").and_then(Value::as_str).unwrap_or("").trim();
-    let geetest_gen = body.get("gen_time").and_then(Value::as_str).unwrap_or("").trim();
+    let geetest_lot = body
+        .get("lot_number")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let geetest_out = body
+        .get("captcha_output")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let geetest_pass = body
+        .get("pass_token")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let geetest_gen = body
+        .get("gen_time")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let missing_input = if is_geetest {
         geetest_lot.is_empty()
             || geetest_out.is_empty()
@@ -596,8 +616,13 @@ pub async fn post_internal_captcha_verify(
     ];
     let mut secret_opt = None;
     for name in &secret_candidates {
-        if let Some(val) =
-            supacloud_auth_broker::tencent_sms::read_control_secret_plain(&*state, &project_ref, "captcha", name).await
+        if let Some(val) = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+            &*state,
+            &project_ref,
+            "captcha",
+            name,
+        )
+        .await
         {
             if !val.trim().is_empty() {
                 secret_opt = Some(val);
@@ -606,7 +631,11 @@ pub async fn post_internal_captcha_verify(
         }
     }
 
-    if provider == "local" || (enabled != Some(true) && secret_opt.is_none() && state.captcha_verify_url_override.is_none()) {
+    if provider == "local"
+        || (enabled != Some(true)
+            && secret_opt.is_none()
+            && state.captcha_verify_url_override.is_none())
+    {
         return Json(json!({
             "verified": true,
             "success": true,
@@ -710,7 +739,10 @@ pub async fn post_internal_captcha_verify(
         return json_error(
             StatusCode::BAD_GATEWAY,
             "CAPTCHA_UPSTREAM_ERROR",
-            format!("CAPTCHA verification upstream returned HTTP {}", status.as_u16()),
+            format!(
+                "CAPTCHA verification upstream returned HTTP {}",
+                status.as_u16()
+            ),
         );
     }
 
@@ -719,7 +751,10 @@ pub async fn post_internal_captcha_verify(
     } else {
         payload.get("success").and_then(Value::as_bool) == Some(true)
     };
-    let action = payload.get("action").and_then(Value::as_str).map(str::to_owned);
+    let action = payload
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let mut error_codes: Vec<String> = payload
         .get("error-codes")
         .or_else(|| payload.get("error_codes"))

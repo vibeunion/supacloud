@@ -104,10 +104,16 @@ pub(super) async fn handle_function_dispatch(
                 )
                     .into_response();
             }
-            if let Some(max_inv) = budget.get("max_function_invocations").and_then(Value::as_i64) {
-                let used =
-                    crate::gateway::query_usage_dimension_total(control_pool, &project_ref, "function")
-                        .await;
+            if let Some(max_inv) = budget
+                .get("max_function_invocations")
+                .and_then(Value::as_i64)
+            {
+                let used = crate::gateway::query_usage_dimension_total(
+                    control_pool,
+                    &project_ref,
+                    "function",
+                )
+                .await;
                 if used >= max_inv {
                     return (
                         StatusCode::TOO_MANY_REQUESTS,

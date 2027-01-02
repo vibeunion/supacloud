@@ -407,22 +407,27 @@ pub(crate) async fn forward_opsd_json(
     let base = state.opsd_url.trim_end_matches('/');
     let url = format!("{base}{path}");
     let mut req = state.http.request(method, &url);
-    if let Some(tok) = state.master_token.as_deref().filter(|t| !t.trim().is_empty()) {
+    if let Some(tok) = state
+        .master_token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+    {
         req = req.bearer_auth(tok);
     }
     if let Some(payload) = body {
         req = req.json(payload);
     }
-    let resp = req.send().await.map_err(|e| format!("opsd request failed: {e}"))?;
-    let status = StatusCode::from_u16(resp.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("opsd request failed: {e}"))?;
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let bytes = resp.bytes().await.unwrap_or_default();
     let parsed = if bytes.is_empty() {
         json!({})
     } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            json!({ "raw": String::from_utf8_lossy(&bytes).into_owned() })
-        })
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes).into_owned() }))
     };
     Ok((status, parsed))
 }

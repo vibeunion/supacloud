@@ -411,12 +411,23 @@ pub async fn upsert_custom_provider(
     }
     let snapshot: Vec<Value> = {
         let mut guard = state.mem.lock();
-        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        let map = guard
+            .auth_custom_providers
+            .entry(project_ref.clone())
+            .or_default();
         map.insert(id_key, stored.clone());
         map.values().cloned().collect()
     };
-    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
-    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
+    super::save_auth_subconfig(
+        &state,
+        &project_ref,
+        "custom_providers",
+        &Value::Array(snapshot),
+    )
+    .await;
+    let _ =
+        crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+            .await;
     (StatusCode::CREATED, Json(stored)).into_response()
 }
 
@@ -458,12 +469,23 @@ pub async fn put_custom_provider_by_id(
     obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     let snapshot: Vec<Value> = {
         let mut guard = state.mem.lock();
-        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        let map = guard
+            .auth_custom_providers
+            .entry(project_ref.clone())
+            .or_default();
         map.insert(identifier, payload.clone());
         map.values().cloned().collect()
     };
-    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
-    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
+    super::save_auth_subconfig(
+        &state,
+        &project_ref,
+        "custom_providers",
+        &Value::Array(snapshot),
+    )
+    .await;
+    let _ =
+        crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+            .await;
     Json(payload).into_response()
 }
 
@@ -480,11 +502,20 @@ pub async fn delete_custom_provider_by_id(
     }
     let snapshot: Vec<Value> = {
         let mut guard = state.mem.lock();
-        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        let map = guard
+            .auth_custom_providers
+            .entry(project_ref.clone())
+            .or_default();
         map.remove(&identifier);
         map.values().cloned().collect()
     };
-    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
+    super::save_auth_subconfig(
+        &state,
+        &project_ref,
+        "custom_providers",
+        &Value::Array(snapshot),
+    )
+    .await;
     if let Some((_p, _fk, fk_client)) =
         crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
     {
@@ -656,7 +687,9 @@ pub async fn post_auth_china(
         .auth_china_configs
         .insert(project_ref.clone(), payload.clone());
     super::save_auth_subconfig(&state, &project_ref, "china", &payload).await;
-    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
+    let _ =
+        crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+            .await;
     Json(payload).into_response()
 }
 
@@ -1073,7 +1106,11 @@ pub async fn put_storage_postprocess_config(
         .storage_postprocess_configs
         .insert(project_ref.clone(), payload.clone());
     save_storage_subconfig(&state, &project_ref, "postprocess", &payload).await;
-    if state.tenants_dir.join(format!("{project_ref}.env")).is_file() {
+    if state
+        .tenants_dir
+        .join(format!("{project_ref}.env"))
+        .is_file()
+    {
         if let Ok(compact) = serde_json::to_string(&payload) {
             let mut updates = std::collections::BTreeMap::new();
             updates.insert("SUPACLOUD_STORAGE_POSTPROCESS_CONFIG".to_owned(), compact);

@@ -250,11 +250,15 @@ pub async fn patch_auth_templates(
                     if let Some(Value::Object(src_entry)) = incoming_templates.get(*tpl_id) {
                         if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
                             if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
-                                dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
-                            }
-                            if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
                                 dst_entry
-                                    .insert("content".to_owned(), Value::String(content.to_owned()));
+                                    .insert("subject".to_owned(), Value::String(subj.to_owned()));
+                            }
+                            if let Some(content) = src_entry.get("content").and_then(Value::as_str)
+                            {
+                                dst_entry.insert(
+                                    "content".to_owned(),
+                                    Value::String(content.to_owned()),
+                                );
                             }
                         }
                     }
@@ -269,7 +273,8 @@ pub async fn patch_auth_templates(
                             dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
                         }
                         if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
-                            dst_entry.insert("content".to_owned(), Value::String(content.to_owned()));
+                            dst_entry
+                                .insert("content".to_owned(), Value::String(content.to_owned()));
                         }
                     }
                 }
@@ -387,8 +392,16 @@ pub async fn create_auth_user(
     }
     let user_id = Uuid::new_v4().to_string();
     let now = now_utc_iso();
-    let user_meta = if req.user_metadata.is_object() { req.user_metadata } else { json!({}) };
-    let app_meta = if req.app_metadata.is_object() { req.app_metadata } else { json!({ "provider": "email" }) };
+    let user_meta = if req.user_metadata.is_object() {
+        req.user_metadata
+    } else {
+        json!({})
+    };
+    let app_meta = if req.app_metadata.is_object() {
+        req.app_metadata
+    } else {
+        json!({ "provider": "email" })
+    };
     let mut user = json!({
         "id": user_id,
         "aud": "authenticated",
@@ -432,7 +445,10 @@ pub async fn create_auth_user(
             Ok(fk_user) => {
                 user = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
                 if let (Some(pw), Some(uid)) = (
-                    req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    req.password
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
                     user.get("id").and_then(Value::as_str),
                 ) {
                     let mut p = serde_json::Map::new();
@@ -455,7 +471,11 @@ pub async fn create_auth_user(
             }
         }
     }
-    let stored_id = user.get("id").and_then(Value::as_str).unwrap_or(&user_id).to_owned();
+    let stored_id = user
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&user_id)
+        .to_owned();
     state
         .mem
         .lock()
@@ -484,7 +504,11 @@ pub async fn invite_auth_user(
     }
     let user_id = Uuid::new_v4().to_string();
     let now = now_utc_iso();
-    let user_meta = if req.data.is_object() { req.data } else { json!({}) };
+    let user_meta = if req.data.is_object() {
+        req.data
+    } else {
+        json!({})
+    };
     let mut invited = json!({
         "id": user_id,
         "aud": "authenticated",
@@ -512,7 +536,8 @@ pub async fn invite_auth_user(
             app_metadata: json!({ "provider": "email" }),
         };
         if let Ok(fk_user) = fk_client.create_or_update_user(None, &fk_input).await {
-            let mut mapped = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+            let mut mapped =
+                crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
             if let Value::Object(ref mut obj) = mapped {
                 obj.insert("invited_at".to_owned(), Value::String(now));
             }
@@ -529,7 +554,11 @@ pub async fn invite_auth_user(
             invited = mapped;
         }
     }
-    let stored_id = invited.get("id").and_then(Value::as_str).unwrap_or(&user_id).to_owned();
+    let stored_id = invited
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&user_id)
+        .to_owned();
     state
         .mem
         .lock()
@@ -687,7 +716,8 @@ pub async fn update_auth_user(
     {
         match fk_client.patch_user_fields(&user_id, &patch_map).await {
             Ok(fk_user) => {
-                let mapped = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+                let mapped =
+                    crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
                 crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
                     &state,
                     &project_ref,
@@ -1282,8 +1312,9 @@ pub async fn create_sso_provider(
         .entry(project_ref.clone())
         .or_default()
         .insert(id, record.clone());
-    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
-        .await;
+    let _ =
+        crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+            .await;
     (StatusCode::CREATED, Json(record)).into_response()
 }
 
@@ -1354,8 +1385,9 @@ pub async fn put_sso_provider(
         .entry(project_ref.clone())
         .or_default()
         .insert(provider_id, record.clone());
-    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
-        .await;
+    let _ =
+        crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+            .await;
     Json(record).into_response()
 }
 

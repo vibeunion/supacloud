@@ -39,8 +39,12 @@ fn global_flags_and_path_encoding_work_deterministically() {
     assert_eq!(rest, vec!["backups".to_owned(), "list".to_owned()]);
 
     assert_eq!(encode_path_segment("proj/a b?c"), "proj%2Fa%20b%3Fc");
-    assert!(render_admin_completion("bash").unwrap().contains("supacloud-admin"));
-    assert!(render_admin_completion("zsh").unwrap().contains("supacloud-admin"));
+    assert!(render_admin_completion("bash")
+        .unwrap()
+        .contains("supacloud-admin"));
+    assert!(render_admin_completion("zsh")
+        .unwrap()
+        .contains("supacloud-admin"));
     assert!(render_admin_completion("invalid-shell").is_err());
 }
 
@@ -51,7 +55,10 @@ fn ssh_transport_validates_fingerprints_quotes_args_and_redacts_secrets() {
     assert!(validate_ssh_fingerprint("MD5:aa:bb").is_err());
     assert!(validate_ssh_fingerprint("SHA256:short").is_err());
 
-    assert_eq!(sanitize_remote_arg("hello'world").unwrap(), "'hello'\"'\"'world'");
+    assert_eq!(
+        sanitize_remote_arg("hello'world").unwrap(),
+        "'hello'\"'\"'world'"
+    );
     assert!(sanitize_remote_arg("").is_err());
     assert!(sanitize_remote_arg("bad\narg").is_err());
 
@@ -59,7 +66,11 @@ fn ssh_transport_validates_fingerprints_quotes_args_and_redacts_secrets() {
     let args = build_openssh_command_args(
         &host,
         Some(std::path::Path::new("/tmp/known_hosts")),
-        &["systemctl".to_owned(), "status".to_owned(), "supacloud".to_owned()],
+        &[
+            "systemctl".to_owned(),
+            "status".to_owned(),
+            "supacloud".to_owned(),
+        ],
     )
     .unwrap();
     assert!(args.contains(&"BatchMode=yes".to_owned()));

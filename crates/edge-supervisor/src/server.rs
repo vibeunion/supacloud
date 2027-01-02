@@ -359,7 +359,10 @@ pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
         .route("/metrics", get(metrics_handler))
         .route("/internal/pool/status", get(pool_status_handler))
         .route("/internal/otlp/flush", post(otlp_flush_handler))
-        .route("/internal/telemetry/compat-drain", post(compat_drain_handler))
+        .route(
+            "/internal/telemetry/compat-drain",
+            post(compat_drain_handler),
+        )
         .route(
             "/internal/functions/activate",
             post(activate_function_handler),

@@ -96,7 +96,11 @@ pub async fn run_data_gateway_from_env() {
 
     let mut ai_secret_resolver = supacloud_ai_gateway::DefaultSecretResolver::from_env();
     if let Some(dsn_for_loader) = control_db_dsn.clone() {
-        type SecretLookupReq = (String, String, std::sync::mpsc::SyncSender<Result<Option<String>, String>>);
+        type SecretLookupReq = (
+            String,
+            String,
+            std::sync::mpsc::SyncSender<Result<Option<String>, String>>,
+        );
         let (tx, rx) = std::sync::mpsc::sync_channel::<SecretLookupReq>(64);
         let _ = std::thread::Builder::new()
             .name("ai-secret-loader".to_owned())
@@ -140,11 +144,13 @@ pub async fn run_data_gateway_from_env() {
     }
 
     let ai_http_client = ai_gateway::build_ai_http_client();
-    let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir_and_resolver(
-        Some(state_dir.join("ai-gateway")),
-        ai_http_client,
-        Arc::new(ai_secret_resolver),
-    ));
+    let ai_engine = Arc::new(
+        ai_gateway::AiGatewayEngine::from_env_with_state_dir_and_resolver(
+            Some(state_dir.join("ai-gateway")),
+            ai_http_client,
+            Arc::new(ai_secret_resolver),
+        ),
+    );
     let ai_gateway = Arc::clone(&ai_engine.registry);
     let tenants_config_dir = std::env::var_os("TENANT_CONFIG_DIR")
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))

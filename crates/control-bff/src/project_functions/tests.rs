@@ -765,10 +765,11 @@ async fn deploy_project_function_enforces_capacity_budget_limits() {
         .with_master_token(Some("cap-test-tok".to_owned())),
     );
     let root = dir.path();
-    state.mem.lock().capacity_policies.insert(
-        "proj_cap".to_owned(),
-        json!({ "pressure": "exhausted" }),
-    );
+    state
+        .mem
+        .lock()
+        .capacity_policies
+        .insert("proj_cap".to_owned(), json!({ "pressure": "exhausted" }));
     let empty_patch = Map::new();
     let resp = super::lifecycle::enforce_function_capacity_budget(
         &state,
@@ -801,11 +802,7 @@ async fn deploy_project_function_enforces_capacity_budget_limits() {
         .cloned()
         .unwrap();
     let resp = super::lifecycle::enforce_function_capacity_budget(
-        &state,
-        root,
-        "proj_cap",
-        false,
-        &mem_patch,
+        &state, root, "proj_cap", false, &mem_patch,
     )
     .await
     .expect_err("memory_mib over budget should reject");

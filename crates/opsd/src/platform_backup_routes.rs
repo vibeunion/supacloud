@@ -61,7 +61,11 @@ fn resolve_tenant_database_url(config: &PlatformBackupConfig, project_ref: &str)
         supacloud_fs_authority::tenant_env::read_tenant_env(&config.tenants_dir, project_ref)
     {
         for key in ["SUPACLOUD_TENANT_ADMIN_DATABASE_URL", "DATABASE_URL"] {
-            if let Some(val) = env.get(key).map(String::as_str).filter(|v| !v.trim().is_empty()) {
+            if let Some(val) = env
+                .get(key)
+                .map(String::as_str)
+                .filter(|v| !v.trim().is_empty())
+            {
                 return Some(val.trim().to_owned());
             }
         }
@@ -369,7 +373,11 @@ pub async fn ops_restore_backup(
         .trim()
         .to_owned();
     if !is_safe_ref(&id) {
-        return err_resp(StatusCode::BAD_REQUEST, "INVALID_SNAPSHOT_ID", "Invalid snapshot_id");
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "INVALID_SNAPSHOT_ID",
+            "Invalid snapshot_id",
+        );
     }
     let cfg = default_backup_config(&state);
     let dir = cfg.backup_root.join(&id);
@@ -457,7 +465,11 @@ pub async fn project_restore_logical_backup(
         .trim()
         .to_owned();
     if !is_safe_ref(&id) {
-        return err_resp(StatusCode::BAD_REQUEST, "INVALID_BACKUP_ID", "Invalid backup_id");
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "INVALID_BACKUP_ID",
+            "Invalid backup_id",
+        );
     }
     let cfg = default_backup_config(&state);
     match tokio::task::spawn_blocking(move || {

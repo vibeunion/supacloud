@@ -12,8 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
-use x509_parser::pem::parse_x509_pem;
 use x509_parser::parse_x509_certificate;
+use x509_parser::pem::parse_x509_pem;
 
 pub const DEFAULT_ACME_RENEW_THRESHOLD_DAYS: i64 = 30;
 pub const DEFAULT_ACME_RENEW_INTERVAL_SECS: u64 = 6 * 60 * 60;
@@ -37,7 +37,11 @@ pub fn extract_cert_remaining_seconds(cert_pem: &str, now_unix: i64) -> Result<i
 }
 
 /// Returns true when the deployed PEM is absent, unparseable, or expires within `threshold_days`.
-pub fn should_renew_certificate(cert_pem: Option<&str>, now_unix: i64, threshold_days: i64) -> bool {
+pub fn should_renew_certificate(
+    cert_pem: Option<&str>,
+    now_unix: i64,
+    threshold_days: i64,
+) -> bool {
     let Some(pem) = cert_pem.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
@@ -204,10 +208,15 @@ pub async fn issue_or_renew_project_certificate(
         {
             Ok(triple) => triple,
             Err(err_msg) => {
-                return Err(
-                    record_issue_error(reconciler, project_ref, settings_obj, saved, err_msg, None)
-                        .await,
-                );
+                return Err(record_issue_error(
+                    reconciler,
+                    project_ref,
+                    settings_obj,
+                    saved,
+                    err_msg,
+                    None,
+                )
+                .await);
             }
         }
     } else {
@@ -384,8 +393,8 @@ pub async fn run_acme_auto_renew_pass(reconciler: &EdgeReconcileCoordinator) -> 
     for row in rows {
         let project_ref: String = row.get(0);
         let raw_cfg: String = row.get(1);
-        let current_cfg: Value = serde_json::from_str(&raw_cfg)
-            .unwrap_or_else(|_| Value::Object(Map::new()));
+        let current_cfg: Value =
+            serde_json::from_str(&raw_cfg).unwrap_or_else(|_| Value::Object(Map::new()));
         let Some(settings_obj) = current_cfg.as_object() else {
             continue;
         };
@@ -476,7 +485,11 @@ mod tests {
     fn should_renew_when_missing_or_invalid_pem() {
         assert!(should_renew_certificate(None, 1_700_000_000, 30));
         assert!(should_renew_certificate(Some(""), 1_700_000_000, 30));
-        assert!(should_renew_certificate(Some("not-a-pem"), 1_700_000_000, 30));
+        assert!(should_renew_certificate(
+            Some("not-a-pem"),
+            1_700_000_000,
+            30
+        ));
     }
 
     #[test]

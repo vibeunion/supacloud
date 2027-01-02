@@ -148,10 +148,13 @@ pub async fn store_uploaded_file_from_disk(
                 ));
             }
             if let Some(max_storage) = budget.get("max_storage_bytes").and_then(Value::as_u64) {
-                let used =
-                    crate::gateway::query_usage_dimension_total(control_pool, project_ref, "storage")
-                        .await
-                        .max(0) as u64;
+                let used = crate::gateway::query_usage_dimension_total(
+                    control_pool,
+                    project_ref,
+                    "storage",
+                )
+                .await
+                .max(0) as u64;
                 if used.saturating_add(file_len) > max_storage {
                     return Err(storage_err(
                         StatusCode::PAYLOAD_TOO_LARGE,
@@ -271,8 +274,7 @@ pub async fn store_uploaded_file_from_disk(
                 .get("buckets")
                 .and_then(Value::as_array)
                 .map(|arr| {
-                    arr.is_empty()
-                        || arr.iter().filter_map(Value::as_str).any(|b| b == bucket)
+                    arr.is_empty() || arr.iter().filter_map(Value::as_str).any(|b| b == bucket)
                 })
                 .unwrap_or(true);
             let mut matched_rule_fn: Option<String> = None;
@@ -288,16 +290,16 @@ pub async fn store_uploaded_file_from_disk(
                             .get("prefix")
                             .and_then(Value::as_str)
                             .is_none_or(|p| p.is_empty() || clean_key.starts_with(p));
-                        let rm_ok = rule
-                            .get("mime_types")
-                            .and_then(Value::as_array)
-                            .is_none_or(|mimes| {
-                                mimes.is_empty()
-                                    || mimes
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .any(|m| mime_allowed(content_type, &[m.to_owned()]))
-                            });
+                        let rm_ok =
+                            rule.get("mime_types")
+                                .and_then(Value::as_array)
+                                .is_none_or(|mimes| {
+                                    mimes.is_empty()
+                                        || mimes
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .any(|m| mime_allowed(content_type, &[m.to_owned()]))
+                                });
                         if rb_ok && rp_ok && rm_ok {
                             hit = true;
                             matched_rule_fn = rule

@@ -1,6 +1,6 @@
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 import { MiniProgramHeaders } from "./miniprogram/fetch.js";
-import { resolveFetchTransport } from "./runtime-compat.js";
+import { encodeBase64, resolveFetchTransport } from "./runtime-compat.js";
 
 export class StorageError extends Error {
   readonly status: number | undefined;
@@ -79,13 +79,7 @@ function applyTransformOptions(urlObj: URL, transform?: StorageTransformOptions)
 }
 
 function encodeBase64Utf8(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  if (typeof btoa === "function") return btoa(binary);
-  return Buffer.from(bytes).toString("base64");
+  return encodeBase64(new TextEncoder().encode(value));
 }
 
 function toUint8Array(fileBody: Blob | ArrayBuffer | ArrayBufferView): Promise<Uint8Array> {

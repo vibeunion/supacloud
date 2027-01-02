@@ -21,8 +21,7 @@ pub trait SecretResolver: Send + Sync {
     }
 }
 
-type SecretFallbackLoader =
-    Arc<dyn Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync>;
+type SecretFallbackLoader = Arc<dyn Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync>;
 
 /// Default platform secret resolver backed by `supacloud-runtime-core::security`
 /// (`enc:v2:` KMS envelopes with key-rotation support; retired `enc:v1:` fails closed)
@@ -32,8 +31,7 @@ pub struct DefaultSecretResolver {
     encryption_key: Option<String>,
     previous_encryption_key: Option<String>,
     static_secrets: BTreeMap<String, String>,
-    dynamic_cache:
-        Arc<parking_lot::RwLock<BTreeMap<String, (String, std::time::Instant)>>>,
+    dynamic_cache: Arc<parking_lot::RwLock<BTreeMap<String, (String, std::time::Instant)>>>,
     fallback_loader: Option<SecretFallbackLoader>,
 }
 

@@ -364,7 +364,9 @@ mod tests {
         .unwrap();
         let rep = check_diagnostic_docs_codes(&root.join("crates"));
         assert!(!rep.ok);
-        assert!(rep.malformed_codes.contains(&"undocumented:SC9999".to_owned()));
+        assert!(rep
+            .malformed_codes
+            .contains(&"undocumented:SC9999".to_owned()));
         assert!(rep.unique_codes_discovered.contains(&"SC1001".to_owned()));
 
         let real_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -372,7 +374,11 @@ mod tests {
             .and_then(Path::parent)
             .expect("repo-doctor lives under crates/repo-doctor");
         let real = check_diagnostic_docs_codes(&real_root.join("crates"));
-        assert!(real.ok, "unexpected docs-check failures: {:?}", real.malformed_codes);
+        assert!(
+            real.ok,
+            "unexpected docs-check failures: {:?}",
+            real.malformed_codes
+        );
         assert!(real.unique_codes_discovered.len() >= 260);
     }
 }

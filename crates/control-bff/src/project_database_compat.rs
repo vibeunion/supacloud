@@ -313,7 +313,8 @@ pub async fn database_table_item_handler(
                 }
             }
         }
-        return Json(json!({ "ok": true, "schema": schema, "name": effective_name })).into_response();
+        return Json(json!({ "ok": true, "schema": schema, "name": effective_name }))
+            .into_response();
     }
     Json(json!({ "schema": schema, "name": table_name })).into_response()
 }
@@ -399,7 +400,9 @@ pub async fn database_table_columns_handler(
     } else {
         match serde_json::from_slice(&body) {
             Ok(v) => v,
-            Err(err) => return json_error(StatusCode::BAD_REQUEST, "INVALID_JSON", err.to_string()),
+            Err(err) => {
+                return json_error(StatusCode::BAD_REQUEST, "INVALID_JSON", err.to_string())
+            }
         }
     };
     let qparams = parse_query_map(&uri);
@@ -470,7 +473,11 @@ pub async fn database_table_columns_handler(
         if let Some(nullable) = parsed.get("nullable").and_then(Value::as_bool) {
             stmts.push(format!(
                 "ALTER TABLE {q_schema}.{q_table} ALTER COLUMN {q_col} {}",
-                if nullable { "DROP NOT NULL" } else { "SET NOT NULL" }
+                if nullable {
+                    "DROP NOT NULL"
+                } else {
+                    "SET NOT NULL"
+                }
             ));
         }
         if let Some(new_name) = parsed
@@ -498,8 +505,10 @@ pub async fn database_table_columns_handler(
                 }
             }
         }
-        return Json(json!({ "ok": true, "schema": schema, "table": table_name, "column": col_name }))
-            .into_response();
+        return Json(
+            json!({ "ok": true, "schema": schema, "table": table_name, "column": col_name }),
+        )
+        .into_response();
     }
 
     if method == Method::DELETE {
@@ -524,8 +533,10 @@ pub async fn database_table_columns_handler(
                 return json_error(StatusCode::BAD_REQUEST, "SQL_DDL_ERROR", err.to_string());
             }
         }
-        return Json(json!({ "ok": true, "schema": schema, "table": table_name, "deleted": col_name }))
-            .into_response();
+        return Json(
+            json!({ "ok": true, "schema": schema, "table": table_name, "deleted": col_name }),
+        )
+        .into_response();
     }
 
     Json(json!({ "ok": true, "schema": schema, "table": table_name })).into_response()
@@ -613,7 +624,9 @@ pub async fn database_table_rows_handler(
     } else {
         match serde_json::from_slice(&body) {
             Ok(v) => v,
-            Err(err) => return json_error(StatusCode::BAD_REQUEST, "INVALID_JSON", err.to_string()),
+            Err(err) => {
+                return json_error(StatusCode::BAD_REQUEST, "INVALID_JSON", err.to_string())
+            }
         }
     };
 
@@ -654,23 +667,41 @@ pub async fn database_table_rows_handler(
             return match res {
                 Ok(r) => {
                     let created: Value = r.get(0);
-                    (StatusCode::CREATED, Json(json!({ "ok": true, "data": created, "row": created }))).into_response()
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "ok": true, "data": created, "row": created })),
+                    )
+                        .into_response()
                 }
-                Err(err) => json_error(StatusCode::BAD_REQUEST, "SQL_INSERT_ERROR", err.to_string()),
+                Err(err) => {
+                    json_error(StatusCode::BAD_REQUEST, "SQL_INSERT_ERROR", err.to_string())
+                }
             };
         }
-        return (StatusCode::CREATED, Json(json!({ "ok": true, "schema": schema, "table": table_name, "data": row_obj }))).into_response();
+        return (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "schema": schema, "table": table_name, "data": row_obj })),
+        )
+            .into_response();
     }
 
     if method == Method::PATCH {
-        let Some(match_obj) = parsed.get("match").and_then(Value::as_object).filter(|m| !m.is_empty()) else {
+        let Some(match_obj) = parsed
+            .get("match")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+        else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "MISSING_ROW_FILTER",
                 "PATCH rows requires a non-empty 'match' object",
             );
         };
-        let Some(values_obj) = parsed.get("values").and_then(Value::as_object).filter(|m| !m.is_empty()) else {
+        let Some(values_obj) = parsed
+            .get("values")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+        else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_ROW_PAYLOAD",
@@ -715,14 +746,19 @@ pub async fn database_table_rows_handler(
                 set_parts.join(", "),
                 where_parts.join(" AND ")
             );
-            let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-                params.iter().map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+            let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+                .iter()
+                .map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync))
+                .collect();
             return match client.query(&sql, &param_refs).await {
                 Ok(rows) => {
                     let updated: Vec<Value> = rows.into_iter().map(|r| r.get(0)).collect();
-                    Json(json!({ "ok": true, "rows": updated, "count": updated.len() })).into_response()
+                    Json(json!({ "ok": true, "rows": updated, "count": updated.len() }))
+                        .into_response()
                 }
-                Err(err) => json_error(StatusCode::BAD_REQUEST, "SQL_UPDATE_ERROR", err.to_string()),
+                Err(err) => {
+                    json_error(StatusCode::BAD_REQUEST, "SQL_UPDATE_ERROR", err.to_string())
+                }
             };
         }
         return Json(json!({ "ok": true, "schema": schema, "table": table_name })).into_response();
@@ -769,14 +805,19 @@ pub async fn database_table_rows_handler(
                 "DELETE FROM {q_schema}.{q_table} WHERE {}",
                 where_parts.join(" AND ")
             );
-            let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-                params.iter().map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+            let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+                .iter()
+                .map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync))
+                .collect();
             return match client.execute(&sql, &param_refs).await {
                 Ok(deleted) => Json(json!({ "ok": true, "deleted": deleted })).into_response(),
-                Err(err) => json_error(StatusCode::BAD_REQUEST, "SQL_DELETE_ERROR", err.to_string()),
+                Err(err) => {
+                    json_error(StatusCode::BAD_REQUEST, "SQL_DELETE_ERROR", err.to_string())
+                }
             };
         }
-        return Json(json!({ "ok": true, "schema": schema, "table": table_name, "deleted": 0 })).into_response();
+        return Json(json!({ "ok": true, "schema": schema, "table": table_name, "deleted": 0 }))
+            .into_response();
     }
 
     Json(json!({ "ok": true, "schema": schema, "table": table_name })).into_response()
@@ -812,7 +853,11 @@ pub async fn database_extensions_handler(
         {
             Ok(r) => r,
             Err(err) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "SQL_QUERY_ERROR", err.to_string());
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SQL_QUERY_ERROR",
+                    err.to_string(),
+                );
             }
         };
         let items: Vec<Value> = rows
@@ -1069,8 +1114,13 @@ pub async fn database_backup_item_handler(
         return resp;
     }
     let opsd_path = format!("/v1/projects/{project_ref}/backups/logical/{backup_id}");
-    match crate::system_and_platform::forward_opsd_json(&state, reqwest::Method::GET, &opsd_path, None)
-        .await
+    match crate::system_and_platform::forward_opsd_json(
+        &state,
+        reqwest::Method::GET,
+        &opsd_path,
+        None,
+    )
+    .await
     {
         Ok((status, payload)) => (status, Json(payload)).into_response(),
         Err(err) => {
@@ -1399,7 +1449,11 @@ pub async fn database_materialized_views_handler(
         {
             Ok(r) => r,
             Err(err) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "SQL_QUERY_ERROR", err.to_string());
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SQL_QUERY_ERROR",
+                    err.to_string(),
+                );
             }
         };
         let items: Vec<Value> = rows
@@ -1420,10 +1474,20 @@ pub async fn database_materialized_views_handler(
     }
 
     let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-    let schema = parsed.get("schema").and_then(Value::as_str).unwrap_or("public");
+    let schema = parsed
+        .get("schema")
+        .and_then(Value::as_str)
+        .unwrap_or("public");
     let name = parsed.get("name").and_then(Value::as_str).unwrap_or("");
-    let definition = parsed.get("definition").and_then(Value::as_str).unwrap_or("").trim();
-    let with_data = parsed.get("with_data").and_then(Value::as_bool).unwrap_or(true);
+    let definition = parsed
+        .get("definition")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let with_data = parsed
+        .get("with_data")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let q_schema = match quote_ident(schema) {
         Ok(s) => s,
         Err(resp) => return resp,

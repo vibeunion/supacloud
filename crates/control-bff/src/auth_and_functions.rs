@@ -412,19 +412,26 @@ pub async fn patch_auth_config(
             {
                 if fk.explicit_url || state.meta_pool.is_some() {
                     let mut realm_patch = serde_json::Map::new();
-                    realm_patch.insert("default_signing_algorithm".to_owned(), serde_json::json!("ES256"));
+                    realm_patch.insert(
+                        "default_signing_algorithm".to_owned(),
+                        serde_json::json!("ES256"),
+                    );
                     if let Some(jwt_exp) = jwt_exp_opt {
-                        realm_patch.insert("access_token_lifetime".to_owned(), serde_json::json!(jwt_exp));
+                        realm_patch.insert(
+                            "access_token_lifetime".to_owned(),
+                            serde_json::json!(jwt_exp),
+                        );
                     }
                     if let Some(smtp_host) = smtp_host_opt {
-                        let smtp_pass = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
-                            &*state,
-                            &project_ref,
-                            "notification",
-                            "smtp_pass",
-                        )
-                        .await
-                        .unwrap_or_default();
+                        let smtp_pass =
+                            supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+                                &*state,
+                                &project_ref,
+                                "notification",
+                                "smtp_pass",
+                            )
+                            .await
+                            .unwrap_or_default();
                         let smtp_port = merged_value
                             .get("smtp_port")
                             .and_then(serde_json::Value::as_u64)
@@ -743,7 +750,10 @@ pub async fn delete_auth_user_fenced(
         let fk_res = if query.should_soft_delete {
             let mut patch = serde_json::Map::new();
             patch.insert("enabled".to_owned(), serde_json::Value::Bool(false));
-            fk_client.patch_user_fields(&user_id, &patch).await.map(|_| true)
+            fk_client
+                .patch_user_fields(&user_id, &patch)
+                .await
+                .map(|_| true)
         } else {
             fk_client.delete_user_by_id(&user_id).await
         };

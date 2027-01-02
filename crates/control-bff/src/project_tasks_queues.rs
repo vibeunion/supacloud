@@ -298,7 +298,12 @@ pub async fn task_action_handler(
                 None
             }
         } else {
-            state.mem.lock().capacity_policies.get(&project_ref).cloned()
+            state
+                .mem
+                .lock()
+                .capacity_policies
+                .get(&project_ref)
+                .cloned()
         };
         if budget
             .as_ref()

@@ -33,10 +33,7 @@ export const handler = (x: string) => createHash("sha256").update(x).digest("hex
     );
     assert!(!bad_fn.ok);
 
-    assert!(verify_zero_eval_and_zero_elysia_bundle_source(
-        r#"export const ok = true;"#
-    )
-    .is_ok());
+    assert!(verify_zero_eval_and_zero_elysia_bundle_source(r#"export const ok = true;"#).is_ok());
     assert!(verify_zero_eval_and_zero_elysia_bundle_source(
         r#"import { Elysia } from "elysia"; export const app = new Elysia();"#
     )

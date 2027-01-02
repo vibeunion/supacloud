@@ -126,7 +126,11 @@ fn protect_ai_gateway_secrets(
                         .and_then(Value::as_str)
                 })
             });
-            if let Some(raw_key) = entry.get("apiKey").and_then(Value::as_str).map(str::to_owned) {
+            if let Some(raw_key) = entry
+                .get("apiKey")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
                 let protected = protect_secret_field(&raw_key, prev_key, encryption_key)?;
                 entry.insert("apiKey".to_owned(), Value::String(protected));
             }
@@ -199,12 +203,12 @@ async fn save_ai_gateway_state_pg(
         .await;
 }
 
-async fn sync_ai_gateway_to_dataplane(
-    state: &ControlBffState,
-    project_ref: &str,
-    stored: &Value,
-) {
-    if state.tenants_dir.join(format!("{project_ref}.env")).is_file() {
+async fn sync_ai_gateway_to_dataplane(state: &ControlBffState, project_ref: &str, stored: &Value) {
+    if state
+        .tenants_dir
+        .join(format!("{project_ref}.env"))
+        .is_file()
+    {
         if let Ok(compact) = serde_json::to_string(stored) {
             let mut updates = std::collections::BTreeMap::new();
             updates.insert("SUPACLOUD_AI_GATEWAY_CONFIG".to_owned(), compact);
@@ -249,18 +253,18 @@ pub async fn get_ai_gateway_config(
     {
         return resp;
     }
-    let config = if let Some((Some(current), _)) = load_ai_gateway_state_pg(&state, &project_ref).await
-    {
-        current
-    } else {
-        state
-            .mem
-            .lock()
-            .ai_gateway_configs
-            .get(&project_ref)
-            .cloned()
-            .unwrap_or_else(default_ai_gateway_config)
-    };
+    let config =
+        if let Some((Some(current), _)) = load_ai_gateway_state_pg(&state, &project_ref).await {
+            current
+        } else {
+            state
+                .mem
+                .lock()
+                .ai_gateway_configs
+                .get(&project_ref)
+                .cloned()
+                .unwrap_or_else(default_ai_gateway_config)
+        };
     Json(redact_ai_gateway_config(&config)).into_response()
 }
 
@@ -311,9 +315,11 @@ pub async fn upsert_ai_gateway_config(
     let revision = next_revision(previous_revision, requested_revision);
     object.insert("revision".to_owned(), json!(revision));
     let mut stored = Value::Object(object);
-    if let Err(err) =
-        protect_ai_gateway_secrets(&mut stored, previous.as_ref(), &state.secrets_encryption_key)
-    {
+    if let Err(err) = protect_ai_gateway_secrets(
+        &mut stored,
+        previous.as_ref(),
+        &state.secrets_encryption_key,
+    ) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", err);
     }
 

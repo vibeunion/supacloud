@@ -1,7 +1,9 @@
 //! Live SQL handlers for RLS simulation tests, FDW wrappers, module catalog checks,
 //! and application database role DDL-restriction checks.
 
-use crate::project_database_compat::{parse_query_map, quote_ident, resolve_optional_tenant_client};
+use crate::project_database_compat::{
+    parse_query_map, quote_ident, resolve_optional_tenant_client,
+};
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -74,7 +76,8 @@ pub async fn database_rls_test_handler(
     if !email.is_empty() {
         claims_map.insert("email".to_owned(), Value::String(email.clone()));
     }
-    let claims_json_str = serde_json::to_string(&Value::Object(claims_map)).unwrap_or_else(|_| "{}".to_owned());
+    let claims_json_str =
+        serde_json::to_string(&Value::Object(claims_map)).unwrap_or_else(|_| "{}".to_owned());
 
     let mut client = match resolve_optional_tenant_client(&state, &project_ref).await {
         Ok(Some(c)) => c,
@@ -98,7 +101,11 @@ pub async fn database_rls_test_handler(
     let tx = match client.build_transaction().read_only(true).start().await {
         Ok(t) => t,
         Err(err) => {
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "SQL_TX_ERROR", err.to_string());
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SQL_TX_ERROR",
+                err.to_string(),
+            );
         }
     };
     let set_role_sql = if role == "anon" {
@@ -124,9 +131,7 @@ pub async fn database_rls_test_handler(
         return json_error(StatusCode::BAD_REQUEST, "SQL_CLAIMS_ERROR", err.to_string());
     }
     let trimmed = query.trim_end_matches(';').trim();
-    let wrapped = format!(
-        "SELECT COALESCE(json_agg(q), '[]'::json) FROM ({trimmed}) q"
-    );
+    let wrapped = format!("SELECT COALESCE(json_agg(q), '[]'::json) FROM ({trimmed}) q");
     let data_res = tx.query_one(&wrapped, &[]).await;
     let policies_rows = tx
         .query(
@@ -144,7 +149,11 @@ pub async fn database_rls_test_handler(
     let data: Value = match data_res {
         Ok(r) => r.get(0),
         Err(err) => {
-            return json_error(StatusCode::BAD_REQUEST, "RLS_TEST_QUERY_ERROR", err.to_string());
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "RLS_TEST_QUERY_ERROR",
+                err.to_string(),
+            );
         }
     };
     let rows_arr = data.as_array().cloned().unwrap_or_default();
@@ -215,7 +224,11 @@ pub async fn database_wrappers_handler(
         {
             Ok(r) => r,
             Err(err) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "SQL_QUERY_ERROR", err.to_string());
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SQL_QUERY_ERROR",
+                    err.to_string(),
+                );
             }
         };
         let wrappers: Vec<Value> = rows
@@ -333,7 +346,8 @@ pub async fn database_wrappers_handler(
                 Ok(s) => s,
                 Err(resp) => return resp,
             };
-            let ddl = format!("CREATE SERVER IF NOT EXISTS {q_server} FOREIGN DATA WRAPPER {q_fdw}");
+            let ddl =
+                format!("CREATE SERVER IF NOT EXISTS {q_server} FOREIGN DATA WRAPPER {q_fdw}");
             if let Err(err) = client.batch_execute(&ddl).await {
                 return json_error(StatusCode::BAD_REQUEST, "SQL_DDL_ERROR", err.to_string());
             }
@@ -529,7 +543,9 @@ pub async fn database_module_check_handler(
                 }
             }
         }
-        let ok = !issues.iter().any(|i| i.get("severity").and_then(Value::as_str) == Some("error"));
+        let ok = !issues
+            .iter()
+            .any(|i| i.get("severity").and_then(Value::as_str) == Some("error"));
         if !ok {
             all_ok = false;
         }
@@ -606,17 +622,32 @@ pub async fn database_role_check_handler(
 
     let mut schema_create = serde_json::Map::new();
     let mut reasons = Vec::new();
-    if superuser { reasons.push("superuser"); }
-    if create_db { reasons.push("createdb"); }
-    if create_role { reasons.push("createrole"); }
-    if replication { reasons.push("replication"); }
-    if bypass_rls { reasons.push("bypassrls"); }
-    if db_create { reasons.push("database_create"); }
+    if superuser {
+        reasons.push("superuser");
+    }
+    if create_db {
+        reasons.push("createdb");
+    }
+    if create_role {
+        reasons.push("createrole");
+    }
+    if replication {
+        reasons.push("replication");
+    }
+    if bypass_rls {
+        reasons.push("bypassrls");
+    }
+    if db_create {
+        reasons.push("database_create");
+    }
 
     let mut schema_violations = Vec::new();
     for s in &schemas {
         let can_create: bool = client
-            .query_one("SELECT has_schema_privilege(current_user, $1, 'CREATE')", &[s])
+            .query_one(
+                "SELECT has_schema_privilege(current_user, $1, 'CREATE')",
+                &[s],
+            )
             .await
             .map(|r| r.get(0))
             .unwrap_or(false);
@@ -666,4 +697,3 @@ pub async fn database_role_check_handler(
     }
     Json(payload).into_response()
 }
-

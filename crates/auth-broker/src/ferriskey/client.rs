@@ -1454,10 +1454,7 @@ impl FerrisKeyBrokerClient {
         Ok(Some(body))
     }
 
-    pub async fn delete_user_by_id(
-        &self,
-        user_id: &str,
-    ) -> Result<bool, FerrisKeyBrokerError> {
+    pub async fn delete_user_by_id(&self, user_id: &str) -> Result<bool, FerrisKeyBrokerError> {
         let url = self.endpoints.user_by_id_url(user_id);
         let realm = self.endpoints.realm.clone();
         let resp = self
@@ -1496,14 +1493,19 @@ impl FerrisKeyBrokerClient {
         if let Some(email) = patch.get("email").and_then(Value::as_str) {
             merged.insert("email".to_owned(), Value::String(email.trim().to_owned()));
         }
-        if let Some(ev) = patch.get("email_confirm").or_else(|| patch.get("email_verified")).and_then(Value::as_bool) {
+        if let Some(ev) = patch
+            .get("email_confirm")
+            .or_else(|| patch.get("email_verified"))
+            .and_then(Value::as_bool)
+        {
             merged.insert("email_verified".to_owned(), Value::Bool(ev));
         }
         if let Some(enabled) = patch.get("enabled").and_then(Value::as_bool) {
             merged.insert("enabled".to_owned(), Value::Bool(enabled));
         } else if let Some(ban_dur) = patch.get("ban_duration").and_then(Value::as_str) {
             let trimmed = ban_dur.trim().to_ascii_lowercase();
-            let banned = !trimmed.is_empty() && trimmed != "none" && trimmed != "0" && trimmed != "0s";
+            let banned =
+                !trimmed.is_empty() && trimmed != "none" && trimmed != "0" && trimmed != "0s";
             merged.insert("enabled".to_owned(), Value::Bool(!banned));
         } else if let Some(banned_until) = patch.get("banned_until") {
             let banned = banned_until.as_str().is_some_and(|s| !s.trim().is_empty());
@@ -1574,10 +1576,7 @@ impl FerrisKeyBrokerClient {
         Ok(updated)
     }
 
-    pub async fn delete_identity_provider(
-        &self,
-        alias: &str,
-    ) -> Result<(), FerrisKeyBrokerError> {
+    pub async fn delete_identity_provider(&self, alias: &str) -> Result<(), FerrisKeyBrokerError> {
         let base = self.endpoints.identity_providers_url();
         let url = match url::Url::parse(base.trim_end_matches('/')) {
             Ok(mut parsed) => {
@@ -1602,7 +1601,10 @@ impl FerrisKeyBrokerClient {
         Err(FerrisKeyBrokerError::new(
             StatusCode::BAD_GATEWAY,
             "FERRISKEY_IDP_DELETE_FAILED",
-            format!("FerrisKey delete IdP '{alias}' returned HTTP {}", resp.status()),
+            format!(
+                "FerrisKey delete IdP '{alias}' returned HTTP {}",
+                resp.status()
+            ),
         ))
     }
 

@@ -120,7 +120,9 @@ pub async fn spawn_ferriskey_if_requested(
                         .timeout(Duration::from_secs(5))
                         .build()
                         .unwrap_or_else(|_| probe.clone());
-                    let endpoints = supacloud_auth_broker::ferriskey::FerrisKeyRealmEndpoints::new(&base, realm);
+                    let endpoints = supacloud_auth_broker::ferriskey::FerrisKeyRealmEndpoints::new(
+                        &base, realm,
+                    );
                     let creds = supacloud_auth_broker::ferriskey::FerrisKeyAdminCredentials {
                         username: Some("admin".to_owned()),
                         password: Some(admin_pw.clone()),
@@ -131,17 +133,20 @@ pub async fn spawn_ferriskey_if_requested(
                         endpoints,
                         creds,
                     );
-                    let blueprint = supacloud_auth_broker::ferriskey::FerrisKeyProvisionBlueprint::for_project(
-                        realm,
-                        vec!["/*".to_owned()],
-                        "http://127.0.0.1:54321/auth/webhooks/ferriskey",
-                    );
+                    let blueprint =
+                        supacloud_auth_broker::ferriskey::FerrisKeyProvisionBlueprint::for_project(
+                            realm,
+                            vec!["/*".to_owned()],
+                            "http://127.0.0.1:54321/auth/webhooks/ferriskey",
+                        );
                     let _ = broker
                         .ensure_realm_provisioned(&blueprint, "standalone-webhook-secret")
                         .await;
                     let jwks_url = format!("{base}/realms/{realm}/protocol/openid-connect/certs");
                     let jwks_json = match provision_client.get(&jwks_url).send().await {
-                        Ok(r) if r.status().is_success() => r.text().await.ok().filter(|s| !s.trim().is_empty()),
+                        Ok(r) if r.status().is_success() => {
+                            r.text().await.ok().filter(|s| !s.trim().is_empty())
+                        }
                         _ => None,
                     };
                     return Some(ManagedGotrueChild {

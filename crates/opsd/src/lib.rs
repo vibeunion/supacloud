@@ -82,7 +82,8 @@ mod tests {
                     let normalized = raw
                         .replace("{ref}", ":ref")
                         .replace("{mutation_id}", ":mutation_id")
-                        .replace("{action}", ":action");
+                        .replace("{action}", ":action")
+                        .replace("{backup_id}", ":backup_id");
                     registered.push(normalized);
                 }
             }

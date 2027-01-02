@@ -1269,8 +1269,7 @@ async fn resolve_tenant_s3_secret_key(
                 .await
             {
                 let enc: String = row.get(0);
-                if let Some(plain) =
-                    decrypt_s3_secret_value(project_ref, access_key_id, &enc, true)
+                if let Some(plain) = decrypt_s3_secret_value(project_ref, access_key_id, &enc, true)
                 {
                     return Some(plain);
                 }

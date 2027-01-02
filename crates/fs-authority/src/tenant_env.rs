@@ -83,9 +83,9 @@ pub fn legacy_api_keys_enabled(env: &BTreeMap<String, String>) -> bool {
 
 fn format_systemd_env_value(value: &str) -> String {
     let needs_quote = value.is_empty()
-        || value.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#') || c.is_control()
-        });
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#') || c.is_control());
     if !needs_quote {
         return value.to_owned();
     }

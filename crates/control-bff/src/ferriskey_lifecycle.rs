@@ -823,12 +823,24 @@ async fn build_standard_social_and_custom_ferriskey_idps(
         let mut cfg = serde_json::Map::new();
         cfg.insert("client_id".to_owned(), Value::String(client_id.to_owned()));
         cfg.insert("client_secret".to_owned(), Value::String(client_secret));
-        cfg.insert("authorization_url".to_owned(), Value::String((*auth_url).to_owned()));
-        cfg.insert("token_url".to_owned(), Value::String((*token_url).to_owned()));
+        cfg.insert(
+            "authorization_url".to_owned(),
+            Value::String((*auth_url).to_owned()),
+        );
+        cfg.insert(
+            "token_url".to_owned(),
+            Value::String((*token_url).to_owned()),
+        );
         if !userinfo_url.is_empty() {
-            cfg.insert("userinfo_url".to_owned(), Value::String((*userinfo_url).to_owned()));
+            cfg.insert(
+                "userinfo_url".to_owned(),
+                Value::String((*userinfo_url).to_owned()),
+            );
         }
-        cfg.insert("default_scope".to_owned(), Value::String((*default_scope).to_owned()));
+        cfg.insert(
+            "default_scope".to_owned(),
+            Value::String((*default_scope).to_owned()),
+        );
         out.push(json!({
             "alias": *key,
             "provider_id": if *key == "google" || *key == "azure" { "oidc" } else { "oauth2" },
@@ -885,7 +897,11 @@ async fn build_standard_social_and_custom_ferriskey_idps(
             ("userinfo_url", "userinfo_url"),
             ("issuer", "issuer"),
         ] {
-            if let Some(v) = cp.get(src_key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            if let Some(v) = cp
+                .get(src_key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
                 cfg.insert(dst_key.to_owned(), Value::String(v.trim().to_owned()));
             }
         }
@@ -914,7 +930,11 @@ async fn build_standard_social_and_custom_ferriskey_idps(
         })
         .unwrap_or_default();
     for sso in sso_list {
-        let Some(id) = sso.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        let Some(id) = sso
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
             continue;
         };
         let alias = format!("sso-{id}");
@@ -928,10 +948,16 @@ async fn build_standard_social_and_custom_ferriskey_idps(
             .unwrap_or("");
         let mut cfg = serde_json::Map::new();
         if !metadata_url.is_empty() {
-            cfg.insert("metadata_url".to_owned(), Value::String(metadata_url.to_owned()));
+            cfg.insert(
+                "metadata_url".to_owned(),
+                Value::String(metadata_url.to_owned()),
+            );
         }
         if !metadata_xml.is_empty() {
-            cfg.insert("metadata_xml".to_owned(), Value::String(metadata_xml.to_owned()));
+            cfg.insert(
+                "metadata_xml".to_owned(),
+                Value::String(metadata_xml.to_owned()),
+            );
         }
         out.push(json!({
             "alias": alias,

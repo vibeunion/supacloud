@@ -395,7 +395,10 @@ pub async fn list_org_members(
             }
         };
         let org_id: Option<Uuid> = match client
-            .query_opt("SELECT id FROM organizations WHERE slug = $1 LIMIT 1", &[&slug])
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
             .await
         {
             Ok(Some(r)) => Some(r.get(0)),
@@ -472,7 +475,10 @@ pub async fn add_org_member(
             }
         };
         let org_id: Option<Uuid> = match client
-            .query_opt("SELECT id FROM organizations WHERE slug = $1 LIMIT 1", &[&slug])
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
             .await
         {
             Ok(Some(r)) => Some(r.get(0)),
@@ -554,7 +560,10 @@ pub async fn list_org_teams(
             }
         };
         let org_id: Option<Uuid> = match client
-            .query_opt("SELECT id FROM organizations WHERE slug = $1 LIMIT 1", &[&slug])
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
             .await
         {
             Ok(Some(r)) => Some(r.get(0)),
@@ -641,7 +650,10 @@ pub async fn create_org_team(
             }
         };
         let org_id: Option<Uuid> = match client
-            .query_opt("SELECT id FROM organizations WHERE slug = $1 LIMIT 1", &[&slug])
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
             .await
         {
             Ok(Some(r)) => Some(r.get(0)),
