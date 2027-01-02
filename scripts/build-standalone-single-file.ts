@@ -678,6 +678,7 @@ function buildPinnedFerriskeyFromSource(
   }
 
   let hasServerBin = false;
+  let apiPackage = "api";
   const manifestCandidates = [join(srcDir, "Cargo.toml")];
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
@@ -686,9 +687,15 @@ function buildPinnedFerriskeyFromSource(
     }
   }
   for (const mf of manifestCandidates) {
-    if (existsSync(mf) && readFileSync(mf, "utf8").includes("ferriskey-server")) {
+    if (!existsSync(mf)) continue;
+    const manifest = readFileSync(mf, "utf8");
+    if (manifest.includes("ferriskey-server")) {
       hasServerBin = true;
       break;
+    }
+    const packageName = /^name\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+    if (packageName && ["ferriskey-api", "api"].includes(packageName)) {
+      apiPackage = packageName;
     }
   }
 
@@ -698,7 +705,7 @@ function buildPinnedFerriskeyFromSource(
     useZigbuild ? "zigbuild" : "build",
     "--release",
     "--locked",
-    ...(hasServerBin ? ["--bin", "ferriskey-server"] : ["-p", "api"]),
+    ...(hasServerBin ? ["--bin", "ferriskey-server"] : ["-p", apiPackage]),
   ];
   if (rustTargetTriple) {
     const targetSpec = useZigbuild
