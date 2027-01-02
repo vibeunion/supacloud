@@ -254,6 +254,7 @@ pub fn is_gotrue_passkey_version_supported(version: &str) -> bool {
 pub struct DesiredPostrustConfigRequest<'a> {
     pub project_ref: &'a str,
     pub database_uri: &'a str,
+    pub database_direct_uri: Option<&'a str>,
     pub database_schemas: &'a str,
     pub jwt_verifier_secret: &'a str,
     pub jwt_audience: &'a str,
@@ -275,11 +276,15 @@ pub fn render_desired_postrust_config(
     };
     let channel = format!("pgrst_{}", req.project_ref);
     let proxy_uri = format!("{}/rest/v1", req.api_url.trim_end_matches('/'));
+    let direct_uri_line = match req.database_direct_uri.filter(|uri| !uri.trim().is_empty()) {
+        Some(uri) => format!("db-direct-uri = {}\n", quote_toml_basic_string(uri)?),
+        None => String::new(),
+    };
     Ok(format!(
         "# Managed by SupaCloud Management API. Legacy shell tooling must not overwrite this file.
 # Postrust config for tenant: {}
 db-uri = {}
-db-schemas = {}
+{}db-schemas = {}
 db-extra-search-path = \"public, extensions, auth\"
 db-anon-role = \"anon\"
 jwt-secret = {}
@@ -312,6 +317,7 @@ server-cors-allowed-origins = {}
 db-channel = {}",
         req.project_ref,
         quote_toml_basic_string(req.database_uri)?,
+        direct_uri_line,
         quote_toml_basic_string(req.database_schemas)?,
         quote_toml_basic_string(req.jwt_verifier_secret)?,
         jwt_aud_line,
@@ -856,6 +862,22 @@ impl TenantRuntimeHostEngine {
 
     pub(crate) fn pg_port(&self) -> String {
         std::env::var("PG_PORT").unwrap_or_else(|_| "6432".to_owned())
+    }
+
+    pub(crate) fn pg_direct_host(&self) -> String {
+        std::env::var("PG_DIRECT_HOST")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.pg_host())
+    }
+
+    pub(crate) fn pg_direct_port(&self) -> String {
+        std::env::var("PG_DIRECT_PORT")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "5432".to_owned())
     }
 
     pub(crate) fn pg_password(&self) -> String {
@@ -1870,6 +1892,40 @@ GOTRUE_OPERATOR_TOKEN="tok""#;
         assert!(updated.contains(r#"GOTRUE_HOOK_SEND_SMS_URI="https://new.invalid/hook""#));
         assert!(!updated.contains("old.invalid"));
         assert_eq!(extract_preserved_gotrue_sms_env_lines(&updated), managed);
+    }
+
+    #[test]
+    fn renders_postrust_direct_uri_only_when_configured() {
+        let base = DesiredPostrustConfigRequest {
+            project_ref: "projabc",
+            database_uri: "postgres://authenticator_projabc:pw%40x@127.0.0.1:6432/supa_projabc",
+            database_direct_uri: None,
+            database_schemas: "public, storage",
+            jwt_verifier_secret: "secret",
+            jwt_audience: "",
+            port: 3101,
+            admin_port: 13101,
+            database_pool: 5,
+            database_pool_acquisition_timeout: 10,
+            prepared_statements: true,
+            api_url: "https://projabc.api.example.com",
+        };
+        let without_direct = render_desired_postrust_config(&base).unwrap();
+        assert!(!without_direct.contains("db-direct-uri"));
+
+        let with_direct = render_desired_postrust_config(&DesiredPostrustConfigRequest {
+            database_direct_uri: Some(
+                "postgres://authenticator_projabc:pw%40x@127.0.0.1:5432/supa_projabc",
+            ),
+            ..base
+        })
+        .unwrap();
+        assert!(with_direct.contains(
+            "db-direct-uri = \"postgres://authenticator_projabc:pw%40x@127.0.0.1:5432/supa_projabc\"\n"
+        ));
+        assert!(with_direct.contains(
+            "db-uri = \"postgres://authenticator_projabc:pw%40x@127.0.0.1:6432/supa_projabc\"\n"
+        ));
     }
 
     #[test]

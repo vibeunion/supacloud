@@ -75,6 +75,7 @@
 | `SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS` | 空 | 允许豁免每项目私网 CIDR SSRF 拦截的逗号分隔可信出站域名白名单 |
 | `SUPACLOUD_EDGE_TLS_CA_FILE` / `SUPACLOUD_EDGE_TLS_CA` / `SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY` | 空 / 空 / `false` | Edge Worker 出站 HTTPS `fetch()` 的自定义 CA 证书路径或内联 PEM（`INSECURE_SKIP_VERIFY` 仅作最后兼容手段） |
 | `SUPACLOUD_REALTIME_ENGINE` / `REALTIME_PORT` | `rust` / `4000` | 纯 Rust `pgoutput` Realtime 引擎与端口（`container` Elixir 回退通道已退役，无任何 `LISTEN/NOTIFY` 静默降级） |
+| `PG_HOST` / `PG_PORT` / `PG_DIRECT_HOST` / `PG_DIRECT_PORT` | `localhost` / `6432` / `$PG_HOST` / `5432` | 租户 PostgreSQL 池化与直连端点；当直连地址与池化 DSN 不同时，Postrust 通过直连端点渲染 `PGRST_DB_DIRECT_URI` 以承载 `LISTEN/NOTIFY` 订阅 |
 | `SUPACLOUD_ASYNC_SCHEDULER_ENGINE` | `rust` | `supacloud-worker-supervisor` 异步任务与定时调度执行引擎 |
 | `IMGPROXY_KEY` / `IMGPROXY_SALT` / `IMGPROXY_ALLOWED_SOURCES` / `SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS` | 空（严格白名单） | `supacloud-image-gateway` URL HMAC 签名密钥、源图白名单与远程水印源域名白名单 |
 | `JIT_DATABASE_GATEWAY_PUBLIC_HOST` / `..._PORT_RANGE` / `..._CONTROL_PORT` | `INTERNAL_IP` / `6600-6699` / `9012` | `supacloud-jit-gateway` 公网可达地址、CIDR 受限临时 TCP 端口池与控制端口 |
