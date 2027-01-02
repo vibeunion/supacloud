@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.53.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.53.0...delivery-v0.53.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **postrust:** direct PostgreSQL URI and realtime notify patch for subscriptions ([#3746](https://github.com/vibeunion/supacloud/issues/3746)) ([e5522e7](https://github.com/vibeunion/supacloud/commit/e5522e79dcaa71f495264ffb6bf13457ad75383b))
+
 ## [0.53.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.52.0...delivery-v0.53.0) (2027-01-01)
 
 
