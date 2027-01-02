@@ -80,3 +80,72 @@ pub fn legacy_api_keys_enabled(env: &BTreeMap<String, String>) -> bool {
     env.get("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
         .is_none_or(|flag| matches!(flag.as_str(), "1" | "true"))
 }
+
+fn format_systemd_env_value(value: &str) -> String {
+    let needs_quote = value.is_empty()
+        || value.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#') || c.is_control()
+        });
+    if !needs_quote {
+        return value.to_owned();
+    }
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+pub fn upsert_tenant_env_keys(
+    root: &Path,
+    project: &str,
+    updates: &BTreeMap<String, String>,
+) -> Result<std::path::PathBuf, FsAuthorityError> {
+    if !supacloud_contracts::is_operational_project_ref(project) {
+        return Err(FsAuthorityError::InvalidPath(
+            "invalid project reference".into(),
+        ));
+    }
+    let filename = format!("{project}.env");
+    let existing = read_confined_regular(root, Path::new(""), &filename)?;
+    let existing_str = match existing {
+        Some(bytes) => std::str::from_utf8(&bytes)
+            .map_err(|_| {
+                FsAuthorityError::InvalidPath(format!("invalid tenant env encoding for {project}"))
+            })?
+            .to_owned(),
+        None => String::new(),
+    };
+    let mut remaining = updates.clone();
+    let mut lines: Vec<String> = Vec::new();
+    for line in existing_str.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                let k = key.trim();
+                if let Some(new_val) = remaining.remove(k) {
+                    lines.push(format!("{k}={}", format_systemd_env_value(&new_val)));
+                    continue;
+                }
+            }
+        }
+        lines.push(line.to_owned());
+    }
+    for (k, v) in remaining {
+        lines.push(format!("{k}={}", format_systemd_env_value(&v)));
+    }
+    let mut rendered = lines.join("\n");
+    if !rendered.is_empty() {
+        rendered.push('\n');
+    }
+    crate::atomic_write_confined(root, Path::new(""), &filename, rendered.as_bytes(), 0o640)
+}

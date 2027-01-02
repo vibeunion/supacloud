@@ -10,15 +10,15 @@ pub mod snapshot;
 pub mod wire_schema;
 
 pub use cutover_plan::{
-    parse_platform_cutover_plan, record_deprecated_contract_signal,
-    render_compat_telemetry_prometheus, reset_deprecated_signals_for_test,
-    snapshot_all_deprecated_signals, snapshot_project_deprecated_signals,
-    CatalogDeprecatedGucOffender, DeprecatedContractSignal, DeprecatedSignalSummary,
-    PlatformCutoverApplyRequest, PlatformCutoverPlan, PlatformCutoverReceipt,
-    PlatformRetireLegacyKeysProjectOutcome, PlatformRetireLegacyKeysReceipt,
-    PlatformRetireLegacyKeysRequest, TenantCutoverBlocker, TenantCutoverReadiness,
-    MAX_TRACKED_COMPAT_SERIES, PLATFORM_CUTOVER_PLAN_SCHEMA, PLATFORM_CUTOVER_RECEIPT_SCHEMA,
-    PLATFORM_LEGACY_KEY_RETIREMENT_RECEIPT_SCHEMA,
+    drain_deprecated_contract_signal_deltas, parse_platform_cutover_plan,
+    record_deprecated_contract_signal, render_compat_telemetry_prometheus,
+    reset_deprecated_signals_for_test, snapshot_all_deprecated_signals,
+    snapshot_project_deprecated_signals, CatalogDeprecatedGucOffender, DeprecatedContractSignal,
+    DeprecatedSignalDelta, DeprecatedSignalSummary, PlatformCutoverApplyRequest,
+    PlatformCutoverPlan, PlatformCutoverReceipt, PlatformRetireLegacyKeysProjectOutcome,
+    PlatformRetireLegacyKeysReceipt, PlatformRetireLegacyKeysRequest, TenantCutoverBlocker,
+    TenantCutoverReadiness, MAX_TRACKED_COMPAT_SERIES, PLATFORM_CUTOVER_PLAN_SCHEMA,
+    PLATFORM_CUTOVER_RECEIPT_SCHEMA, PLATFORM_LEGACY_KEY_RETIREMENT_RECEIPT_SCHEMA,
 };
 pub use migration_safety::{
     classify_migration_rollback_safety, classify_sql_runtime_compat,

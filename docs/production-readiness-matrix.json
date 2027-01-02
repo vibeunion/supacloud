@@ -6,9 +6,10 @@
     "pigstyVersion": "v4.7.0",
     "postgresMajor": 19,
     "postrustVersion": "v6.0.0",
-    "gotrueVersion": "v2.200.0",
+    "ferriskeyVersion": "v0.10.2",
+    "legacyGotrueMigrationSourceVersion": "v2.200.0",
     "realtimeEngineDefault": "rust",
-    "realtimeRollbackEngine": "container",
+    "realtimeRollbackEngine": "retired",
     "ciPostgresContainerNote": "GitHub Actions SQL/Postrust/benchmark jobs run upstream postgres:18 / pg18-pgmq containers for wire compatibility; Full Platform Gates 2-4 require native Pigsty v4.7.0 / PostgreSQL 19 on named Ubuntu 24.04 amd64 hosts."
   },
   "crateTiers": {

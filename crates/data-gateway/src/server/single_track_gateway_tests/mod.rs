@@ -136,6 +136,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             allow_dbless_test_mode: true,
         },
         auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        auth_broker_url: String::new(),
         auth_admin: crate::auth_admin::AuthAdmin::new(tmp.path().to_owned()),
         rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
         realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),

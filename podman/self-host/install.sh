@@ -285,6 +285,7 @@ if [[ "$SKIP_BUILD" != "true" && "$DRY_RUN" != "true" ]]; then
   podman build --pull=missing -f "$SCRIPT_DIR/management-api.Containerfile" -t localhost/supacloud-management-api:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/edge-runtime.Containerfile" -t localhost/supacloud-edge-runtime:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/data-gateway.Containerfile" -t localhost/supacloud-data-gateway:local "$REPO_ROOT"
+  podman build --pull=missing --target realtime-gateway -f "$SCRIPT_DIR/data-gateway.Containerfile" -t localhost/supacloud-realtime-gateway:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/edge-gateway.Containerfile" -t localhost/supacloud-edge-gateway:local "$REPO_ROOT"
   podman build --pull=missing -f "$REPO_ROOT/docker/self-host/postrust/Dockerfile" -t localhost/supacloud-postrust:local "$REPO_ROOT"
 fi
@@ -298,8 +299,6 @@ if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
     install -m 0644 "$unit" "$QUADLET_DIR/$base"
   done
   install -m 0644 "$SCRIPT_DIR/systemd/supacloud.target" "$SYSTEMD_DIR/supacloud.target"
-  install -m 0644 "$SCRIPT_DIR/systemd/supacloud-realtime-gateway.service" \
-    "$SYSTEMD_DIR/supacloud-realtime-gateway.service"
   gateway_env="${CONFIG_DIR}/realtime-gateway.env"
   if [[ ! -f "$gateway_env" ]]; then
     token="$("$PLATFORMD_EXEC" podman-helper random-hex 32)"
@@ -312,10 +311,6 @@ if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
 fi
 
 if [[ "$START" == "true" && "$DRY_RUN" != "true" ]]; then
-  if [[ ! -x /usr/local/bin/supacloud-realtime-gateway ]]; then
-    echo "The Rust Realtime gateway binary is missing at /usr/local/bin/supacloud-realtime-gateway. Build and install it before starting." >&2
-    exit 1
-  fi
   systemctl daemon-reload
   systemctl enable --now supacloud.target
 fi

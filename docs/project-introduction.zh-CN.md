@@ -13,7 +13,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 - 每个项目拥有独立 PostgreSQL 19 数据库（`supa_<ref>`，默认启用 `pgvector`）、独立数据库角色、独立 Postrust 进程、零分叉多 Realm FerrisKey `v0.10.x` OIDC 边界（`/realms/{project_ref}`）、独立 `enc:v2:` HKDF-SHA256 + AAD 密码学信封与无 Header 自定义域名 Pingap 路由；
 - 纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`、`realtime-gateway`）将租户控制编排、Release Saga 原子发布、零中间件 `PeerMesh` + PG 19 CAS 多节点协同、`pgoutput` Realtime（`Shapes` + `yrs` CRDT）、`RMQTT 5.0` -> 分片 PGMQ 物联网桥接与异步工作流监管解耦到独立 systemd 守护进程；
 - Web Console（Svelte 5 + `@svadmin/*`）以及默认纯 Rust 原生运行的开发者 CLI（`supacloud`）、运维 CLI（`supacloud-admin`）与统一分发器（`supacloudctl`）覆盖日常交付与四层免 SSH 运维；
-- 可选的编译期应用工程层（`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、`.linq`/`.logdef` 语言拓展、260 项 `SCxxxx` 诊断（含 `SC4255` 复合索引与 `EXPLAIN` 门禁）与行级安全策略前移到编译阶段；
+- 可选的编译期应用工程层（`crates/app-compiler` + `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面、`.linq`/`.logdef` 语言拓展、277 项 `SCxxxx` 诊断（含 `SC4255` 复合索引与 `EXPLAIN` 门禁）与行级安全策略前移到编译阶段；
 - 独立的纯 Rust 单文件运行时（`supacloud-standalone`）在单个可执行文件内集成私有 Unix Socket PostgreSQL、Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker，满足本地开发、每工作树 CI 与小型单项目部署。
 
 ## 2. 三个互补的产品层次
@@ -95,7 +95,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 | --- | --- | --- |
 | 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器、`production: true` 启动门禁与静态切面原语；双模式 `PublishAot` 代码生成（`publishAot: false | true`，`native-aot` 强约束 `bundle/index.aot.ts`）、离线 `aspects --html` / SARIF 2.1.0、6 项只读编译器 MCP、`doctor --production`、Metalama 2027.0 8 层 Fabric 治理、机械化证伪与 LSP；零 Elysia 原生 `Bun.serve` 宿主（`@supacloud/host`）；交付契约、Stage-2 `delivery_tier` 与测试工具 |
 | 数据库治理与持久化编排 | `@supacloud/db`、`@supacloud/db-zenstack`、`@supacloud/model-tooling`、`@supacloud/commands`、`@supacloud/contracts`、`@supacloud/approval`、`@supacloud/worker` | 运行期零 `eval` 数据库原语与延迟加载 `libpg-query` 的离线治理拆分；ZenStack v3 ZModelIR 与 `FORCE ROW LEVEL SECURITY` 策略编译；四态持久化事务 Command 与审计账本；Maker-Checker 持久化审批状态机与项目队列 Worker |
-| 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；Rust 原生 CLI 优先的 npm 分发包装器（含 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 扩展（260 项诊断） |
+| 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；Rust 原生 CLI 优先的 npm 分发包装器（含 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 扩展（277 项诊断） |
 
 ## 4. 关键工程机制
 

@@ -31,7 +31,7 @@ impl Default for StudioHostConfig {
         Self {
             bind_addr: DEFAULT_STUDIO_HOST_BIND.to_owned(),
             web_console_dir: resolve_web_console_dir(None),
-            acme_http_webroot: PathBuf::from("/var/lib/supacloud/acme-webroot"),
+            acme_http_webroot: PathBuf::from("/var/lib/supacloud/acme-challenges"),
             database_url: None,
             master_token: None,
             studio_admin_username: "admin".to_owned(),
@@ -76,7 +76,7 @@ impl StudioHostConfig {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/var/lib/supacloud/acme-webroot"));
+            .unwrap_or_else(|| PathBuf::from("/var/lib/supacloud/acme-challenges"));
 
         let database_url = std::env::var("META_DB_URL")
             .or_else(|_| std::env::var("DATABASE_URL"))

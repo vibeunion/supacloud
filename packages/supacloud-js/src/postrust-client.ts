@@ -190,6 +190,37 @@ function formatInList(values: readonly unknown[]): string {
   return `(${items.join(",")})`;
 }
 
+/**
+ * Strips whitespace outside double-quoted identifiers/aliases in a PostgREST/Postrust
+ * `select` projection while preserving spaces inside `"..."` quotes.
+ */
+export function stripSelectWhitespaceOutsideQuotes(select: string): string {
+  let out = "";
+  let inQuotes = false;
+  for (let i = 0; i < select.length; i += 1) {
+    const ch = select[i]!;
+    if (inQuotes) {
+      out += ch;
+      if (ch === "\\" && i + 1 < select.length) {
+        out += select[i + 1]!;
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      out += ch;
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export class PostrustTransformBuilder<
   TSchema extends GenericSchema,
   TRow extends Record<string, unknown>,
@@ -205,7 +236,7 @@ export class PostrustTransformBuilder<
   select<TQuery extends string = "*", TProjected = SelectColumns<TRow, TQuery>>(
     columns?: TQuery,
   ): PostrustTransformBuilder<TSchema, TRow, TProjected[]> {
-    const cleaned = (columns ?? "*").replace(/\s+/g, "");
+    const cleaned = stripSelectWhitespaceOutsideQuotes(columns ?? "*");
     this.state.params.set("select", cleaned || "*");
     this.state.prefers = this.state.prefers.filter((p) => !p.startsWith("return="));
     this.state.prefers.push("return=representation");
@@ -696,7 +727,7 @@ export class PostrustQueryBuilder<
     options?: PostrustSelectOptions,
   ): PostrustFilterBuilder<TSchema, TRelation["Row"], TProjected[]> {
     const state = this.baseState(options?.head ? "HEAD" : "GET");
-    const cleaned = (columns ?? "*").replace(/\s+/g, "");
+    const cleaned = stripSelectWhitespaceOutsideQuotes(columns ?? "*");
     state.params.set("select", cleaned || "*");
     if (options?.count) {
       state.prefers.push(`count=${options.count}`);

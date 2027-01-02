@@ -1175,7 +1175,47 @@ fn parse_amz_date_epoch_secs(amz_date: &str) -> Option<u64> {
     Some((days as u64) * 86_400 + u64::from(hour) * 3_600 + u64::from(min) * 60 + u64::from(sec))
 }
 
-fn resolve_tenant_s3_secret_key(
+fn decrypt_s3_secret_value(
+    project_ref: &str,
+    access_key_id: &str,
+    raw: &str,
+    use_control_secret_ctx: bool,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with("enc:") {
+        return Some(trimmed.to_owned());
+    }
+    let key_raw = std::env::var("SECRETS_ENCRYPTION_KEY").ok()?;
+    let active_key = if key_raw.len() >= 32 {
+        key_raw
+    } else {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(key_raw.as_bytes()))
+    };
+    let prev_key = supacloud_runtime_core::security::previous_secrets_encryption_key_from_env();
+    let ctx = if use_control_secret_ctx {
+        Some(supacloud_runtime_core::security::EnvelopeContext {
+            project_ref: Some(project_ref.to_owned()),
+            scope: Some("storage-s3".to_owned()),
+            name: Some(access_key_id.to_owned()),
+            purpose: None,
+        })
+    } else {
+        None
+    };
+    supacloud_runtime_core::security::decrypt_secret_envelope_v2_only(
+        trimmed,
+        &active_key,
+        prev_key.as_deref(),
+        ctx.as_ref(),
+    )
+    .ok()
+}
+
+async fn resolve_tenant_s3_secret_key(
     state: &DataGatewayState,
     project_ref: &str,
     access_key_id: &str,
@@ -1197,6 +1237,68 @@ fn resolve_tenant_s3_secret_key(
         if let (Some(expected_ak), Some(secret)) = (ak, sk) {
             if supacloud_runtime_core::security::constant_time_str_eq(expected_ak, access_key_id) {
                 return Some(secret.to_owned());
+            }
+        }
+        if let Some(raw_map) = env_map.get("SUPACLOUD_S3_CREDENTIALS_ENC") {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(raw_map)
+            {
+                for (k, v) in map {
+                    if supacloud_runtime_core::security::constant_time_str_eq(&k, access_key_id) {
+                        if let Some(enc) = v.as_str() {
+                            if let Some(plain) =
+                                decrypt_s3_secret_value(project_ref, access_key_id, enc, true)
+                            {
+                                return Some(plain);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ref pool) = state.control_db {
+        if let Ok(client) = pool.get().await {
+            if let Ok(Some(row)) = client
+                .query_opt(
+                    "SELECT value_encrypted FROM public.project_control_secrets
+                     WHERE project_ref = $1 AND scope = 'storage-s3' AND name = $2
+                     LIMIT 1",
+                    &[&project_ref, &access_key_id],
+                )
+                .await
+            {
+                let enc: String = row.get(0);
+                if let Some(plain) =
+                    decrypt_s3_secret_value(project_ref, access_key_id, &enc, true)
+                {
+                    return Some(plain);
+                }
+            }
+            if let Ok(Some(row)) = client
+                .query_opt(
+                    "SELECT s3_access_key, COALESCE(s3_secret_key_encrypted, s3_secret_key)
+                     FROM public.projects
+                     WHERE ref = $1 AND deleted_at IS NULL
+                     LIMIT 1",
+                    &[&project_ref],
+                )
+                .await
+            {
+                let ak: Option<String> = row.get(0);
+                let sk: Option<String> = row.get(1);
+                if let (Some(expected_ak), Some(raw_sk)) = (ak, sk) {
+                    if supacloud_runtime_core::security::constant_time_str_eq(
+                        expected_ak.trim(),
+                        access_key_id,
+                    ) {
+                        if let Some(plain) =
+                            decrypt_s3_secret_value(project_ref, access_key_id, &raw_sk, false)
+                        {
+                            return Some(plain);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1271,7 +1373,7 @@ async fn verify_s3_sigv4_request(
     }
 
     let Some(secret_key) =
-        resolve_tenant_s3_secret_key(state, input.project_ref, &parsed.access_key_id)
+        resolve_tenant_s3_secret_key(state, input.project_ref, &parsed.access_key_id).await
     else {
         return Err(storage_error(
             StatusCode::FORBIDDEN,

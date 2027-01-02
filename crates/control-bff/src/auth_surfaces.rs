@@ -31,6 +31,49 @@ use std::sync::Arc;
 use supacloud_meta_db::crypto::sha256_hex;
 use uuid::Uuid;
 
+pub(crate) async fn load_auth_subconfig(
+    state: &ControlBffState,
+    project_ref: &str,
+    subkey: &str,
+) -> Option<Value> {
+    let pool = state.meta_pool.as_ref()?;
+    let client = pool.inner().get().await.ok()?;
+    let row = client
+        .query_opt(
+            "SELECT config->'auth'->$2 FROM public.projects WHERE ref = $1 AND deleted_at IS NULL",
+            &[&project_ref, &subkey],
+        )
+        .await
+        .ok()??;
+    row.get::<_, Option<Value>>(0)
+}
+
+pub(crate) async fn save_auth_subconfig(
+    state: &ControlBffState,
+    project_ref: &str,
+    subkey: &str,
+    val: &Value,
+) {
+    let Some(pool) = state.meta_pool.as_ref() else {
+        return;
+    };
+    let Ok(client) = pool.inner().get().await else {
+        return;
+    };
+    let path = vec!["auth".to_owned(), subkey.to_owned()];
+    let _ = client
+        .execute(
+            "UPDATE public.projects
+             SET config = jsonb_set(
+               jsonb_set(COALESCE(config, '{}'::jsonb), '{auth}', COALESCE(config->'auth', '{}'::jsonb), true),
+               $2::text[], $3::jsonb, true
+             ), updated_at = NOW()
+             WHERE ref = $1 AND deleted_at IS NULL",
+            &[&project_ref, &path, val],
+        )
+        .await;
+}
+
 // ---------------------------------------------------------------------------
 // 1. Auth Runtime, Provider Patch & Email/SMS Templates
 // ---------------------------------------------------------------------------
@@ -149,7 +192,10 @@ pub async fn get_auth_templates(
     {
         return resp;
     }
-    let stored = state.mem.lock().auth_templates.get(&project_ref).cloned();
+    let stored = match load_auth_subconfig(&state, &project_ref, "templates").await {
+        Some(v) => Some(v),
+        None => state.mem.lock().auth_templates.get(&project_ref).cloned(),
+    };
     let (templates, extra) = normalize_stored_templates(stored.as_ref());
     Json(Value::Object(build_templates_envelope(&templates, &extra))).into_response()
 }
@@ -192,59 +238,65 @@ pub async fn patch_auth_templates(
             "Template patch must be a JSON object",
         );
     };
-    let mut guard = state.mem.lock();
-    let existing = guard.auth_templates.get(&project_ref).cloned();
-    let (mut templates, mut extra) = normalize_stored_templates(existing.as_ref());
+    let existing_db = load_auth_subconfig(&state, &project_ref, "templates").await;
+    let mut envelope = {
+        let mut guard = state.mem.lock();
+        let existing = existing_db.or_else(|| guard.auth_templates.get(&project_ref).cloned());
+        let (mut templates, mut extra) = normalize_stored_templates(existing.as_ref());
 
-    if let Some(Value::Object(incoming_templates)) = patch_map.get("templates") {
+        if let Some(Value::Object(incoming_templates)) = patch_map.get("templates") {
+            if let Value::Object(ref mut tpl_obj) = templates {
+                for (tpl_id, _) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+                    if let Some(Value::Object(src_entry)) = incoming_templates.get(*tpl_id) {
+                        if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                            if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
+                                dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                            }
+                            if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
+                                dst_entry
+                                    .insert("content".to_owned(), Value::String(content.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Value::Object(ref mut tpl_obj) = templates {
-            for (tpl_id, _) in EMAIL_TEMPLATE_SUBJECT_KEYS {
-                if let Some(Value::Object(src_entry)) = incoming_templates.get(*tpl_id) {
+            for (tpl_id, mailer_key) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+                if let Some(Value::Object(src_entry)) = patch_map.get(*tpl_id) {
                     if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
                         if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
                             dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
                         }
                         if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
-                            dst_entry
-                                .insert("content".to_owned(), Value::String(content.to_owned()));
+                            dst_entry.insert("content".to_owned(), Value::String(content.to_owned()));
                         }
                     }
                 }
-            }
-        }
-    }
-    if let Value::Object(ref mut tpl_obj) = templates {
-        for (tpl_id, mailer_key) in EMAIL_TEMPLATE_SUBJECT_KEYS {
-            if let Some(Value::Object(src_entry)) = patch_map.get(*tpl_id) {
-                if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
-                    if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
+                if let Some(subj) = patch_map.get(*mailer_key).and_then(Value::as_str) {
+                    if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
                         dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
                     }
-                    if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
-                        dst_entry.insert("content".to_owned(), Value::String(content.to_owned()));
-                    }
-                }
-            }
-            if let Some(subj) = patch_map.get(*mailer_key).and_then(Value::as_str) {
-                if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
-                    dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
                 }
             }
         }
-    }
-    for (k, v) in patch_map {
-        let is_structured_key = k == "templates"
-            || EMAIL_TEMPLATE_SUBJECT_KEYS
-                .iter()
-                .any(|(tpl_id, mailer_key)| k == *tpl_id || k == *mailer_key);
-        if !is_structured_key {
-            extra.insert(k, v);
+        for (k, v) in patch_map {
+            let is_structured_key = k == "templates"
+                || EMAIL_TEMPLATE_SUBJECT_KEYS
+                    .iter()
+                    .any(|(tpl_id, mailer_key)| k == *tpl_id || k == *mailer_key);
+            if !is_structured_key {
+                extra.insert(k, v);
+            }
         }
-    }
-    let mut envelope = build_templates_envelope(&templates, &extra);
-    guard
-        .auth_templates
-        .insert(project_ref, Value::Object(envelope.clone()));
+        let built = build_templates_envelope(&templates, &extra);
+        guard
+            .auth_templates
+            .insert(project_ref.clone(), Value::Object(built.clone()));
+        built
+    };
+    let stored_val = Value::Object(envelope.clone());
+    save_auth_subconfig(&state, &project_ref, "templates", &stored_val).await;
     envelope.insert("ok".to_owned(), Value::Bool(true));
     envelope.insert("saved".to_owned(), Value::Bool(true));
     Json(Value::Object(envelope)).into_response()
@@ -264,11 +316,13 @@ pub async fn delete_auth_templates(
     let defaults = default_structured_email_templates();
     let extra = serde_json::Map::new();
     let mut envelope = build_templates_envelope(&defaults, &extra);
+    let stored_val = Value::Object(envelope.clone());
     state
         .mem
         .lock()
         .auth_templates
-        .insert(project_ref, Value::Object(envelope.clone()));
+        .insert(project_ref.clone(), stored_val.clone());
+    save_auth_subconfig(&state, &project_ref, "templates", &stored_val).await;
     envelope.insert("ok".to_owned(), Value::Bool(true));
     envelope.insert("reset".to_owned(), Value::Bool(true));
     Json(Value::Object(envelope)).into_response()
@@ -282,8 +336,11 @@ pub async fn delete_auth_templates(
 pub struct CreateAuthUserRequest {
     pub email: Option<String>,
     pub phone: Option<String>,
+    pub password: Option<String>,
     #[serde(default)]
     pub email_confirm: bool,
+    #[serde(default)]
+    pub phone_confirm: bool,
     #[serde(default)]
     pub user_metadata: Value,
     #[serde(default)]
@@ -330,25 +387,82 @@ pub async fn create_auth_user(
     }
     let user_id = Uuid::new_v4().to_string();
     let now = now_utc_iso();
-    let user = json!({
+    let user_meta = if req.user_metadata.is_object() { req.user_metadata } else { json!({}) };
+    let app_meta = if req.app_metadata.is_object() { req.app_metadata } else { json!({ "provider": "email" }) };
+    let mut user = json!({
         "id": user_id,
         "aud": "authenticated",
         "role": "authenticated",
         "email": req.email,
         "phone": req.phone,
         "email_confirmed_at": if req.email_confirm { Value::String(now.clone()) } else { Value::Null },
-        "user_metadata": if req.user_metadata.is_object() { req.user_metadata } else { json!({}) },
-        "app_metadata": if req.app_metadata.is_object() { req.app_metadata } else { json!({ "provider": "email" }) },
+        "phone_confirmed_at": if req.phone_confirm { Value::String(now.clone()) } else { Value::Null },
+        "user_metadata": user_meta,
+        "app_metadata": app_meta,
         "created_at": now,
         "updated_at": now,
     });
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let username = req
+            .email
+            .as_deref()
+            .or(req.phone.as_deref())
+            .unwrap_or(&user_id)
+            .trim()
+            .to_owned();
+        let fk_input = supacloud_auth_broker::ferriskey::FerrisKeyUserUpsertInput {
+            preserved_id: Uuid::parse_str(&user_id).ok(),
+            username,
+            email: req.email.clone(),
+            email_verified: req.email_confirm,
+            phone: req.phone.clone(),
+            phone_verified: req.phone_confirm,
+            firstname: None,
+            lastname: None,
+            enabled: true,
+            user_metadata: user_meta,
+            app_metadata: app_meta,
+        };
+        match fk_client
+            .create_or_update_user_with_credential(None, &fk_input, None, &[])
+            .await
+        {
+            Ok(fk_user) => {
+                user = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+                if let (Some(pw), Some(uid)) = (
+                    req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    user.get("id").and_then(Value::as_str),
+                ) {
+                    let mut p = serde_json::Map::new();
+                    p.insert("password".to_owned(), Value::String(pw.to_owned()));
+                    let _ = fk_client.patch_user_fields(uid, &p).await;
+                }
+                if let Some(uid) = user.get("id").and_then(Value::as_str) {
+                    crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                        &state,
+                        &project_ref,
+                        uid,
+                        None,
+                        Some(&user),
+                    )
+                    .await;
+                }
+            }
+            Err(err) => {
+                return json_error(StatusCode::BAD_GATEWAY, err.code, err.message);
+            }
+        }
+    }
+    let stored_id = user.get("id").and_then(Value::as_str).unwrap_or(&user_id).to_owned();
     state
         .mem
         .lock()
         .auth_users
         .entry(project_ref)
         .or_default()
-        .insert(user_id, user.clone());
+        .insert(stored_id, user.clone());
     (StatusCode::CREATED, Json(user)).into_response()
 }
 
@@ -370,23 +484,59 @@ pub async fn invite_auth_user(
     }
     let user_id = Uuid::new_v4().to_string();
     let now = now_utc_iso();
-    let invited = json!({
+    let user_meta = if req.data.is_object() { req.data } else { json!({}) };
+    let mut invited = json!({
         "id": user_id,
         "aud": "authenticated",
         "role": "authenticated",
         "email": email,
         "invited_at": now,
-        "user_metadata": if req.data.is_object() { req.data } else { json!({}) },
+        "user_metadata": user_meta,
         "created_at": now,
         "updated_at": now,
     });
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let fk_input = supacloud_auth_broker::ferriskey::FerrisKeyUserUpsertInput {
+            preserved_id: Uuid::parse_str(&user_id).ok(),
+            username: email.to_owned(),
+            email: Some(email.to_owned()),
+            email_verified: false,
+            phone: None,
+            phone_verified: false,
+            firstname: None,
+            lastname: None,
+            enabled: true,
+            user_metadata: user_meta,
+            app_metadata: json!({ "provider": "email" }),
+        };
+        if let Ok(fk_user) = fk_client.create_or_update_user(None, &fk_input).await {
+            let mut mapped = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+            if let Value::Object(ref mut obj) = mapped {
+                obj.insert("invited_at".to_owned(), Value::String(now));
+            }
+            if let Some(uid) = mapped.get("id").and_then(Value::as_str) {
+                crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                    &state,
+                    &project_ref,
+                    uid,
+                    None,
+                    Some(&mapped),
+                )
+                .await;
+            }
+            invited = mapped;
+        }
+    }
+    let stored_id = invited.get("id").and_then(Value::as_str).unwrap_or(&user_id).to_owned();
     state
         .mem
         .lock()
         .auth_users
         .entry(project_ref)
         .or_default()
-        .insert(user_id, invited.clone());
+        .insert(stored_id, invited.clone());
     (StatusCode::CREATED, Json(invited)).into_response()
 }
 
@@ -485,6 +635,14 @@ pub async fn get_auth_user(
             "user_id must be a valid UUID",
         );
     }
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        if let Ok(Some(fk_user)) = fk_client.get_user_by_id(&user_id).await {
+            return Json(crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user))
+                .into_response();
+        }
+    }
     let found = state
         .mem
         .lock()
@@ -524,6 +682,34 @@ pub async fn update_auth_user(
             "User patch must be a JSON object",
         );
     };
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        match fk_client.patch_user_fields(&user_id, &patch_map).await {
+            Ok(fk_user) => {
+                let mapped = crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+                crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                    &state,
+                    &project_ref,
+                    &user_id,
+                    None,
+                    Some(&mapped),
+                )
+                .await;
+                state
+                    .mem
+                    .lock()
+                    .auth_users
+                    .entry(project_ref)
+                    .or_default()
+                    .insert(user_id, mapped.clone());
+                return Json(mapped).into_response();
+            }
+            Err(err) => {
+                return json_error(err.status, err.code, err.message);
+            }
+        }
+    }
     let mut guard = state.mem.lock();
     let users = guard.auth_users.entry(project_ref).or_default();
     let entry = users.entry(user_id.clone()).or_insert_with(|| {
@@ -718,6 +904,48 @@ pub async fn suspend_auth_user(
             "user_id must be a valid UUID",
         );
     }
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let mut p = serde_json::Map::new();
+        p.insert("enabled".to_owned(), Value::Bool(false));
+        match fk_client.patch_user_fields(&user_id, &p).await {
+            Ok(fk_user) => {
+                let mut mapped =
+                    crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+                if let Value::Object(ref mut obj) = mapped {
+                    obj.insert(
+                        "banned_until".to_owned(),
+                        Value::String("2126-01-01T00:00:00Z".to_owned()),
+                    );
+                    obj.insert(
+                        "ban_duration".to_owned(),
+                        Value::String("876000h".to_owned()),
+                    );
+                    obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+                }
+                crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                    &state,
+                    &project_ref,
+                    &user_id,
+                    None,
+                    Some(&mapped),
+                )
+                .await;
+                state
+                    .mem
+                    .lock()
+                    .auth_users
+                    .entry(project_ref)
+                    .or_default()
+                    .insert(user_id, mapped.clone());
+                return Json(mapped).into_response();
+            }
+            Err(err) => {
+                return json_error(err.status, err.code, err.message);
+            }
+        }
+    }
     let mut guard = state.mem.lock();
     let Some(user) = guard
         .auth_users
@@ -757,6 +985,42 @@ pub async fn unsuspend_auth_user(
             "400",
             "user_id must be a valid UUID",
         );
+    }
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let mut p = serde_json::Map::new();
+        p.insert("enabled".to_owned(), Value::Bool(true));
+        match fk_client.patch_user_fields(&user_id, &p).await {
+            Ok(fk_user) => {
+                let mut mapped =
+                    crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json(&fk_user);
+                if let Value::Object(ref mut obj) = mapped {
+                    obj.insert("banned_until".to_owned(), Value::Null);
+                    obj.remove("ban_duration");
+                    obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+                }
+                crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                    &state,
+                    &project_ref,
+                    &user_id,
+                    None,
+                    Some(&mapped),
+                )
+                .await;
+                state
+                    .mem
+                    .lock()
+                    .auth_users
+                    .entry(project_ref)
+                    .or_default()
+                    .insert(user_id, mapped.clone());
+                return Json(mapped).into_response();
+            }
+            Err(err) => {
+                return json_error(err.status, err.code, err.message);
+            }
+        }
     }
     let mut guard = state.mem.lock();
     let Some(user) = guard
@@ -959,6 +1223,15 @@ pub async fn list_sso_providers(
     {
         return resp;
     }
+    if let Some(stored) = load_auth_subconfig(&state, &project_ref, "sso_providers").await {
+        if let Some(map) = stored.as_object() {
+            let items: Vec<Value> = map.values().cloned().collect();
+            return Json(json!({ "items": items })).into_response();
+        }
+        if let Some(arr) = stored.as_array() {
+            return Json(json!({ "items": arr })).into_response();
+        }
+    }
     let items: Vec<Value> = state
         .mem
         .lock()
@@ -994,13 +1267,23 @@ pub async fn create_sso_provider(
     obj.insert("created_at".to_owned(), Value::String(now.clone()));
     obj.insert("updated_at".to_owned(), Value::String(now));
     let record = Value::Object(obj);
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "sso_providers")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.insert(id.clone(), record.clone());
+        save_auth_subconfig(&state, &project_ref, "sso_providers", &Value::Object(map)).await;
+    }
     state
         .mem
         .lock()
         .auth_sso_providers
-        .entry(project_ref)
+        .entry(project_ref.clone())
         .or_default()
         .insert(id, record.clone());
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+        .await;
     (StatusCode::CREATED, Json(record)).into_response()
 }
 
@@ -1014,6 +1297,12 @@ pub async fn get_sso_provider(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Some(stored) = load_auth_subconfig(&state, &project_ref, "sso_providers").await {
+        if let Some(item) = stored.get(&provider_id).cloned() {
+            return Json(item).into_response();
+        }
+        return json_error(StatusCode::NOT_FOUND, "404", "SSO provider not found");
     }
     let item = state
         .mem
@@ -1050,13 +1339,23 @@ pub async fn put_sso_provider(
     obj.insert("id".to_owned(), Value::String(provider_id.clone()));
     obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     let record = Value::Object(obj);
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "sso_providers")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.insert(provider_id.clone(), record.clone());
+        save_auth_subconfig(&state, &project_ref, "sso_providers", &Value::Object(map)).await;
+    }
     state
         .mem
         .lock()
         .auth_sso_providers
-        .entry(project_ref)
+        .entry(project_ref.clone())
         .or_default()
         .insert(provider_id, record.clone());
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref)
+        .await;
     Json(record).into_response()
 }
 
@@ -1071,15 +1370,33 @@ pub async fn delete_sso_provider(
     {
         return resp;
     }
-    let existed = state
+    let mut existed_in_db = false;
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "sso_providers")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        existed_in_db = map.remove(&provider_id).is_some();
+        if existed_in_db {
+            save_auth_subconfig(&state, &project_ref, "sso_providers", &Value::Object(map)).await;
+        }
+    }
+    let existed_in_mem = state
         .mem
         .lock()
         .auth_sso_providers
         .get_mut(&project_ref)
         .and_then(|m| m.remove(&provider_id))
         .is_some();
-    if !existed {
+    if !existed_in_db && !existed_in_mem {
         return json_error(StatusCode::NOT_FOUND, "404", "SSO provider not found");
+    }
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let _ = fk_client
+            .delete_identity_provider(&format!("sso-{provider_id}"))
+            .await;
     }
     Json(json!({ "deleted": true, "id": provider_id })).into_response()
 }
@@ -1132,7 +1449,11 @@ pub async fn get_auth_mfa(
     let (_, authority_ref) =
         crate::runtime_material::resolve_auth_runtime_mode(&state, &project_ref);
     let mut base = default_mfa_policy_json(&authority_ref);
-    if let Some(stored) = state.mem.lock().auth_mfa_configs.get(&project_ref).cloned() {
+    let stored = match load_auth_subconfig(&state, &project_ref, "mfa").await {
+        Some(v) => Some(v),
+        None => state.mem.lock().auth_mfa_configs.get(&project_ref).cloned(),
+    };
+    if let Some(stored) = stored {
         if let (Some(dst), Some(src)) = (base.as_object_mut(), stored.as_object()) {
             for (k, v) in src {
                 dst.insert(k.clone(), v.clone());
@@ -1165,12 +1486,25 @@ pub async fn patch_auth_mfa(
     };
     let (_, authority_ref) =
         crate::runtime_material::resolve_auth_runtime_mode(&state, &project_ref);
+    let existing_db = load_auth_subconfig(&state, &project_ref, "mfa").await;
     let merged = {
         let mut guard = state.mem.lock();
         let entry = guard
             .auth_mfa_configs
             .entry(project_ref.clone())
-            .or_insert_with(|| default_mfa_policy_json(&authority_ref));
+            .or_insert_with(|| {
+                existing_db
+                    .clone()
+                    .unwrap_or_else(|| default_mfa_policy_json(&authority_ref))
+            });
+        if let (Some(dst), Some(src)) = (
+            entry.as_object_mut(),
+            existing_db.as_ref().and_then(Value::as_object),
+        ) {
+            for (k, v) in src {
+                dst.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
         if let Value::Object(ref mut cur) = entry {
             for (k, v) in &patch_map {
                 cur.insert(k.clone(), v.clone());
@@ -1190,6 +1524,9 @@ pub async fn patch_auth_mfa(
         }
         snapshot
     };
+    if state.meta_pool.is_some() {
+        save_auth_subconfig(&state, &project_ref, "mfa", &merged).await;
+    }
     if let Some(project) =
         crate::runtime_material::load_project_material(&state, &project_ref).await
     {
@@ -1229,6 +1566,12 @@ pub async fn list_auth_hooks(
     {
         return resp;
     }
+    if let Some(stored) = load_auth_subconfig(&state, &project_ref, "hooks").await {
+        if let Some(map) = stored.as_object() {
+            let hooks: Vec<Value> = map.values().cloned().collect();
+            return Json(json!({ "hooks": hooks })).into_response();
+        }
+    }
     let hooks: Vec<Value> = state
         .mem
         .lock()
@@ -1266,6 +1609,14 @@ pub async fn upsert_auth_hook(
         m.insert("hook_type".to_owned(), Value::String(hook_key.clone()));
         m.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     }
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "hooks")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.insert(hook_key.clone(), stored.clone());
+        save_auth_subconfig(&state, &project_ref, "hooks", &Value::Object(map)).await;
+    }
     state
         .mem
         .lock()
@@ -1297,6 +1648,14 @@ pub async fn patch_auth_hook_by_type(
     };
     obj.insert("hook_type".to_owned(), Value::String(hook_type.clone()));
     obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "hooks")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.insert(hook_type.clone(), payload.clone());
+        save_auth_subconfig(&state, &project_ref, "hooks", &Value::Object(map)).await;
+    }
     state
         .mem
         .lock()
@@ -1317,6 +1676,15 @@ pub async fn delete_auth_hook_by_type(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if state.meta_pool.is_some() {
+        let mut map = load_auth_subconfig(&state, &project_ref, "hooks")
+            .await
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        if map.remove(&hook_type).is_some() {
+            save_auth_subconfig(&state, &project_ref, "hooks", &Value::Object(map)).await;
+        }
     }
     state
         .mem

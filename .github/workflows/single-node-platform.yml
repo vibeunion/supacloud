@@ -75,6 +75,7 @@ jobs:
           bun install --frozen-lockfile --cwd packages/web-console
       - name: Prepare CLI runtime dependencies
         run: |
+          node scripts/workspace/prepare.mjs compiler
           bun install --frozen-lockfile --cwd packages/delivery
           bun install --frozen-lockfile --cwd packages/compiler
           bun run --cwd packages/compiler build
@@ -87,6 +88,9 @@ jobs:
           workspaces: crates -> target
       - name: Build Rust opsd for release storage tests
         run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+      - name: Run isolated synthetic backup restore drill
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_restore_drill }}
+        run: cargo test --locked --manifest-path crates/Cargo.toml -p supacloud-opsd platform_backup
       - name: Validate deployment evidence, Rust opsd releases, and Edge noisy-neighbor SLO
         run: |
           bun run --cwd packages/cli prepare:db

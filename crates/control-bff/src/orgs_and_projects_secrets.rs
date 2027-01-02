@@ -352,6 +352,8 @@ pub async fn upsert_control_secret(
         "wrapper",
         "notification",
         "app-secret",
+        "oauth-provider",
+        "storage-s3",
     ];
     if !ALLOWED_SCOPES.contains(&body.scope.as_str()) {
         return json_error(

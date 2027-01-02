@@ -17,8 +17,8 @@ export interface CompiledPiiRedactorArtifact {
 
 export const PII_CODEGEN_DIAGNOSTIC_CODES = {
   "pii-unknown-field": {
-    errorCode: "SC6012",
-    docsUrl: "https://supacloud.dev/errors/SC6012",
+    errorCode: "SC6032",
+    docsUrl: "https://supacloud.dev/errors/SC6032",
   },
   "pii-invalid-path": {
     errorCode: "SC6013",

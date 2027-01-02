@@ -865,7 +865,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn fault_drill_executes_all_seven_stages_cleanly() {
+    async fn fault_drill_executes_all_eight_stages_cleanly() {
         let res = execute_rust_ops_fault_drill().await.unwrap();
         assert_eq!(res.get("ok").and_then(Value::as_bool), Some(true));
         assert_eq!(

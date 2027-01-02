@@ -349,13 +349,19 @@ pub async fn list_custom_providers(
     {
         return resp;
     }
-    let items: Vec<Value> = state
-        .mem
-        .lock()
-        .auth_custom_providers
-        .get(&project_ref)
-        .map(|m| m.values().cloned().collect())
-        .unwrap_or_default();
+    let items: Vec<Value> = if let Some(Value::Array(arr)) =
+        super::load_auth_subconfig(&state, &project_ref, "custom_providers").await
+    {
+        arr
+    } else {
+        state
+            .mem
+            .lock()
+            .auth_custom_providers
+            .get(&project_ref)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    };
     Json(json!({ "providers": items })).into_response()
 }
 
@@ -386,15 +392,31 @@ pub async fn upsert_custom_provider(
     let id_key = identifier.to_owned();
     let mut stored = payload;
     if let Value::Object(ref mut obj) = stored {
+        if let Some(sec) = obj
+            .remove("client_secret")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty() && s != "***")
+        {
+            let _ = supacloud_auth_broker::tencent_sms::write_control_secret(
+                &*state,
+                &project_ref,
+                "oauth-provider",
+                &format!("custom_{id_key}_client_secret"),
+                sec.trim(),
+            )
+            .await;
+            obj.insert("has_client_secret".to_owned(), Value::Bool(true));
+        }
         obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     }
-    state
-        .mem
-        .lock()
-        .auth_custom_providers
-        .entry(project_ref)
-        .or_default()
-        .insert(id_key, stored.clone());
+    let snapshot: Vec<Value> = {
+        let mut guard = state.mem.lock();
+        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        map.insert(id_key, stored.clone());
+        map.values().cloned().collect()
+    };
+    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
     (StatusCode::CREATED, Json(stored)).into_response()
 }
 
@@ -417,15 +439,31 @@ pub async fn put_custom_provider_by_id(
             "Provider body must be a JSON object",
         );
     };
+    if let Some(sec) = obj
+        .remove("client_secret")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.trim().is_empty() && s != "***")
+    {
+        let _ = supacloud_auth_broker::tencent_sms::write_control_secret(
+            &*state,
+            &project_ref,
+            "oauth-provider",
+            &format!("custom_{identifier}_client_secret"),
+            sec.trim(),
+        )
+        .await;
+        obj.insert("has_client_secret".to_owned(), Value::Bool(true));
+    }
     obj.insert("identifier".to_owned(), Value::String(identifier.clone()));
     obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
-    state
-        .mem
-        .lock()
-        .auth_custom_providers
-        .entry(project_ref)
-        .or_default()
-        .insert(identifier, payload.clone());
+    let snapshot: Vec<Value> = {
+        let mut guard = state.mem.lock();
+        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        map.insert(identifier, payload.clone());
+        map.values().cloned().collect()
+    };
+    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
     Json(payload).into_response()
 }
 
@@ -440,12 +478,18 @@ pub async fn delete_custom_provider_by_id(
     {
         return resp;
     }
-    state
-        .mem
-        .lock()
-        .auth_custom_providers
-        .get_mut(&project_ref)
-        .and_then(|m| m.remove(&identifier));
+    let snapshot: Vec<Value> = {
+        let mut guard = state.mem.lock();
+        let map = guard.auth_custom_providers.entry(project_ref.clone()).or_default();
+        map.remove(&identifier);
+        map.values().cloned().collect()
+    };
+    super::save_auth_subconfig(&state, &project_ref, "custom_providers", &Value::Array(snapshot)).await;
+    if let Some((_p, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        let _ = fk_client.delete_identity_provider(&identifier).await;
+    }
     Json(json!({ "deleted": true, "identifier": identifier })).into_response()
 }
 
@@ -567,20 +611,23 @@ pub async fn get_auth_china(
     {
         return resp;
     }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_china_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "wecom": { "enabled": false },
-                "dingtalk": { "enabled": false },
-                "feishu": { "enabled": false },
-                "alipay": { "enabled": false }
-            })
-        });
+    let cfg = match super::load_auth_subconfig(&state, &project_ref, "china").await {
+        Some(v) => v,
+        None => state
+            .mem
+            .lock()
+            .auth_china_configs
+            .get(&project_ref)
+            .cloned()
+            .unwrap_or_else(|| {
+                json!({
+                    "wecom": { "enabled": false },
+                    "dingtalk": { "enabled": false },
+                    "feishu": { "enabled": false },
+                    "alipay": { "enabled": false }
+                })
+            }),
+    };
     Json(cfg).into_response()
 }
 
@@ -607,7 +654,9 @@ pub async fn post_auth_china(
         .mem
         .lock()
         .auth_china_configs
-        .insert(project_ref, payload.clone());
+        .insert(project_ref.clone(), payload.clone());
+    super::save_auth_subconfig(&state, &project_ref, "china", &payload).await;
+    let _ = crate::ferriskey_lifecycle::sync_project_ferriskey_abyss_providers(&state, &project_ref).await;
     Json(payload).into_response()
 }
 
@@ -707,6 +756,85 @@ pub async fn create_project_storage_bucket(
     (StatusCode::CREATED, Json(bucket)).into_response()
 }
 
+async fn save_storage_subconfig(
+    state: &ControlBffState,
+    project_ref: &str,
+    subkey: &str,
+    val: &Value,
+) {
+    let Some(pool) = state.meta_pool.as_ref() else {
+        return;
+    };
+    let Ok(client) = pool.inner().get().await else {
+        return;
+    };
+    let path = vec!["storage".to_owned(), subkey.to_owned()];
+    let _ = client
+        .execute(
+            "UPDATE public.projects
+             SET config = jsonb_set(
+               jsonb_set(COALESCE(config, '{}'::jsonb), '{storage}', COALESCE(config->'storage', '{}'::jsonb), true),
+               $2::text[], $3::jsonb, true
+             ), updated_at = NOW()
+             WHERE ref = $1 AND deleted_at IS NULL",
+            &[&project_ref, &path, val],
+        )
+        .await;
+}
+
+async fn load_storage_subconfig(
+    state: &ControlBffState,
+    project_ref: &str,
+    subkey: &str,
+) -> Option<Value> {
+    let pool = state.meta_pool.as_ref()?;
+    let client = pool.inner().get().await.ok()?;
+    let row = client
+        .query_opt(
+            "SELECT config->'storage'->$2 FROM public.projects WHERE ref = $1 AND deleted_at IS NULL",
+            &[&project_ref, &subkey],
+        )
+        .await
+        .ok()??;
+    row.get::<_, Option<Value>>(0)
+}
+
+fn sync_s3_credentials_env_map(
+    state: &ControlBffState,
+    project_ref: &str,
+    access_key_id: &str,
+    encrypted_secret: Option<&str>,
+) {
+    let env_path = state.tenants_dir.join(format!("{project_ref}.env"));
+    if !env_path.is_file() {
+        return;
+    }
+    let existing =
+        supacloud_fs_authority::tenant_env::read_tenant_env(&state.tenants_dir, project_ref)
+            .unwrap_or_default();
+    let mut map: serde_json::Map<String, Value> = existing
+        .get("SUPACLOUD_S3_CREDENTIALS_ENC")
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    match encrypted_secret {
+        Some(enc) => {
+            map.insert(access_key_id.to_owned(), Value::String(enc.to_owned()));
+        }
+        None => {
+            map.remove(access_key_id);
+        }
+    }
+    if let Ok(json_str) = serde_json::to_string(&Value::Object(map)) {
+        let mut updates = std::collections::BTreeMap::new();
+        updates.insert("SUPACLOUD_S3_CREDENTIALS_ENC".to_owned(), json_str);
+        let _ = supacloud_fs_authority::tenant_env::upsert_tenant_env_keys(
+            &state.tenants_dir,
+            project_ref,
+            &updates,
+        );
+    }
+}
+
 pub async fn list_storage_s3_credentials(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -718,13 +846,19 @@ pub async fn list_storage_s3_credentials(
     {
         return resp;
     }
-    let creds: Vec<Value> = state
-        .mem
-        .lock()
-        .storage_s3_credentials
-        .get(&project_ref)
-        .map(|m| m.values().cloned().collect())
-        .unwrap_or_default();
+    let creds: Vec<Value> = if let Some(Value::Array(arr)) =
+        load_storage_subconfig(&state, &project_ref, "s3_credentials").await
+    {
+        arr
+    } else {
+        state
+            .mem
+            .lock()
+            .storage_s3_credentials
+            .get(&project_ref)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    };
     Json(json!({ "credentials": creds })).into_response()
 }
 
@@ -754,13 +888,50 @@ pub async fn create_storage_s3_credential(
         "access_key_id": access_key_id,
         "created_at": now,
     });
+    if let Err(err) = supacloud_auth_broker::tencent_sms::write_control_secret(
+        &*state,
+        &project_ref,
+        "storage-s3",
+        &access_key_id,
+        &secret_access_key,
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "S3_SECRET_PERSIST_FAILED",
+            err,
+        );
+    }
+    let enc_opt = state
+        .mem
+        .lock()
+        .control_secrets
+        .get(&project_ref)
+        .and_then(|m| m.get(&("storage-s3".to_owned(), access_key_id.clone())))
+        .cloned();
+    if let Some(ref enc) = enc_opt {
+        sync_s3_credentials_env_map(&state, &project_ref, &access_key_id, Some(enc));
+    }
+    let mut list = match load_storage_subconfig(&state, &project_ref, "s3_credentials").await {
+        Some(Value::Array(arr)) => arr,
+        _ => state
+            .mem
+            .lock()
+            .storage_s3_credentials
+            .get(&project_ref)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default(),
+    };
+    list.push(stored.clone());
     state
         .mem
         .lock()
         .storage_s3_credentials
-        .entry(project_ref)
+        .entry(project_ref.clone())
         .or_default()
         .insert(cred_id.clone(), stored);
+    save_storage_subconfig(&state, &project_ref, "s3_credentials", &Value::Array(list)).await;
     (
         StatusCode::CREATED,
         Json(json!({
@@ -785,15 +956,64 @@ pub async fn delete_storage_s3_credential(
     {
         return resp;
     }
-    let removed = state
+    let mut list = match load_storage_subconfig(&state, &project_ref, "s3_credentials").await {
+        Some(Value::Array(arr)) => arr,
+        _ => state
+            .mem
+            .lock()
+            .storage_s3_credentials
+            .get(&project_ref)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default(),
+    };
+    let mut removed_ak: Option<String> = None;
+    let before = list.len();
+    list.retain(|entry| {
+        if entry.get("id").and_then(Value::as_str) == Some(credential_id.as_str()) {
+            removed_ak = entry
+                .get("access_key_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            false
+        } else {
+            true
+        }
+    });
+    let mem_removed = state
         .mem
         .lock()
         .storage_s3_credentials
         .get_mut(&project_ref)
-        .and_then(|m| m.remove(&credential_id))
-        .is_some();
-    if !removed {
+        .and_then(|m| m.remove(&credential_id));
+    if before == list.len() && mem_removed.is_none() {
         return json_error(StatusCode::NOT_FOUND, "404", "S3 credential not found");
+    }
+    if removed_ak.is_none() {
+        removed_ak = mem_removed
+            .as_ref()
+            .and_then(|v| v.get("access_key_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    save_storage_subconfig(&state, &project_ref, "s3_credentials", &Value::Array(list)).await;
+    if let Some(ak) = removed_ak {
+        sync_s3_credentials_env_map(&state, &project_ref, &ak, None);
+        if let Some(ref pool) = state.meta_pool {
+            if let Ok(client) = pool.inner().get().await {
+                let _ = client
+                    .execute(
+                        "DELETE FROM public.project_control_secrets WHERE project_ref = $1 AND scope = 'storage-s3' AND name = $2",
+                        &[&project_ref, &ak],
+                    )
+                    .await;
+            }
+        }
+        state
+            .mem
+            .lock()
+            .control_secrets
+            .get_mut(&project_ref)
+            .map(|m| m.remove(&("storage-s3".to_owned(), ak)));
     }
     Json(json!({ "deleted": true, "id": credential_id })).into_response()
 }
@@ -809,19 +1029,22 @@ pub async fn get_storage_postprocess_config(
     {
         return resp;
     }
-    let cfg = state
-        .mem
-        .lock()
-        .storage_postprocess_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "enabled": true,
-                "engine": "supacloud-worker-supervisor",
-                "rules": []
-            })
-        });
+    let cfg = match load_storage_subconfig(&state, &project_ref, "postprocess").await {
+        Some(v) => v,
+        None => state
+            .mem
+            .lock()
+            .storage_postprocess_configs
+            .get(&project_ref)
+            .cloned()
+            .unwrap_or_else(|| {
+                json!({
+                    "enabled": true,
+                    "engine": "supacloud-worker-supervisor",
+                    "rules": []
+                })
+            }),
+    };
     Json(cfg).into_response()
 }
 
@@ -848,6 +1071,18 @@ pub async fn put_storage_postprocess_config(
         .mem
         .lock()
         .storage_postprocess_configs
-        .insert(project_ref, payload.clone());
+        .insert(project_ref.clone(), payload.clone());
+    save_storage_subconfig(&state, &project_ref, "postprocess", &payload).await;
+    if state.tenants_dir.join(format!("{project_ref}.env")).is_file() {
+        if let Ok(compact) = serde_json::to_string(&payload) {
+            let mut updates = std::collections::BTreeMap::new();
+            updates.insert("SUPACLOUD_STORAGE_POSTPROCESS_CONFIG".to_owned(), compact);
+            let _ = supacloud_fs_authority::tenant_env::upsert_tenant_env_keys(
+                &state.tenants_dir,
+                &project_ref,
+                &updates,
+            );
+        }
+    }
     Json(payload).into_response()
 }

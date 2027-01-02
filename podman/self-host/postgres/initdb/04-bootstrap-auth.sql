@@ -30,3 +30,7 @@ GRANT pg_use_reserved_connections TO supabase_auth_admin;
 ALTER ROLE postgres SET search_path TO auth, public;
 GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin;
 GRANT anon, authenticated, service_role, supabase_admin TO postgres;
+
+-- Provision dedicated IAM database for FerrisKey multi-realm identity service.
+SELECT 'CREATE DATABASE supacloud_iam'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'supacloud_iam')\gexec

@@ -109,7 +109,8 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
             const authShellSource = await readFile(join(root, authShellFile), "utf8");
             expect(authShellSource).toContain("dev-persona-switcher");
             expect(authShellSource).toContain("switchDevPersona");
-            expect(authShellSource).toContain("resetPasswordForEmail");
+            expect(authShellSource).toContain("exchangeCodeForSession");
+            expect(authShellSource).not.toContain("resetPasswordForEmail");
             expect(authShellSource).toContain("signInWithOAuth");
 
             const appFile = fw === "react" ? "web/src/App.tsx" : fw === "vue" ? "web/src/App.vue" : "web/src/App.svelte";

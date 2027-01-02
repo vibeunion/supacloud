@@ -120,7 +120,7 @@
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 域名已添加，Pingap 路由已更新";
+      msg = $t("CustomDomains.domain_added");
       showAdd = false;
       newDomain = "";
       queryClient.invalidateQueries({ queryKey: ["custom_hostname", projectRef] });
@@ -128,7 +128,7 @@
       setTimeout(() => msg = null, 5000);
     },
     onError: (err: unknown) => {
-      msg = `❌ 添加失败: ${(err instanceof Error ? err.message : String(err))}`;
+      msg = `❌ ${$t("CustomDomains.add_failed", { values: { message: err instanceof Error ? err.message : String(err) } })}`;
       setTimeout(() => msg = null, 5000);
     }
   }));
@@ -142,23 +142,23 @@
   const deleteMutation = createMutation(() => ({
     mutationFn: async () => {
       const res = await apiClient(`/v1/projects/${projectRef}/custom-hostname`, { method: "DELETE" });
-      if (!res.ok) throw new Error("删除失败");
+      if (!res.ok) throw new Error($t("CustomDomains.delete_failed"));
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 域名已删除，Pingap 路由已更新";
+      msg = $t("CustomDomains.domain_deleted");
       queryClient.invalidateQueries({ queryKey: ["custom_hostname", projectRef] });
       queryClient.invalidateQueries({ queryKey: ["gateway_certificate", projectRef] });
       setTimeout(() => msg = null, 4000);
     },
     onError: (err: unknown) => {
-      msg = `❌ ${(err instanceof Error ? err.message : String(err))}`;
+      msg = `❌ ${err instanceof Error ? err.message : String(err)}`;
       setTimeout(() => msg = null, 4000);
     }
   }));
 
   function deleteDomain() {
-    if (!confirm("确定删除自定义域名？删除后将自动移除 Pingap 路由绑定。")) return;
+    if (!confirm($t("CustomDomains.delete_confirm"))) return;
     deleteMutation.mutate();
   }
 
@@ -173,16 +173,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(certificatePayload()),
       });
-      if (!res.ok) throw new Error("保存证书配置失败");
+      if (!res.ok) throw new Error($t("CustomDomains.cert_save_failed"));
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 证书配置已保存";
+      msg = $t("CustomDomains.cert_saved");
       queryClient.invalidateQueries({ queryKey: ["gateway_certificate", projectRef] });
       setTimeout(() => msg = null, 4000);
     },
     onError: (err: unknown) => {
-      msg = `❌ ${(err instanceof Error ? err.message : String(err))}`;
+      msg = `❌ ${err instanceof Error ? err.message : String(err)}`;
       setTimeout(() => msg = null, 5000);
     }
   }));
@@ -196,17 +196,17 @@
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.message || "签发证书失败");
+        throw new Error(err.message || $t("CustomDomains.cert_issue_failed"));
       }
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 证书已签发并部署到 Pingap";
+      msg = $t("CustomDomains.cert_issued");
       queryClient.invalidateQueries({ queryKey: ["gateway_certificate", projectRef] });
       setTimeout(() => msg = null, 5000);
     },
     onError: (err: unknown) => {
-      msg = `❌ ${(err instanceof Error ? err.message : String(err))}`;
+      msg = `❌ ${err instanceof Error ? err.message : String(err)}`;
       setTimeout(() => msg = null, 7000);
     }
   }));
@@ -221,19 +221,19 @@
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.message || "部署证书失败");
+        throw new Error(err.message || $t("CustomDomains.cert_deploy_failed"));
       }
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 证书已部署到 Pingap";
+      msg = $t("CustomDomains.cert_deployed");
       manualCert = "";
       manualKey = "";
       queryClient.invalidateQueries({ queryKey: ["gateway_certificate", projectRef] });
       setTimeout(() => msg = null, 5000);
     },
     onError: (err: unknown) => {
-      msg = `❌ ${(err instanceof Error ? err.message : String(err))}`;
+      msg = `❌ ${err instanceof Error ? err.message : String(err)}`;
       setTimeout(() => msg = null, 7000);
     }
   }));
@@ -243,12 +243,12 @@
 
 <div class="h-full flex flex-col space-y-4">
   <div>
-    <h1 class="text-2xl font-bold">自定义域名</h1>
-    <p class="text-sm text-muted-foreground mt-1">为项目 API 配置自定义域名和 Pingap TLS 证书</p>
+    <h1 class="text-2xl font-bold">{$t("CustomDomains.title")}</h1>
+    <p class="text-sm text-muted-foreground mt-1">{$t("CustomDomains.subtitle")}</p>
   </div>
 
   {#if msg}
-    <div class="rounded-lg border px-4 py-2 text-xs font-medium {msg.startsWith('✅') ? 'bg-green-500/5 border-green-500/20 text-green-700' : 'bg-red-500/5 border-red-500/20 text-red-700'}">{msg}</div>
+    <div class="rounded-lg border px-4 py-2 text-xs font-medium {msg.startsWith('❌') ? 'bg-red-500/5 border-red-500/20 text-red-700' : 'bg-green-500/5 border-green-500/20 text-green-700'}">{msg}</div>
   {/if}
 
   {#if isLoading}
@@ -259,7 +259,7 @@
     <!-- Current Domain Status -->
     <div class="rounded-xl border bg-card overflow-hidden">
       <div class="border-b px-6 py-4 bg-muted/20">
-        <h2 class="text-lg font-semibold flex items-center gap-2"><Globe size={18} /> 当前域名配置</h2>
+        <h2 class="text-lg font-semibold flex items-center gap-2"><Globe size={18} /> {$t("CustomDomains.current_title")}</h2>
       </div>
       <div class="p-6 space-y-4">
         {#if domain && domain.custom_hostname}
@@ -272,28 +272,28 @@
                 <span class="font-mono font-semibold">{domain.custom_hostname}</span>
                 <div class="flex items-center gap-2 mt-0.5">
                   <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-green-500/10 text-green-600">{statusLabel(domain.status)}</span>
-                  <span class="text-[10px] text-muted-foreground">TLS 由 Pingap 管理</span>
+                  <span class="text-[10px] text-muted-foreground">{$t("CustomDomains.tls_managed_by_pingap")}</span>
                 </div>
               </div>
             </div>
             <div class="flex items-center gap-2">
               <button onclick={() => copyText(domain!.custom_hostname)} class="px-3 py-1.5 text-xs rounded-lg border hover:bg-muted/50 transition-colors flex items-center gap-1.5">
-                <Copy size={12} /> 复制
+                <Copy size={12} /> {$t("Common.copy")}
               </button>
               <button onclick={deleteDomain} disabled={deleteMutation.isPending}
                 class="px-3 py-1.5 text-xs rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors flex items-center gap-1.5 disabled:opacity-50">
-                {#if deleteMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Trash2 size={12} />{/if} 删除
+                {#if deleteMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Trash2 size={12} />{/if} {$t("Common.delete")}
               </button>
             </div>
           </div>
         {:else}
           <div class="flex items-center gap-3 text-muted-foreground">
             <XCircle size={18} class="opacity-40" />
-            <span class="text-sm">尚未配置自定义域名，使用默认域名 <span class="font-mono text-foreground">{projectRef}.api.{baseDomain}</span></span>
+            <span class="text-sm">{$t("CustomDomains.none_configured_prefix")} <span class="font-mono text-foreground">{projectRef}.api.{baseDomain}</span></span>
           </div>
           <button onclick={() => showAdd = true}
             class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors">
-            <Plus size={14} /> 添加自定义域名
+            <Plus size={14} /> {$t("CustomDomains.add_action")}
           </button>
         {/if}
       </div>
@@ -302,9 +302,9 @@
     <!-- Add Domain Form -->
     {#if showAdd}
       <div class="rounded-xl border bg-card p-6 space-y-4">
-        <h3 class="font-semibold text-sm">添加自定义域名</h3>
+        <h3 class="font-semibold text-sm">{$t("CustomDomains.add_action")}</h3>
         <div>
-          <span class="text-xs text-muted-foreground">域名</span>
+          <span class="text-xs text-muted-foreground">{$t("CustomDomains.domain_label")}</span>
           <Input type="text" bind:value={newDomain} placeholder="api.yourdomain.com"
             class="w-full mt-1 text-sm font-mono" />
         </div>
@@ -312,24 +312,24 @@
         <div class="rounded-lg border bg-amber-500/5 border-amber-500/20 p-4 space-y-2">
           <div class="flex items-center gap-2">
             <AlertTriangle size={14} class="text-amber-600" />
-            <span class="text-xs font-semibold text-amber-700">添加前请先配置 DNS</span>
+            <span class="text-xs font-semibold text-amber-700">{$t("CustomDomains.dns_notice_title")}</span>
           </div>
           <div class="text-xs text-amber-700 space-y-1">
-            <p>请在你的 DNS 提供商处添加以下 CNAME 记录：</p>
+            <p>{$t("CustomDomains.dns_notice_desc")}</p>
             <div class="bg-amber-500/10 rounded px-3 py-2 font-mono text-[11px] flex items-center justify-between">
               <span>{newDomain || 'api.yourdomain.com'} → {baseDomain}</span>
               <button onclick={() => copyText(`${newDomain || 'api.yourdomain.com'} CNAME ${baseDomain}`)} class="text-amber-700 hover:text-amber-900">
                 <Copy size={12} />
               </button>
             </div>
-            <p>DNS 生效后可在下方使用 lego 签发证书并部署到 Pingap。</p>
+            <p>{$t("CustomDomains.dns_notice_lego")}</p>
           </div>
         </div>
 
         <div class="flex justify-end gap-2">
-          <button onclick={() => showAdd = false} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">取消</button>
+          <button onclick={() => showAdd = false} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">{$t("Common.cancel")}</button>
           <Button type="button" size="sm" onclick={addDomain} disabled={addMutation.isPending || !newDomain.trim()}>
-            {#if addMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if} 添加域名
+            {#if addMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if} {$t("CustomDomains.add_submit")}
           </Button>
         </div>
       </div>
@@ -338,7 +338,7 @@
     <!-- Certificate Automation -->
     <div class="rounded-xl border bg-card overflow-hidden">
       <div class="border-b px-6 py-4 bg-muted/20 flex items-center justify-between gap-4">
-        <h2 class="text-lg font-semibold flex items-center gap-2"><KeyRound size={18} /> Pingap 证书</h2>
+        <h2 class="text-lg font-semibold flex items-center gap-2"><KeyRound size={18} /> {$t("CustomDomains.cert_title")}</h2>
         {#if certSettings}
           <span class="px-2 py-0.5 rounded-full text-[9px] font-bold {certSettings.status === 'deployed' ? 'bg-green-500/10 text-green-600' : certSettings.status === 'error' ? 'bg-red-500/10 text-red-600' : 'bg-muted text-muted-foreground'}">{statusLabel(certSettings.status)}</span>
         {/if}
@@ -346,20 +346,20 @@
       <div class="p-6 space-y-4">
         <div class="grid gap-4 md:grid-cols-3">
           <label class="space-y-1.5">
-            <span class="text-xs text-muted-foreground">证书来源</span>
+            <span class="text-xs text-muted-foreground">{$t("CustomDomains.cert_source")}</span>
             <NativeCustomizableSelect
               value={certMode}
               onchange={(next) => { certMode = next as typeof certMode; }}
               options={[
-                { value: "lego", label: "lego 自动签发" },
-                { value: "manual", label: "上传已有证书" },
+                { value: "lego", label: $t("CustomDomains.cert_source_lego") },
+                { value: "manual", label: $t("CustomDomains.cert_source_manual") },
               ]}
               class="w-full text-sm"
             />
           </label>
 
           <label class="space-y-1.5">
-            <span class="text-xs text-muted-foreground">验证方式</span>
+            <span class="text-xs text-muted-foreground">{$t("CustomDomains.cert_challenge")}</span>
             <NativeCustomizableSelect
               value={certChallenge}
               onchange={(next) => { certChallenge = next as typeof certChallenge; }}
@@ -373,7 +373,7 @@
           </label>
 
           <label class="space-y-1.5">
-            <span class="text-xs text-muted-foreground">ACME 邮箱</span>
+            <span class="text-xs text-muted-foreground">{$t("CustomDomains.acme_email")}</span>
             <Input bind:value={certEmail} disabled={certMode === "manual"} placeholder="admin@example.com"
               class="w-full text-sm" />
           </label>
@@ -381,7 +381,7 @@
 
         <div class="grid gap-4 md:grid-cols-2">
           <label class="space-y-1.5">
-            <span class="text-xs text-muted-foreground">证书域名</span>
+            <span class="text-xs text-muted-foreground">{$t("CustomDomains.cert_domains")}</span>
             <Textarea bind:value={certDomains} rows={4} placeholder="api.example.com&#10;studio.example.com"
               class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring" />
           </label>
@@ -393,7 +393,7 @@
                 class="w-full text-sm font-mono" />
             </label>
             <label class="space-y-1.5 block">
-              <span class="text-xs text-muted-foreground">DNS 凭证环境变量</span>
+              <span class="text-xs text-muted-foreground">{$t("CustomDomains.dns_env")}</span>
               <Textarea bind:value={certDnsEnv} disabled={certMode === "manual" || certChallenge !== "dns-01"} rows={2} placeholder="CLOUDFLARE_DNS_API_TOKEN"
                 class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50" />
             </label>
@@ -423,19 +423,19 @@
           <button onclick={() => saveCertMutation.mutate()} disabled={certBusy}
             class="px-4 py-2 text-xs font-semibold rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50 flex items-center gap-2">
             {#if saveCertMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
-            保存配置
+            {$t("CustomDomains.save_config")}
           </button>
           {#if certMode === "lego"}
             <button onclick={() => issueCertMutation.mutate()} disabled={certBusy || !certEmail.trim() || !certDomains.trim()}
               class="px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 flex items-center gap-2">
               {#if issueCertMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Play size={12} />{/if}
-              签发并部署
+              {$t("CustomDomains.issue_and_deploy")}
             </button>
           {:else}
             <button onclick={() => deployCertMutation.mutate()} disabled={certBusy || !manualCert.trim() || !manualKey.trim() || !certDomains.trim()}
               class="px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 flex items-center gap-2">
               {#if deployCertMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Play size={12} />{/if}
-              部署到 Pingap
+              {$t("CustomDomains.deploy_to_pingap")}
             </button>
           {/if}
         </div>
@@ -445,24 +445,24 @@
     <!-- Architecture Info -->
     <div class="rounded-xl border bg-card overflow-hidden">
       <div class="border-b px-6 py-4 bg-muted/20">
-        <h2 class="text-lg font-semibold flex items-center gap-2"><Shield size={18} /> 域名架构说明</h2>
+        <h2 class="text-lg font-semibold flex items-center gap-2"><Shield size={18} /> {$t("CustomDomains.arch_title")}</h2>
       </div>
       <div class="p-6 space-y-3 text-xs text-muted-foreground">
         <div class="grid grid-cols-2 gap-4">
           <div class="rounded-lg border p-3 space-y-1">
-            <span class="font-semibold text-foreground text-sm">API 端点</span>
+            <span class="font-semibold text-foreground text-sm">{$t("CustomDomains.arch_api_title")}</span>
             <p class="font-mono text-[11px]">{projectRef}.api.{baseDomain}</p>
-            <p>所有 Postrust/GoTrue/Storage/Realtime 请求经由 Pingap 网关路由</p>
+            <p>{$t("CustomDomains.arch_api_desc")}</p>
           </div>
           <div class="rounded-lg border p-3 space-y-1">
-            <span class="font-semibold text-foreground text-sm">Studio 控制台</span>
+            <span class="font-semibold text-foreground text-sm">{$t("CustomDomains.arch_studio_title")}</span>
             <p class="font-mono text-[11px]">studio-{projectRef}.{baseDomain}</p>
-            <p>管理控制台的独立子域名入口</p>
+            <p>{$t("CustomDomains.arch_studio_desc")}</p>
           </div>
         </div>
         <div class="rounded-lg bg-blue-500/5 border border-blue-500/20 p-3 flex items-start gap-2">
           <Globe size={14} class="text-blue-600 mt-0.5 shrink-0" />
-          <p class="text-blue-700">自定义域名直接绑定到 Pingap 路由。证书由 lego 签发后写入 Pingap 配置，也可以上传已有证书手动绑定。</p>
+          <p class="text-blue-700">{$t("CustomDomains.arch_footer_notice")}</p>
         </div>
       </div>
     </div>

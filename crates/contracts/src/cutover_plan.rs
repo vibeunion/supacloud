@@ -232,9 +232,18 @@ pub struct PlatformRetireLegacyKeysReceipt {
     pub projects: Vec<PlatformRetireLegacyKeysProjectOutcome>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeprecatedSignalDelta {
+    pub project_ref: String,
+    pub signal: DeprecatedContractSignal,
+    pub delta_count: u64,
+    pub last_seen_epoch_ms: u64,
+}
+
 #[derive(Debug)]
 struct SignalCounterCell {
     count: AtomicU64,
+    pending_delta: AtomicU64,
     last_seen_epoch_ms: AtomicU64,
 }
 
@@ -242,6 +251,7 @@ impl SignalCounterCell {
     fn new(now_ms: u64) -> Self {
         Self {
             count: AtomicU64::new(1),
+            pending_delta: AtomicU64::new(1),
             last_seen_epoch_ms: AtomicU64::new(now_ms),
         }
     }
@@ -290,6 +300,7 @@ pub fn record_deprecated_contract_signal(project_ref: &str, signal: DeprecatedCo
         // Probe without allocating when key already exists by checking tuple lookup
         if let Some(cell) = read_guard.get(&(normalized_ref.to_owned(), signal)) {
             cell.count.fetch_add(1, Ordering::Relaxed);
+            cell.pending_delta.fetch_add(1, Ordering::Relaxed);
             cell.last_seen_epoch_ms.store(now_ms, Ordering::Relaxed);
             return;
         }
@@ -299,6 +310,7 @@ pub fn record_deprecated_contract_signal(project_ref: &str, signal: DeprecatedCo
         let key = (normalized_ref.to_owned(), signal);
         if let Some(cell) = write_guard.get(&key) {
             cell.count.fetch_add(1, Ordering::Relaxed);
+            cell.pending_delta.fetch_add(1, Ordering::Relaxed);
             cell.last_seen_epoch_ms.store(now_ms, Ordering::Relaxed);
             return;
         }
@@ -306,6 +318,27 @@ pub fn record_deprecated_contract_signal(project_ref: &str, signal: DeprecatedCo
             write_guard.insert(key, Arc::new(SignalCounterCell::new(now_ms)));
         }
     }
+}
+
+/// Atomically drains per-series increment deltas since the last drain while leaving
+/// the monotonic `count` intact for Prometheus scraping and in-memory assertions.
+pub fn drain_deprecated_contract_signal_deltas() -> Vec<DeprecatedSignalDelta> {
+    let mut out = Vec::new();
+    let Ok(read_guard) = ledger().read() else {
+        return out;
+    };
+    for ((pref, sig), cell) in read_guard.iter() {
+        let delta = cell.pending_delta.swap(0, Ordering::AcqRel);
+        if delta > 0 {
+            out.push(DeprecatedSignalDelta {
+                project_ref: pref.clone(),
+                signal: *sig,
+                delta_count: delta,
+                last_seen_epoch_ms: cell.last_seen_epoch_ms.load(Ordering::Relaxed),
+            });
+        }
+    }
+    out
 }
 
 /// Returns `(count, last_seen_epoch_ms)` for all observed deprecated signals for `project_ref`.
@@ -489,5 +522,37 @@ mod tests {
 
         reset_deprecated_signals_for_test(Some(proj));
         reset_deprecated_signals_for_test(Some("_invalid_"));
+    }
+
+    #[test]
+    fn drain_deprecated_contract_signal_deltas_is_additive_and_preserves_totals() {
+        let proj = "drain_test_proj";
+        reset_deprecated_signals_for_test(Some(proj));
+        record_deprecated_contract_signal(
+            proj,
+            DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,
+        );
+        record_deprecated_contract_signal(
+            proj,
+            DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,
+        );
+        let first = drain_deprecated_contract_signal_deltas();
+        let entry = first
+            .iter()
+            .find(|d| {
+                d.project_ref == proj
+                    && d.signal == DeprecatedContractSignal::LegacyHeaderXProjectRefOnly
+            })
+            .expect("first drain should contain proj delta");
+        assert_eq!(entry.delta_count, 2);
+        let second = drain_deprecated_contract_signal_deltas();
+        assert!(second.iter().all(|d| d.project_ref != proj));
+        let snap = snapshot_project_deprecated_signals(proj);
+        assert_eq!(
+            snap.get(&DeprecatedContractSignal::LegacyHeaderXProjectRefOnly)
+                .map(|(c, _)| *c),
+            Some(2)
+        );
+        reset_deprecated_signals_for_test(Some(proj));
     }
 }

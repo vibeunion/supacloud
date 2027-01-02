@@ -1,6 +1,14 @@
 name: Offline Air-Gap Bundle Release
 
 on:
+  pull_request:
+    paths:
+      - "crates/ops-tooling/**"
+      - "packages/delivery/src/offline-bundle*"
+      - "packages/web-console/src/routes/platform/packages/**"
+      - "scripts/supacloudctl.sh"
+      - "scripts/build_offline_*"
+      - ".github/workflows/offline-bundle-release.yml"
   release:
     types: [published]
   push:
@@ -85,6 +93,7 @@ jobs:
         run: |
           cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd
           bun install --frozen-lockfile --cwd packages/delivery
+          bun install --frozen-lockfile --cwd packages/web-console
 
       - name: Run offline delivery contract, API, UI, and builder tests
         run: |

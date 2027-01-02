@@ -523,7 +523,10 @@ impl PlannedDowntimeCutoverEngine {
                     },
                     active_function_release_id: fn_auth.map(|a| a.mutation_id),
                     active_frontend_release_id: web_auth.map(|w| w.release_id),
-                    ai_gateway_config: None,
+                    ai_gateway_config: env
+                        .get("SUPACLOUD_AI_GATEWAY_CONFIG")
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                        .or_else(|| previous.and_then(|t| t.ai_gateway_config.clone())),
                     api_hosts: collect_cutover_api_hosts(
                         &env,
                         previous.map_or(&[], |tenant| tenant.api_hosts.as_slice()),

@@ -1182,7 +1182,7 @@ export default defineSupacloudConfig({ governance: "starter", strict: false });
         }
     });
 
-    test("Autofix-First app heal --write automatically resolves SC1005, SC4032, SC4222, SC4206, and SC4233 cleanly", async () => {
+    test("Autofix-First app heal --write automatically resolves SC1005, SC4060, SC4222, SC4206, and SC4233 cleanly", async () => {
         const healRoot = mkdtempSync(join(tmpdir(), "supacloud-app-heal-autofix-"));
         try {
             await writeFixtureProject(healRoot);
@@ -1307,7 +1307,7 @@ export const NOTES_HELPER = true;
                 diagnostics: Array<{ errorCode?: string }>;
             };
             expect(recheckJson.ok).toBe(true);
-            expect(recheckJson.diagnostics.some((d) => ["SC1005", "SC4032", "SC4222", "SC4206"].includes(d.errorCode ?? ""))).toBe(false);
+            expect(recheckJson.diagnostics.some((d) => ["SC1005", "SC4060", "SC4222", "SC4206"].includes(d.errorCode ?? ""))).toBe(false);
             expect(readFileSync(join(healRoot, "web/src/leak.ts"), "utf8")).toContain("SUPABASE_ANON_KEY");
             expect(readFileSync(join(healRoot, "src/features/notes/orphan.command.ts"), "utf8")).not.toContain("@ts-ignore");
         } finally {

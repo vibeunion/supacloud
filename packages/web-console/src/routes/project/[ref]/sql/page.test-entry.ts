@@ -23,7 +23,7 @@ function buttonTitle(title: string): HTMLButtonElement {
 }
 
 function notebookTitle(value: string): void {
-  const input = document.querySelector('input[aria-label="笔记本名称"]');
+  const input = document.querySelector('input[aria-label="SqlEditor.notebook_name_aria"]');
   if (!(input instanceof HTMLInputElement)) throw new Error("Missing notebook title");
   input.value = value;
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -163,19 +163,19 @@ try {
   await eventually(() => assert.equal(editor().value, ""));
   edit("select 10");
   notebookTitle("Analysis");
-  command("保存").click();
+  command("Common.save").click();
   await eventually(() => assert.equal(notebookCalls.length, 1));
   buttonTitle("SqlEditor.new_query").click();
   edit("select 20");
   notebookTitle("Other");
   delayedSave.resolve(Response.json(savedNotebook, { status: 201 }));
-  await eventually(() => assert.equal(command("保存").disabled, false));
+  await eventually(() => assert.equal(command("Common.save").disabled, false));
   assert.equal(editor().value, "select 20");
   const tabs = [...document.querySelectorAll("button")].filter(item => item.textContent?.includes("SqlEditor.untitled_query"));
   tabs[0]!.click();
   await eventually(() => assert.equal(editor().value, "select 10"));
   edit("select 11");
-  command("保存").click();
+  command("Common.save").click();
   await eventually(() => assert.ok(notifications.some(message => message.includes("本地 SQL 已保留"))));
   assert.equal(editor().value, "select 11");
   assert.equal(notebookCalls[1]?.method, "PUT");
@@ -188,21 +188,21 @@ const restored = mount(Harness, { target: document.body });
 try {
   await eventually(() => assert.equal(editor().value, "select 11"));
   conflict = false;
-  command("保存").click();
+  command("Common.save").click();
   await eventually(() => assert.equal(notebookCalls.length, 3));
   assert.equal(notebookCalls[2]?.method, "PUT");
   assert.equal(notebookCalls[2]?.body.expected_revision, 1);
-  await eventually(() => assert.equal(command("保存").disabled, false));
-  const selector = document.querySelector('select[aria-label="选择 SQL 笔记本"]');
+  await eventually(() => assert.equal(command("Common.save").disabled, false));
+  const selector = document.querySelector('select[aria-label="SqlEditor.notebook_select_aria"]');
   if (!(selector instanceof HTMLSelectElement)) throw new Error("Missing notebook picker");
   selector.value = id;
   selector.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
-  command("加载").click();
+  command("SqlEditor.notebook_load").click();
   await eventually(() => assert.equal(editor().value, "select 10"));
-  buttonTitle("删除当前 SQL 笔记本").click();
+  buttonTitle("SqlEditor.notebook_delete_title").click();
   await eventually(() => assert.ok(document.querySelector('[role="alertdialog"]'), "Notebook delete dialog missing"));
-  command("确认删除").click();
+  command("SqlEditor.notebook_confirm_delete").click();
   await eventually(() => assert.equal(notebookCalls[3]?.method, "DELETE"));
   assert.equal(notebookCalls[3]?.body.expected_revision, 1);
   await eventually(() => assert.equal(document.querySelector('[role="alertdialog"]'), null));
@@ -213,7 +213,7 @@ try {
     explorerCalls.push(url);
     return Response.json({ data: [{ table_schema: "public", table_name: 'quoted"table' }], total: 1 });
   });
-  buttonTitle("数据库目录").click();
+  buttonTitle("SqlEditor.explorer_toggle_title").click();
   await eventually(() => assert.ok(document.querySelector('aside')?.textContent?.includes('quoted"table'), "Explorer table missing"));
   command('quoted"table').click();
   await eventually(() => assert.equal(editor().value, 'SELECT * FROM "public"."quoted""table" LIMIT 100;'));
@@ -225,7 +225,7 @@ try {
   setNotebookHandler(async (url, options) => options.method === "POST" ? late.promise
     : Response.json({ project_ref: url.split("/")[3], items: [], next_offset: null }));
   notebookTitle("Late");
-  command("保存").click();
+  command("Common.save").click();
   page.params.ref = "after-notebooks";
   await eventually(() => assert.equal(editor().value, ""));
   const notificationCount = notifications.length;

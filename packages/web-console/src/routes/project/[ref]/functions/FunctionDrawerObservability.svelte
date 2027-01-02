@@ -6,6 +6,7 @@
   import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
   import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import { t } from "svelte-i18n";
   import {
     buildCurlExample,
     buildFunctionTaskConsolePath,
@@ -87,12 +88,12 @@
     onCopy: (content: string, label: string) => void;
   } = $props();
 
-  const SEVERITY_OPTIONS = [
-    { value: "all", label: "全部级别" },
-    { value: "error", label: "仅 error" },
-    { value: "warning", label: "仅 warning" },
-    { value: "info", label: "仅 info" },
-  ] as const;
+  const SEVERITY_OPTIONS = $derived([
+    { value: "all", label: $t("Functions.obs_severity_all") },
+    { value: "error", label: $t("Functions.obs_severity_error") },
+    { value: "warning", label: $t("Functions.obs_severity_warning") },
+    { value: "info", label: $t("Functions.obs_severity_info") },
+  ]);
 
   const functionTaskSummary = $derived(summarizeFunctionTasks(functionTasks));
   const filteredRuntimeLogs = $derived(
@@ -108,17 +109,17 @@
 </script>
 
 <div class="grid gap-4 xl:grid-cols-2">
-  <DataPanel title="针对当前函数生成好的 invokeAsync() 示例" description={`直接预填 slug "${slug}"`}>
+  <DataPanel title={$t("Functions.obs_invoke_async_title")} description={$t("Functions.obs_invoke_async_desc", { values: { slug } })}>
     {#snippet actions()}
-      <Button variant="outline" size="sm" type="button" onclick={() => onCopy(buildInvokeAsyncExample(slug), `${slug} invokeAsync 示例`)}>
+      <Button variant="outline" size="sm" type="button" onclick={() => onCopy(buildInvokeAsyncExample(slug), `${slug} invokeAsync`)}>
         <Copy size={13} />
-        复制
+        {$t("Functions.obs_copy")}
       </Button>
     {/snippet}
     <pre class="overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-5"><code>{buildInvokeAsyncExample(slug)}</code></pre>
   </DataPanel>
 
-  <DataPanel title="复制 cURL / JS / TS 三种调用方式">
+  <DataPanel title={$t("Functions.obs_snippets_title")}>
     <div class="space-y-3">
       {#each [
         { label: "cURL", code: buildCurlExample(slug) },
@@ -130,7 +131,7 @@
             <span class="text-xs font-semibold text-muted-foreground">{item.label}</span>
             <Button variant="outline" size="sm" type="button" onclick={() => onCopy(item.code, `${slug} ${item.label}`)}>
               <Copy size={12} />
-              复制
+              {$t("Functions.obs_copy")}
             </Button>
           </div>
           <pre class="overflow-auto rounded border bg-muted/40 p-2.5 font-mono text-[10px] leading-5"><code>{item.code}</code></pre>
@@ -141,12 +142,12 @@
 </div>
 
 <DataPanel
-  title="版本关联任务和失败记录"
-  description={selectedVersionKey ? `只看当前函数 ${slug} 的 v${selectedVersionKey} 任务记录` : `只看当前函数 ${slug} 的最新后台任务`}
+  title={$t("Functions.obs_tasks_title")}
+  description={selectedVersionKey ? $t("Functions.obs_tasks_desc_version", { values: { slug, version: selectedVersionKey } }) : $t("Functions.obs_tasks_desc_latest", { values: { slug } })}
 >
   {#snippet actions()}
     <Button variant="outline" size="sm" href={buildFunctionTaskConsolePath(String(projectRef), slug)}>
-      打开完整任务面板
+      {$t("Functions.obs_open_task_panel")}
       <ArrowRight size={13} />
     </Button>
   {/snippet}
@@ -163,18 +164,18 @@
     {#if tasksLoading}
       <div class="flex items-center justify-center gap-2 rounded-md border bg-muted/20 py-8 text-xs text-muted-foreground">
         <Loader2 size={18} class="animate-spin" />
-        <span>{selectedVersionKey ? `正在加载 v${selectedVersionKey} 相关任务...` : "正在加载函数相关任务..."}</span>
+        <span>{selectedVersionKey ? $t("Functions.obs_tasks_loading_version", { values: { version: selectedVersionKey } }) : $t("Functions.obs_tasks_loading")}</span>
       </div>
     {:else if tasksError}
       <FeedbackNotice tone="danger" message={tasksError} />
     {:else if functionTasks.length === 0}
       <div class="rounded-md border bg-muted/20 py-8 text-center text-xs text-muted-foreground">
-        {selectedVersionKey ? `当前函数的 v${selectedVersionKey} 还没有后台任务记录。` : "当前函数还没有后台任务记录。"}
+        {selectedVersionKey ? $t("Functions.obs_tasks_empty_version", { values: { version: selectedVersionKey } }) : $t("Functions.obs_tasks_empty")}
       </div>
     {:else}
       {#if functionTaskSummary.recentFailures.length > 0}
         <div class="space-y-2 rounded-md border border-destructive/25 bg-destructive/5 p-3">
-          <div class="text-xs font-semibold text-destructive">最近失败摘要</div>
+          <div class="text-xs font-semibold text-destructive">{$t("Functions.obs_recent_failures")}</div>
           {#each functionTaskSummary.recentFailures.slice(0, 3) as failure (failure.id)}
             <div class="rounded border bg-background/80 px-3 py-2 text-xs">
               <div class="flex items-center justify-between gap-2">
@@ -215,10 +216,10 @@
 
             <div class="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" type="button" onclick={() => onToggleTask(task.id)}>
-                {expandedTaskId === task.id ? "收起日志" : "展开日志"}
+                {expandedTaskId === task.id ? $t("Functions.obs_collapse_logs") : $t("Functions.obs_expand_logs")}
               </Button>
               <Button variant="outline" size="sm" href={buildFunctionTaskConsolePath(String(projectRef), slug, task.id)}>
-                在任务页查看详情
+                {$t("Functions.obs_view_task_detail")}
                 <ArrowRight size={12} />
               </Button>
             </div>
@@ -229,7 +230,7 @@
                 {#if taskDetailLoadingId === task.id}
                   <div class="flex items-center justify-center gap-2 py-4 text-muted-foreground">
                     <Loader2 size={16} class="animate-spin" />
-                    <span>正在加载 task detail...</span>
+                    <span>{$t("Functions.obs_loading_task_detail")}</span>
                   </div>
                 {:else if taskDetailError}
                   <FeedbackNotice tone="danger" message={taskDetailError} />
@@ -254,7 +255,7 @@
                           </div>
                         {/each}
                       {:else}
-                        <div class="text-muted-foreground">这个 attempt 暂时没有采集到日志。</div>
+                        <div class="text-muted-foreground">{$t("Functions.obs_attempt_no_logs")}</div>
                       {/if}
                     </div>
                   {/each}
@@ -269,7 +270,7 @@
                     </div>
                   {/each}
                 {:else}
-                  <div class="text-muted-foreground">当前任务还没有最近日志摘要。</div>
+                  <div class="text-muted-foreground">{$t("Functions.obs_task_no_log_preview")}</div>
                 {/if}
               </div>
             {/if}
@@ -280,11 +281,11 @@
   </div>
 </DataPanel>
 
-<DataPanel title="调试 / 日志 / 指标" description="聚合当前函数运行日志与版本关联诊断">
+<DataPanel title={$t("Functions.obs_debug_title")} description={$t("Functions.obs_debug_desc")}>
   {#snippet actions()}
     <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
       <RadioTower size={13} />
-      最近 {runtimeLogLimit} 条
+      {$t("Functions.obs_recent_limit", { values: { limit: runtimeLogLimit } })}
     </span>
   {/snippet}
 
@@ -299,34 +300,34 @@
       <NativeCustomizableSelect
         options={SEVERITY_OPTIONS}
         bind:value={runtimeSeverityFilter}
-        ariaLabel="日志级别过滤"
+        ariaLabel={$t("Functions.obs_severity_aria")}
         class="w-36"
       />
-      <Input bind:value={runtimeLogSearch} placeholder="搜索函数原始日志" class="min-w-[180px] flex-1" />
-      <Button variant="outline" size="sm" type="button" onclick={() => onCopy(JSON.stringify(functionRuntimeLogs, null, 2), `${slug} 原始函数日志`)}>
+      <Input bind:value={runtimeLogSearch} placeholder={$t("Functions.obs_search_logs_placeholder")} class="min-w-[180px] flex-1" />
+      <Button variant="outline" size="sm" type="button" onclick={() => onCopy(JSON.stringify(functionRuntimeLogs, null, 2), `${slug} raw logs`)}>
         <Copy size={13} />
-        复制日志
+        {$t("Functions.obs_copy_logs")}
       </Button>
       <Button variant="outline" size="sm" type="button" onclick={onLoadMoreLogs}>
-        加载更多
+        {$t("Functions.obs_load_more")}
       </Button>
     </div>
 
     {#if functionLogsLoading}
       <div class="flex items-center justify-center gap-2 rounded-md border bg-muted/20 py-8 text-muted-foreground">
         <Loader2 size={18} class="animate-spin" />
-        <span>正在加载函数原始日志...</span>
+        <span>{$t("Functions.obs_loading_raw_logs")}</span>
       </div>
     {:else if functionLogsError}
       <FeedbackNotice tone="danger" message={functionLogsError} />
     {:else if filteredRuntimeLogs.length === 0}
       <div class="rounded-md border bg-muted/20 py-8 text-center text-muted-foreground">
-        {selectedVersionKey ? `v${selectedVersionKey} 当前过滤条件下没有函数运行日志。` : "当前过滤条件下没有函数运行日志。"}
+        {selectedVersionKey ? $t("Functions.obs_raw_logs_empty_version", { values: { version: selectedVersionKey } }) : $t("Functions.obs_raw_logs_empty")}
       </div>
     {:else}
       {#if functionRuntimeErrorLogs.length > 0}
         <div class="space-y-2 rounded-md border border-destructive/25 bg-destructive/5 p-3">
-          <div class="font-semibold text-destructive">最近原始错误</div>
+          <div class="font-semibold text-destructive">{$t("Functions.obs_recent_raw_errors")}</div>
           {#each functionRuntimeErrorLogs as log, eidx (`err-${eidx}`)}
             <div class="rounded border bg-background/80 px-3 py-2">
               <div class="flex items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">

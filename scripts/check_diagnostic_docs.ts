@@ -42,6 +42,7 @@ const GOVERNANCE_DIAGNOSTIC_CODES: Record<string, { readonly code: string; reado
   "env-missing-required": govCode("SC4211"),
   "env-invalid-enum": govCode("SC4212"),
   "env-invalid-pattern": govCode("SC4212"),
+  "env-placeholder-value": govCode("SC4212"),
   "env-secret-in-client": govCode("SC4213"),
   "client-unprotected-table-access": govCode("SC4214"),
   "client-sensitive-column-exposure": govCode("SC4215"),
@@ -52,16 +53,22 @@ const GOVERNANCE_DIAGNOSTIC_CODES: Record<string, { readonly code: string; reado
   "ratchet-tsconfig-downgrade": govCode("SC4231"),
   "ratchet-historical-migration-edited": govCode("SC4232"),
   "ratchet-escape-hatch-added": govCode("SC4233"),
-  "database-unindexed-foreign-key": govCode("SC4234"),
   "ratchet-schema-contract-weakened": govCode("SC4234"),
-  "database-rls-auth-initplan": govCode("SC4235"),
   "ratchet-aot-coverage-regressed": govCode("SC4235"),
-  "database-rls-multiple-permissive-policies": govCode("SC4236"),
   "ratchet-test-assertions-weakened": govCode("SC4236"),
+  "database-rls-missing-index": govCode("SC4109"),
+  "sql-unknown-table": govCode("SC4110"),
   "database-rls-policy-always-true": govCode("SC4237"),
+  "database-unindexed-foreign-key": govCode("SC4238"),
+  "database-rls-auth-initplan": govCode("SC4239"),
+  "database-rls-multiple-permissive-policies": govCode("SC4259"),
   "env-scattered-client-access": govCode("SC4246"),
   "client-cjs-default-import": govCode("SC4247"),
   "vite-env-dts-drift": govCode("SC4248"),
+  "sql-prepare-invalid": govCode("SC6029"),
+  "sql-prepare-cache-miss": govCode("SC6030"),
+  "sql-prepare-schema-drift": govCode("SC6031"),
+  "pii-unknown-field": govCode("SC6032"),
   "pii-invalid-path": govCode("SC6013"),
 };
 
@@ -1273,13 +1280,23 @@ export class LegacyArchiveCommand {}
   SC4231: `// tsconfig.json weakens "strict": true -> false or enables "skipLibCheck" regression against baseline`,
   SC4232: `// Modifying an already-committed historical SQL file migrations/0001_init.sql instead of appending 0002_*.sql`,
   SC4233: `// Adding a new @ts-expect-error, as unknown as T, or suppressDiagnostics escape hatch above the baseline count`,
-  SC4234: `// SQL foreign key orders.customer_id REFERENCES customers(id) without a covering btree index on (customer_id),
-// or widening a route response contract from Type.Object(...) to Type.Unknown() against the ratchet baseline.`,
-  SC4235: `// RLS policy calls auth.uid() per-row instead of (SELECT auth.uid()) initPlan wrapping,
-// or a previously static AOT route regresses to runtime schema fallback against the ratchet baseline.`,
-  SC4236: `// Table public.orders defines two overlapping PERMISSIVE SELECT policies for role authenticated,
-// or a test file deletes expect(...) assertions / adds test.skip(...) against the ratchet baseline.`,
+  SC4234: `// Widening a route, command, or job TypeBox schema from Type.Object(...) to Type.Unknown() against the ratchet baseline.`,
+  SC4235: `// A previously static AOT route regresses to runtime schema fallback or adds a trusted-json axiom against the ratchet baseline.`,
+  SC4236: `// A test file deletes expect(...) assertions or adds test.skip(...) against the ratchet baseline.`,
   SC4237: `CREATE POLICY "unsafe_all_write" ON public.orders FOR UPDATE TO authenticated USING (true) WITH CHECK (true);`,
+  SC4238: `// SQL foreign key orders.customer_id REFERENCES customers(id) without a covering btree index on (customer_id).`,
+  SC4239: `// RLS policy calls auth.uid() per-row instead of (SELECT auth.uid()) InitPlan wrapping.`,
+  SC4259: `// Table public.orders defines two overlapping PERMISSIVE SELECT policies for role authenticated.`,
+  SC3054: `@Get("/cases", { tags: ["cases.list", "cases.list"] })\nlistCases() { return []; }`,
+  SC3055: `const dynamicPolicy = { parse: "none" as const };\n@Post("/cases", { ...dynamicPolicy })\ncreateCase() { return { ok: true }; }`,
+  SC3056: `@Post("/cases", { parse: "raw" })\ncreateCase() { return { ok: true }; }`,
+  SC3057: `@Delete("/cases/:id", { allowDeleteBody: false })\ndeleteCase() { return { ok: true }; }`,
+  SC4008: `@Command({ name: "orders.route", branches: [{ when: "invalid selector", rpc: "" }] })\nexport class RouteOrderCommand {}`,
+  SC4009: `@Command({ name: "orders.route", branchesFallback: "command" })\nexport class RouteOrderFallbackCommand {}`,
+  SC4059: `@Get("/ping", { skipAspects: [{ name: "rateLimitAspect", reason: "" }] })\nping() { return { ok: true }; }`,
+  SC4060: `@Get("/ping", { skipAspects: [{ name: "nonExistentAspect", reason: "healthcheck" }] })\nping() { return { ok: true }; }`,
+  SC4109: `// RLS policy on public.invoices filters by owner_id without a leading B-tree index on (owner_id).\nCREATE POLICY "read_own" ON public.invoices FOR SELECT USING (owner_id = (SELECT auth.uid()));`,
+  SC4110: `// SQL references public.ghost_table which is absent from data-catalog.json.\nconst rows = await db.query("SELECT id FROM public.ghost_table");`,
   SC4246: `// src/web/components/Header.svelte reading import.meta.env directly instead of generated/client-env.ts
 const appChannel = import.meta.env.VITE_RELEASE_CHANNEL;`,
   SC4247: `// Client/Svelte module using a bare CJS default import that breaks ESM/Vite bundling
@@ -1288,6 +1305,14 @@ import qrcode from "qrcode";`,
   SC6013: `compilePiiRedactor({
   name: "redactOrder",
   fields: [{ path: "customer..email", strategy: "mask_email" }],
+});`,
+  SC6029: `// PostgreSQL PREPARE rejects query referencing missing column:\nconst q = "SELECT nope FROM public.users WHERE id = $1";`,
+  SC6030: `// SQL query modified without refreshing .supacloud/sql-prepare-cache.json:\nconst q = "SELECT id, phone FROM public.users WHERE id = $1";`,
+  SC6031: `// Current database schema hash differs from .supacloud/sql-prepare-cache.json schemaHash.`,
+  SC6032: `compilePiiRedactor({
+  name: "Order",
+  fields: [{ path: "missingField", strategy: "redact" }],
+  knownPaths: ["id", "email"],
 });`,
 };
 
@@ -1422,10 +1447,27 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4231") return "Restore strict TypeScript compilerOptions in tsconfig.json; do not weaken strictness flags below the committed baseline.";
   if (entry.code === "SC4232") return "Revert edits to already-committed historical SQL migration files and append a new forward migration file instead.";
   if (entry.code === "SC4233") return "Remove newly introduced type/lint/diagnostic suppression escape hatches and fix the underlying static contract violation.";
-  if (entry.code === "SC4234") return "Add a covering btree index on foreign-key columns referenced by RLS/joins (Splinter 0001), and do not widen existing route/job TypeBox schemas against the governance ratchet baseline.";
-  if (entry.code === "SC4235") return "Wrap auth.uid() / auth.jwt() / current_setting() calls in (SELECT ...) inside RLS USING/WITH CHECK expressions (Splinter 0003), and preserve static AOT schema coverage without adding manual trusted-json axioms.";
-  if (entry.code === "SC4236") return "Consolidate multiple permissive RLS policies for the same table/role/command into a single combined policy (Splinter 0006), and do not delete or skip existing test assertions against the ratchet baseline.";
+  if (entry.code === "SC4234") return "Restore the stricter route, command, or job TypeBox schema contract instead of widening it against the governance ratchet baseline.";
+  if (entry.code === "SC4235") return "Preserve static AOT schema coverage and remove newly introduced trusted-json axioms against the governance ratchet baseline.";
+  if (entry.code === "SC4236") return "Restore deleted expect(...) assertions and remove newly introduced test.skip/todo markers against the governance ratchet baseline.";
   if (entry.code === "SC4237") return "Replace unconditional USING (true) / WITH CHECK (true) RLS policies on mutating or private tables with tenant/principal predicates (Splinter 0024).";
+  if (entry.code === "SC4238") return "Add a covering btree index on foreign-key columns referenced by RLS or joins (Splinter 0001).";
+  if (entry.code === "SC4239") return "Wrap auth.uid() / auth.jwt() / current_setting() calls in (SELECT ...) inside RLS USING/WITH CHECK expressions (Splinter 0003).";
+  if (entry.code === "SC4259") return "Consolidate multiple permissive RLS policies for the same table, role, and command into a single combined policy (Splinter 0006).";
+  if (entry.code === "SC3054") return "Deduplicate values in route tags and invalidateTags string-literal arrays.";
+  if (entry.code === "SC3055") return "Declare route body policy properties (parse, allowDeleteBody, tags, invalidateTags) as static literals without spreads or computed keys.";
+  if (entry.code === "SC3056") return "Set route parse exclusively to the literal \"none\" or omit the property to keep the default parser.";
+  if (entry.code === "SC3057") return "Set allowDeleteBody to literal true only on HTTP DELETE routes that also declare an explicit body schema.";
+  if (entry.code === "SC4008") return "Declare @Command branches as distinct static equality objects ({ when, rpc, transaction, audit, idempotency, boundary }) without also setting a top-level rpc.";
+  if (entry.code === "SC4009") return "Set branchesFallback to \"reject\" or \"command\" only when @Command also declares at least one branch.";
+  if (entry.code === "SC4059") return "Declare skipAspects as a static array of { name, reason } literals with non-empty justification strings.";
+  if (entry.code === "SC4060") return "Remove obsolete skipAspects entries or verify the aspect name / role:<role> selector matches configured defaultAspects, aspectPolicies, fabrics, or requires.";
+  if (entry.code === "SC4109") return "Add a leading B-tree index covering the column referenced in the RLS USING predicate to prevent sequential scans.";
+  if (entry.code === "SC4110") return "Define the referenced table in ZModel and regenerate data-catalog.json, or correct the table name in the SQL query.";
+  if (entry.code === "SC6029") return "Fix the SQL syntax, table, or column mismatch rejected by PostgreSQL PREPARE.";
+  if (entry.code === "SC6030") return "Refresh .supacloud/sql-prepare-cache.json against local PGlite or PostgreSQL after adding or modifying static SQL queries.";
+  if (entry.code === "SC6031") return "Re-run live SQL PREPARE verification to refresh .supacloud/sql-prepare-cache.json after schema changes.";
+  if (entry.code === "SC6032") return "Reference only declared field paths present in knownPaths or the target contract schema when configuring compilePiiRedactor.";
   if (entry.code === "SC4246") return "Read public client configuration exclusively through generated/client-env.ts (readClientEnv / loadSupacloudRuntimeConfig) rather than scattered import.meta.env accesses.";
   if (entry.code === "SC4247") return "Use a named ESM import or namespace import (import * as pkg from \"...\") instead of a bare CommonJS default import in client/Svelte code.";
   if (entry.code === "SC4248") return "Regenerate generated/client-env.ts and generated/vite-env.d.ts via supacloud-compiler compile and commit the updated files.";

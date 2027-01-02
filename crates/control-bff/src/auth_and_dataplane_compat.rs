@@ -471,16 +471,287 @@ pub async fn post_internal_captcha_verify(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let is_internal = uri.path().contains("/internal/");
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
-        return resp;
+        if is_internal {
+            return resp;
+        }
+        // Public /captcha/verify also accepts a matching project publishable/anon API key.
+        let api_key = headers
+            .get("apikey")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("");
+        if api_key.is_empty() {
+            return resp;
+        }
+        let Some(project) =
+            crate::runtime_material::load_project_material(&state, &project_ref).await
+        else {
+            return resp;
+        };
+        let key_ok = [
+            project.anon_key.as_str(),
+            project.service_role_key.as_str(),
+            project.publishable_key.as_str(),
+            project.secret_key.as_str(),
+        ]
+        .iter()
+        .any(|cand| !cand.is_empty() && subtle::ConstantTimeEq::ct_eq(api_key.as_bytes(), cand.as_bytes()).unwrap_u8() == 1);
+        if !key_ok {
+            return resp;
+        }
     }
-    let token_present = body
+
+    let auth_cfg = if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            client
+                .query_opt(
+                    "SELECT COALESCE(config->'auth', '{}'::jsonb) FROM public.projects WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref],
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.get::<_, Value>(0))
+                .unwrap_or_else(|| json!({}))
+        } else {
+            json!({})
+        }
+    } else {
+        state
+            .mem
+            .lock()
+            .auth_configs
+            .get(&project_ref)
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
+
+    let enabled = auth_cfg
+        .get("security_captcha_enabled")
+        .and_then(Value::as_bool);
+    let provider = body
+        .get("provider")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            auth_cfg
+                .get("security_captcha_provider")
+                .and_then(Value::as_str)
+        })
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "hcaptcha".to_owned());
+
+    let token = body
         .get("token")
         .and_then(Value::as_str)
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    Json(json!({ "success": token_present, "project_ref": project_ref })).into_response()
+        .map(str::trim)
+        .unwrap_or("");
+    let remote_ip = body
+        .get("remote_ip")
+        .or_else(|| body.get("remoteip"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let expected_action = body
+        .get("expected_action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let is_geetest = provider == "geetest";
+    let geetest_lot = body.get("lot_number").and_then(Value::as_str).unwrap_or("").trim();
+    let geetest_out = body.get("captcha_output").and_then(Value::as_str).unwrap_or("").trim();
+    let geetest_pass = body.get("pass_token").and_then(Value::as_str).unwrap_or("").trim();
+    let geetest_gen = body.get("gen_time").and_then(Value::as_str).unwrap_or("").trim();
+    let missing_input = if is_geetest {
+        geetest_lot.is_empty()
+            || geetest_out.is_empty()
+            || geetest_pass.is_empty()
+            || geetest_gen.is_empty()
+    } else {
+        token.is_empty()
+    };
+    if missing_input {
+        return Json(json!({
+            "verified": false,
+            "success": false,
+            "provider": provider,
+            "project_ref": project_ref,
+            "score": Value::Null,
+            "action": Value::Null,
+            "hostname": Value::Null,
+            "challenge_ts": Value::Null,
+            "error_codes": ["missing-input-response"],
+        }))
+        .into_response();
+    }
+
+    let secret_candidates = [
+        format!("{provider}_secret_key"),
+        "secret_key".to_owned(),
+        "security_captcha_secret".to_owned(),
+    ];
+    let mut secret_opt = None;
+    for name in &secret_candidates {
+        if let Some(val) =
+            supacloud_auth_broker::tencent_sms::read_control_secret_plain(&*state, &project_ref, "captcha", name).await
+        {
+            if !val.trim().is_empty() {
+                secret_opt = Some(val);
+                break;
+            }
+        }
+    }
+
+    if provider == "local" || (enabled != Some(true) && secret_opt.is_none() && state.captcha_verify_url_override.is_none()) {
+        return Json(json!({
+            "verified": true,
+            "success": true,
+            "provider": provider,
+            "project_ref": project_ref,
+            "score": Value::Null,
+            "action": Value::Null,
+            "hostname": Value::Null,
+            "challenge_ts": Value::Null,
+            "error_codes": [],
+        }))
+        .into_response();
+    }
+
+    let Some(secret) = secret_opt else {
+        return json_error(
+            StatusCode::PRECONDITION_FAILED,
+            "CAPTCHA_SECRET_NOT_CONFIGURED",
+            format!("CAPTCHA provider '{provider}' is enabled but no secret key is configured"),
+        );
+    };
+
+    let endpoint = if let Some(ref ov) = state.captcha_verify_url_override {
+        ov.clone()
+    } else {
+        match provider.as_str() {
+            "turnstile" => "https://challenges.cloudflare.com/turnstile/v0/siteverify".to_owned(),
+            "hcaptcha" => "https://api.hcaptcha.com/siteverify".to_owned(),
+            "recaptcha" => "https://www.google.com/recaptcha/api/siteverify".to_owned(),
+            "geetest" => {
+                let captcha_id = body
+                    .get("captcha_id")
+                    .or_else(|| auth_cfg.get("security_captcha_site_key"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                format!(
+                    "https://gcaptcha4.geetest.com/validate?captcha_id={}",
+                    percent_encoding::utf8_percent_encode(
+                        captcha_id,
+                        percent_encoding::NON_ALPHANUMERIC
+                    )
+                )
+            }
+            other => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "UNSUPPORTED_CAPTCHA_PROVIDER",
+                    format!("Unsupported CAPTCHA provider '{other}'"),
+                );
+            }
+        }
+    };
+
+    let mut form_fields: Vec<(&str, String)> = Vec::new();
+    if is_geetest {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "CAPTCHA_SIGN_ERROR",
+                "Failed to initialize Geetest HMAC signer",
+            );
+        };
+        mac.update(geetest_lot.as_bytes());
+        let sign_token = hex::encode(mac.finalize().into_bytes());
+        form_fields.push(("lot_number", geetest_lot.to_owned()));
+        form_fields.push(("captcha_output", geetest_out.to_owned()));
+        form_fields.push(("pass_token", geetest_pass.to_owned()));
+        form_fields.push(("gen_time", geetest_gen.to_owned()));
+        form_fields.push(("sign_token", sign_token));
+    } else {
+        form_fields.push(("secret", secret));
+        form_fields.push(("response", token.to_owned()));
+        if let Some(ip) = remote_ip {
+            form_fields.push(("remoteip", ip.to_owned()));
+        }
+    }
+
+    let resp = match state
+        .http
+        .post(&endpoint)
+        .timeout(std::time::Duration::from_secs(5))
+        .form(&form_fields)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                "CAPTCHA_UPSTREAM_UNAVAILABLE",
+                format!("CAPTCHA verification upstream request failed: {err}"),
+            );
+        }
+    };
+    let status = resp.status();
+    let payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        return json_error(
+            StatusCode::BAD_GATEWAY,
+            "CAPTCHA_UPSTREAM_ERROR",
+            format!("CAPTCHA verification upstream returned HTTP {}", status.as_u16()),
+        );
+    }
+
+    let mut verified = if is_geetest {
+        payload.get("result").and_then(Value::as_str) == Some("success")
+    } else {
+        payload.get("success").and_then(Value::as_bool) == Some(true)
+    };
+    let action = payload.get("action").and_then(Value::as_str).map(str::to_owned);
+    let mut error_codes: Vec<String> = payload
+        .get("error-codes")
+        .or_else(|| payload.get("error_codes"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if verified {
+        if let Some(expected) = expected_action {
+            if action.as_deref() != Some(expected) {
+                verified = false;
+                error_codes.push("action-mismatch".to_owned());
+            }
+        }
+    }
+
+    Json(json!({
+        "verified": verified,
+        "success": verified,
+        "provider": provider,
+        "project_ref": project_ref,
+        "score": payload.get("score").cloned().unwrap_or(Value::Null),
+        "action": action,
+        "hostname": payload.get("hostname").cloned().unwrap_or(Value::Null),
+        "challenge_ts": payload.get("challenge_ts").cloned().unwrap_or(Value::Null),
+        "error_codes": error_codes,
+    }))
+    .into_response()
 }
 
 pub async fn oauth_client_item_handler(

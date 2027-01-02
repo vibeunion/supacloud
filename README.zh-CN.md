@@ -4,7 +4,7 @@
 
 **用 AI 构建类型明确的业务应用，把多个隔离项目稳定运行在自己掌控的基础设施上。**
 
-SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离（默认开启 `pgvector`）、零分叉多 Realm FerrisKey `v0.10.x` OIDC（`:3333`）、纯 Rust `pgoutput` Realtime（`Shapes` + `yrs` CRDT + `x-supacloud-min-lsn` 因果一致性读）、零中间件 `PeerMesh` + PG 19 CAS 多节点协同、纯 Rust `RMQTT 5.0` -> 分片 PGMQ 物联网桥接、Release Saga 原子发布、无 Header 自定义域名 Pingap 路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成（双模式 `publishAot: false | true`）、Metalama 2027.0 8 层 Fabric 切面、260 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）审查报告、6 项只读编译器 MCP 工具以及按变更范围收敛的验证闭环。
+SupaCloud 由自托管多项目纯 Rust 控制与数据平面（`30` 个纯 Rust Crates），以及可选的编译期应用工程层（`22` 个 TypeScript Packages）组成。平台侧负责每项目独立 PostgreSQL 19 隔离（默认开启 `pgvector`）、零分叉多 Realm FerrisKey `v0.10.x` OIDC（`:3333`）、纯 Rust `pgoutput` Realtime（`Shapes` + `yrs` CRDT + `x-supacloud-min-lsn` 因果一致性读）、零中间件 `PeerMesh` + PG 19 CAS 多节点协同、纯 Rust `RMQTT 5.0` -> 分片 PGMQ 物联网桥接、Release Saga 原子发布、无 Header 自定义域名 Pingap 路由、可观测性、升级与灾备恢复；应用层通过多核 Rust Oxc AST 引擎（`crates/app-compiler`）与 TypeScript 7.1 `contentMapper`（零落盘直引 `.zmodel`、`.linq`、`.logdef`、`.read.sql`、`.graphql`），为研发团队和 AI Agent 提供双层静态零 `eval` AOT 代码生成（双模式 `publishAot: false | true`）、Metalama 2027.0 8 层 Fabric 切面、277 项编译诊断（`SC1xxx`–`SC8xxx`）、`SC4255` B-tree 复合索引与 `EXPLAIN` 退化门禁、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）审查报告、6 项只读编译器 MCP 工具以及按变更范围收敛的验证闭环。
 
 [快速开始](#快速开始) · [选择运行边界](#选择运行边界) · [架构设计](#架构设计) · [文档导航](#文档导航)
 
@@ -121,6 +121,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 浏览器端 `@supacloud/js` 只使用匿名 key，严禁打入 `service_role` key。运行状态默认存放在 `.supacloud/`：原生 PostgreSQL 通过私有 `0700` Unix Domain Socket（`listen_addresses=''`）通信，Realtime 在 Rust 进程内零 FFI 运行，`/_studio` 提供本地管理界面，TypeScript/JS Edge Functions 由内嵌 `SCR1` BunJS + `@supacloud/host` Worker 执行，宿主机无需预装 `bun`。
 
+<a id="human-entrypoints"></a>
 <a id="人类入口"></a>
 ### 选择正确的命令行工具
 
@@ -139,7 +140,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supacloud/js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行 8 层 Metalama Fabric 编译期架构约束与 `260` 项诊断（`SC1xxx`–`SC8xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，采用对齐 `.NET PublishAot` 的双模式契约（默认 `publishAot: false` 运行 JSC FTL JIT `js-bundle`，`publishAot: true` 基于已核验 `bundle/index.aot.ts` 产出 100% 静态 `native-aot`，托管控制面支持 `"auto"` 配置态自动晋升，本地 CLI 另提供可选 `publishAot: "compatible"` / `explain-aot` 迁移诊断桥接）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[双模式 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
+常规查询与简单 CRUD 直接通过 `@supacloud/js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行 8 层 Metalama Fabric 编译期架构约束与 `277` 项诊断（`SC1xxx`–`SC8xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，采用对齐 `.NET PublishAot` 的双模式契约（默认 `publishAot: false` 运行 JSC FTL JIT `js-bundle`，`publishAot: true` 基于已核验 `bundle/index.aot.ts` 产出 100% 静态 `native-aot`，托管控制面支持 `"auto"` 配置态自动晋升，本地 CLI 另提供可选 `publishAot: "compatible"` / `explain-aot` 迁移诊断桥接）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[双模式 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
 
 ### 从请求到项目级隔离存储
 

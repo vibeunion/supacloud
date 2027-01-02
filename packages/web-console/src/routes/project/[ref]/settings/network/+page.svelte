@@ -11,10 +11,11 @@
   import { Globe, Loader2, Plus, Save, Shield, Trash2 } from "lucide-svelte";
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import type { FieldDefinition } from "@svadmin/core";
+  import { t } from "svelte-i18n";
 
   let allowedIps = $state<string[]>([]);
   let newIp = $state("");
-  let msg = $state<string | null>(null);
+  let msg = $state<{ tone: "info" | "danger"; text: string } | null>(null);
 
   const projectRef = $derived(page.params.ref);
   const queryClient = useQueryClient();
@@ -55,16 +56,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ allowed_address_ranges: ips }),
       });
-      if (!res.ok) throw new Error("保存失败");
+      if (!res.ok) throw new Error($t("Settings.network_save_failed"));
       return res.json();
     },
     onSuccess: () => {
-      msg = "✅ 网络限制已保存，Pingap 配置已更新";
+      msg = { tone: "info", text: $t("Settings.network_saved") };
       queryClient.invalidateQueries({ queryKey: ["network_restrictions", projectRef] });
       setTimeout(() => (msg = null), 4000);
     },
     onError: (err: unknown) => {
-      msg = `❌ ${err instanceof Error ? err.message : String(err)}`;
+      msg = { tone: "danger", text: err instanceof Error ? err.message : String(err) };
       setTimeout(() => (msg = null), 4000);
     },
   }));
@@ -91,41 +92,41 @@
 {#snippet ipEmpty()}
   <div class="flex flex-col items-center justify-center gap-2 py-12 text-muted-foreground">
     <Globe size={36} class="opacity-20" />
-    <p class="text-sm">无限制 — 所有 IP 均可访问</p>
-    <p class="text-xs">添加 IP 地址后，将仅允许白名单中的来源访问</p>
+    <p class="text-sm">{$t("Settings.network_empty_title")}</p>
+    <p class="text-xs">{$t("Settings.network_empty_desc")}</p>
   </div>
 {/snippet}
 
 <PagePattern
   kind="list"
-  title="网络限制"
-  description="通过 IP 白名单控制哪些来源可以访问你的项目 API"
+  title={$t("Settings.network_title")}
+  description={$t("Settings.network_desc")}
   state={isLoading ? "loading" : "ready"}
 >
   {#snippet actions()}
     <Button type="button" size="sm" onclick={saveRestrictions} disabled={saveMutation.isPending}>
       {#if saveMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
-      保存规则
+      {$t("Settings.network_save_rules")}
     </Button>
   {/snippet}
 
   {#if msg}
-    <FeedbackNotice tone={msg.startsWith("❌") ? "danger" : "info"} message={msg} />
+    <FeedbackNotice tone={msg.tone} message={msg.text} />
   {/if}
 
   <FeedbackNotice
     tone="info"
-    message="网络限制由 Pingap 网关策略执行。如果列表为空，则允许所有 IP 访问；支持 CIDR 格式（如 192.168.1.0/24）。"
+    message={$t("Settings.network_intro_notice")}
   />
 
-  <DataPanel title="添加 IP 地址">
+  <DataPanel title={$t("Settings.network_add_panel_title")}>
     <ProForm layout="inline" submitter={false} onFinish={addIp}>
       <div class="flex w-full items-end gap-2">
         <div class="flex-1">
-          <ProFormText name="cidr" bind:value={newIp} placeholder="192.168.1.0/24 或 10.0.0.1" />
+          <ProFormText name="cidr" bind:value={newIp} placeholder={$t("Settings.network_cidr_placeholder")} />
         </div>
         <Button type="submit" size="sm">
-          <Plus size={14} /> 添加
+          <Plus size={14} /> {$t("Settings.network_add_action")}
         </Button>
       </div>
     </ProForm>
@@ -138,7 +139,7 @@
     dataSource={ipRows}
     selectable={false}
     syncWithLocation={false}
-    title={`允许访问的 IP 地址 (${allowedIps.length})`}
+    title={$t("Settings.network_allowlist_title", { values: { count: allowedIps.length } })}
     pagination={false}
     columns={{ cidr: cidrCell }}
     rowActions={ipActions}
@@ -148,7 +149,7 @@
   {#if allowedIps.length > 0}
     <FeedbackNotice
       tone="warning"
-      message="注意：保存后只有上方列出的 IP 地址才能访问你的项目 API。请确保当前客户端 IP 在白名单中，否则将被锁定。"
+      message={$t("Settings.network_lockout_warning")}
     />
   {/if}
 </PagePattern>

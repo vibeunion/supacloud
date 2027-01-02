@@ -476,11 +476,12 @@ export function activate(context: VsCodeExtensionContext): void {
   context.subscriptions.push(output, diagnosticCollection);
 
   const extensionRoot = context.extensionPath ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const workspaceFolders = vscode.workspace.workspaceFolders?.length
+    ? vscode.workspace.workspaceFolders.map((wf) => wf.uri.fsPath)
+    : [process.cwd()];
   const cfg = vscode.workspace.getConfiguration("supacloud");
   const rootSubdir = cfg.get<string>("rootDir", "src");
-  const resolvedRoot = resolve(folder, rootSubdir);
-  const compilerBin = resolveCompilerBinary(extensionRoot, folder, cfg.get<string>("compilerPath", ""));
+  const configuredCompiler = cfg.get<string>("compilerPath", "");
 
   const toVsRange = (r: { start: { line: number; character: number }; end: { line: number; character: number } }) =>
     new vscode.Range(
@@ -490,7 +491,7 @@ export function activate(context: VsCodeExtensionContext): void {
 
   const latestLspDiagnostics = new Map<string, VsCodeDiagnosticItem[]>();
   const buildMigrationDiagnostics = (doc: VsCodeTextDocument | undefined): VsCodeDiagnosticItem[] => {
-    if (!doc || doc.languageId !== "typescript") return [];
+    if (!doc || (doc.languageId !== "typescript" && doc.languageId !== "typescriptreact")) return [];
     return findPlatformMigrationFixes(doc.getText()).map((fix) => {
       const diag = new vscode.Diagnostic(
         toVsRange(fix.range),
@@ -509,29 +510,76 @@ export function activate(context: VsCodeExtensionContext): void {
     diagnosticCollection.set(vscode.Uri.parse(uri), [...lspItems, ...migrationItems]);
   };
 
-  const bridge = new StdioLspBridge(
-    compilerBin,
-    existsSync(resolvedRoot) ? resolvedRoot : folder,
-    output,
-    (uri, diagnostics) => {
-      const mapped = diagnostics.map((d) => {
-        const severity = d.severity === 1
-          ? vscode.DiagnosticSeverity.Error
-          : vscode.DiagnosticSeverity.Warning;
-        const item = new vscode.Diagnostic(toVsRange(d.range), d.message, severity);
-        item.source = "supacloud";
-        if (d.code) item.code = d.code;
-        return item;
-      });
-      latestLspDiagnostics.set(uri, mapped);
-      refreshCombinedDiagnostics(uri);
+  const bridges = new Map<string, StdioLspBridge>();
+  const createBridgeForFolder = (folder: string): StdioLspBridge => {
+    const resolvedRoot = resolve(folder, rootSubdir);
+    const compilerBin = resolveCompilerBinary(extensionRoot, folder, configuredCompiler);
+    const instance = new StdioLspBridge(
+      compilerBin,
+      existsSync(resolvedRoot) ? resolvedRoot : folder,
+      output,
+      (uri, diagnostics) => {
+        const mapped = diagnostics.map((d) => {
+          const severity = d.severity === 1
+            ? vscode.DiagnosticSeverity.Error
+            : vscode.DiagnosticSeverity.Warning;
+          const item = new vscode.Diagnostic(toVsRange(d.range), d.message, severity);
+          item.source = "supacloud";
+          if (d.code) item.code = d.code;
+          return item;
+        });
+        latestLspDiagnostics.set(uri, mapped);
+        refreshCombinedDiagnostics(uri);
+      },
+    );
+    instance.start();
+    return instance;
+  };
+  for (const folder of workspaceFolders) {
+    bridges.set(folder, createBridgeForFolder(folder));
+  }
+  const resolveFolderForUri = (uri: string): string => {
+    let targetPath = "";
+    if (uri.startsWith("file://")) {
+      try {
+        targetPath = fileURLToPath(uri);
+      } catch {
+        targetPath = uri.slice("file://".length);
+      }
+    }
+    const matched = [...bridges.keys()]
+      .sort((a, b) => b.length - a.length)
+      .find((folder) => targetPath === folder || targetPath.startsWith(`${folder}/`) || targetPath.startsWith(`${folder}\\`));
+    return matched ?? workspaceFolders[0]!;
+  };
+  const bridgeForUri = (uri: string): StdioLspBridge => {
+    const folder = resolveFolderForUri(uri);
+    const existing = bridges.get(folder);
+    if (existing) return existing;
+    const created = createBridgeForFolder(folder);
+    bridges.set(folder, created);
+    return created;
+  };
+  const bridge: Pick<StdioLspBridge, "request" | "start" | "stop"> = {
+    request: (method, params, options) => bridgeForUri(options?.uri ?? "").request(method, params, options),
+    start: () => {
+      for (const b of bridges.values()) b.start();
     },
-  );
-  bridge.start();
+    stop: () => {
+      for (const b of bridges.values()) b.stop();
+    },
+  };
 
   const classifySupportedDoc = (doc: VsCodeTextDocument): { supported: boolean; languageId: string } => {
     const uri = doc.uri.toString();
     if (doc.languageId === "typescript") return { supported: true, languageId: "typescript" };
+    if (doc.languageId === "typescriptreact") return { supported: true, languageId: "typescriptreact" };
+    if (doc.languageId === "svelte" || uri.endsWith(".svelte")) {
+      return { supported: true, languageId: "svelte" };
+    }
+    if (doc.languageId === "graphql" || uri.endsWith(".graphql") || uri.endsWith(".gql")) {
+      return { supported: true, languageId: "graphql" };
+    }
     if (doc.languageId === "zmodel" || doc.languageId === "prisma" || uri.endsWith(".zmodel")) {
       return { supported: true, languageId: "zmodel" };
     }
@@ -543,8 +591,14 @@ export function activate(context: VsCodeExtensionContext): void {
 
   const tsAndZmodelSelector = [
     { language: "typescript" },
+    { language: "typescriptreact" },
+    { language: "svelte" },
     { language: "zmodel" },
+    { language: "graphql" },
     { pattern: "**/*.zmodel" },
+    { pattern: "**/*.graphql" },
+    { pattern: "**/*.gql" },
+    { pattern: "**/*.svelte" },
     { pattern: "**/*.read.sql" },
   ] as const;
 
@@ -552,14 +606,14 @@ export function activate(context: VsCodeExtensionContext): void {
     const info = classifySupportedDoc(doc);
     if (info.supported) {
       const uri = doc.uri.toString();
-      bridge.didOpenDocument(uri, info.languageId, doc.getText());
+      bridgeForUri(uri).didOpenDocument(uri, info.languageId, doc.getText());
       refreshCombinedDiagnostics(uri, doc);
     }
   }
 
   const requestForDoc = async <T>(method: string, uri: string, params: Record<string, unknown>): Promise<T | null> => {
     try {
-      return (await bridge.request(method, params, { uri })) as T | null;
+      return (await bridgeForUri(uri).request(method, params, { uri })) as T | null;
     } catch (err) {
       if (isCancelledLspError(err)) return null;
       throw err;
@@ -573,7 +627,7 @@ export function activate(context: VsCodeExtensionContext): void {
         if (!info.supported) return;
         const uri = doc.uri.toString();
         latestLspDiagnostics.delete(uri);
-        bridge.didCloseDocument(uri);
+        bridgeForUri(uri).didCloseDocument(uri);
       }),
     );
   }
@@ -584,20 +638,21 @@ export function activate(context: VsCodeExtensionContext): void {
       const info = classifySupportedDoc(doc);
       if (!info.supported) return;
       const uri = doc.uri.toString();
-      bridge.didOpenDocument(uri, info.languageId, doc.getText());
+      bridgeForUri(uri).didOpenDocument(uri, info.languageId, doc.getText());
       refreshCombinedDiagnostics(uri, doc);
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
       const info = classifySupportedDoc(event.document);
       if (!info.supported) return;
       const uri = event.document.uri.toString();
-      bridge.scheduleDocumentChange(uri, info.languageId, event.document.getText());
+      bridgeForUri(uri).scheduleDocumentChange(uri, info.languageId, event.document.getText());
       refreshCombinedDiagnostics(uri, event.document);
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const info = classifySupportedDoc(doc);
       if (!info.supported) return;
-      bridge.didSaveDocument(doc.uri.toString());
+      const uri = doc.uri.toString();
+      bridgeForUri(uri).didSaveDocument(uri);
     }),
     vscode.languages.registerCodeLensProvider(
       { language: "typescript" },

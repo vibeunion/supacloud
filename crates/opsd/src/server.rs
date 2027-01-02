@@ -60,6 +60,13 @@ pub const OPSD_ROUTES: &[&str] = &[
     "POST /v1/ops/privileged-helpers/cleanup-failed-units",
     "POST /v1/ops/postrust/binary-sha256",
     "POST /v1/ops/postrust/attest",
+    "GET /v1/ops/backups",
+    "POST /v1/ops/backups",
+    "POST /v1/ops/backups/restore",
+    "GET /v1/projects/:ref/backups/logical",
+    "POST /v1/projects/:ref/backups/logical",
+    "GET /v1/projects/:ref/backups/logical/:backup_id",
+    "POST /v1/projects/:ref/backups/logical/restore",
 ];
 
 pub struct OpsdAppState {
@@ -520,6 +527,28 @@ pub fn build_opsd_router_with_cluster_publisher(
         .route(
             "/v1/ops/postrust/attest",
             post(runtime_routes::ops_postrust_attest),
+        )
+        .route(
+            "/v1/ops/backups",
+            get(crate::platform_backup_routes::ops_list_backups)
+                .post(crate::platform_backup_routes::ops_create_backup),
+        )
+        .route(
+            "/v1/ops/backups/restore",
+            post(crate::platform_backup_routes::ops_restore_backup),
+        )
+        .route(
+            "/v1/projects/{ref}/backups/logical",
+            get(crate::platform_backup_routes::project_list_logical_backups)
+                .post(crate::platform_backup_routes::project_create_logical_backup),
+        )
+        .route(
+            "/v1/projects/{ref}/backups/logical/{backup_id}",
+            get(crate::platform_backup_routes::project_get_logical_backup),
+        )
+        .route(
+            "/v1/projects/{ref}/backups/logical/restore",
+            post(crate::platform_backup_routes::project_restore_logical_backup),
         )
         .layer(axum::Extension(cluster_publisher))
         .layer(TraceLayer::new_for_http())

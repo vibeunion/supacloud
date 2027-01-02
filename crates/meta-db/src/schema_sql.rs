@@ -752,7 +752,7 @@ CREATE TABLE IF NOT EXISTS project_control_secrets (
   project_ref VARCHAR(20) NOT NULL REFERENCES projects(ref) ON DELETE CASCADE,
   scope VARCHAR(24) NOT NULL
     CONSTRAINT project_control_secrets_scope_check
-    CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret')),
+    CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret', 'oauth-provider', 'storage-s3')),
   name VARCHAR(128) NOT NULL,
   value_encrypted TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -1155,6 +1155,15 @@ BEGIN
     CREATE TRIGGER audit_logs_append_only
       BEFORE UPDATE OR DELETE ON audit_logs
       FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
+  END IF;
+  -- Ensure existing control-plane databases accept oauth-provider and storage-s3 scopes
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'project_control_secrets'
+  ) THEN
+    ALTER TABLE public.project_control_secrets DROP CONSTRAINT IF EXISTS project_control_secrets_scope_check;
+    ALTER TABLE public.project_control_secrets ADD CONSTRAINT project_control_secrets_scope_check
+      CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret', 'oauth-provider', 'storage-s3'));
   END IF;
   -- Reference configured authority constant cleanly so PL/pgSQL helper stays parity-aligned
   PERFORM __AUTH_AUTHORITY_CONSTANT__::text;

@@ -3,8 +3,8 @@
   import { Loader2, Upload } from "lucide-svelte";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
-  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
   import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import MonacoEditor from "$lib/components/MonacoEditor.svelte";
   import { FUNCTION_TEMPLATES } from "$lib/function-templates";
 
   let {
@@ -47,10 +47,12 @@
       <span class="text-xs font-medium text-muted-foreground">{$t("Functions.slug_label")}</span>
       <Input type="text" bind:value={newSlug} placeholder="hello-world" class="font-mono text-xs" />
     </label>
-    <label class="block space-y-1">
+    <div class="space-y-1">
       <span class="text-xs font-medium text-muted-foreground">{$t("Functions.code_label")}</span>
-      <Textarea bind:value={newCode} rows={12} spellcheck={false} class="font-mono text-xs leading-5" />
-    </label>
+      <div class="h-64 overflow-hidden rounded-md border bg-background">
+        <MonacoEditor bind:value={newCode} language="typescript" />
+      </div>
+    </div>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-xs text-muted-foreground">
         {$t("Functions.deploy_target")} <code class="rounded bg-muted px-1 text-xs">/functions/v1/{newSlug || "slug"}</code>

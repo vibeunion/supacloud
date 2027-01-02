@@ -4,6 +4,7 @@
   import { page } from "$app/state";
   import { Loader2, CheckCircle2, XCircle, Clock, GitCommit, RefreshCw } from "lucide-svelte";
   import { createQuery } from "@tanstack/svelte-query";
+  import { t } from "svelte-i18n";
 
   const projectRef = $derived(page.params.ref);
   const deployId = $derived(page.url.pathname.split("/hosting/")[1]?.split("/")[0] || "");
@@ -35,10 +36,10 @@
 
 
 
-  function triggerLabel(t: string): string {
-    if (t === "webhook") return "🔗 Webhook";
-    if (t === "ci") return "🤖 CI/CD";
-    return "👤 手动";
+  function triggerLabel(trigger: string): string {
+    if (trigger === "webhook") return "Webhook";
+    if (trigger === "ci") return "CI/CD";
+    return $t("Hosting.records_trigger_manual");
   }
 
   function fmtDuration(ms?: number): string {
@@ -52,18 +53,18 @@
 <div class="space-y-4 max-w-3xl">
   <div class="flex items-center justify-between">
     <div>
-      <h2 class="text-lg font-bold">部署记录</h2>
+      <h2 class="text-lg font-bold">{$t("Hosting.records_title")}</h2>
       <p class="text-xs text-muted-foreground">ID: {deployId}</p>
     </div>
     <button onclick={() => recordsQuery.refetch()} disabled={recordsQuery.isFetching} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50">
-      <RefreshCw size={12} /> 刷新
+      <RefreshCw size={12} /> {$t("Hosting.refresh")}
     </button>
   </div>
 
   {#if isLoading}
     <div class="flex items-center justify-center py-16"><Loader2 size={24} class="animate-spin text-primary opacity-50" /></div>
   {:else if records.length === 0}
-    <div class="p-8 text-center text-muted-foreground text-xs">暂无部署记录</div>
+    <div class="p-8 text-center text-muted-foreground text-xs">{$t("Hosting.records_empty")}</div>
   {:else}
     <div class="space-y-2">
       {#each records as rec}
@@ -75,7 +76,7 @@
           </div>
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 mb-1">
-              <span class="text-xs font-bold">{rec.status === 'success' ? '部署成功' : rec.status === 'failed' ? '部署失败' : rec.status === 'building' ? '构建中...' : '等待中'}</span>
+              <span class="text-xs font-bold">{rec.status === 'success' ? $t("Hosting.records_status_success") : rec.status === 'failed' ? $t("Hosting.records_status_failed") : rec.status === 'building' ? $t("Hosting.records_status_building") : $t("Hosting.records_status_pending")}</span>
               <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-muted text-muted-foreground">{triggerLabel(rec.triggered_by)}</span>
             </div>
             {#if rec.commit_sha}
@@ -88,7 +89,7 @@
             {/if}
             <div class="flex items-center gap-3 text-[10px] text-muted-foreground mt-1">
               <span class="flex items-center gap-1"><Clock size={10} /> {rec.started_at}</span>
-              {#if rec.duration}<span>耗时: {fmtDuration(rec.duration)}</span>{/if}
+              {#if rec.duration}<span>{$t("Hosting.records_duration")}: {fmtDuration(rec.duration)}</span>{/if}
             </div>
           </div>
         </div>

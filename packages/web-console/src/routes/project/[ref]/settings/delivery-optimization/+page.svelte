@@ -11,6 +11,7 @@
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { Loader2, Save } from "lucide-svelte";
   import { toast } from "svelte-sonner";
+  import { t } from "svelte-i18n";
 
   type CacheMode = "disabled" | "public_versioned" | "public";
 
@@ -61,7 +62,7 @@
       return data;
     },
     onSuccess: () => {
-      toast.success("交付优化策略已保存，静态网关路由正在刷新");
+      toast.success($t("Settings.delivery_saved"));
       queryClient.invalidateQueries({ queryKey: ["delivery-optimization", projectRef] });
     },
     onError: (error: unknown) => toast.error(error instanceof Error ? error.message : String(error)),
@@ -71,50 +72,50 @@
 <PagePattern
   kind="form"
   width="wide"
-  title="交付优化"
-  description="使用平台级压缩与静态缓存降低源站负载。"
+  title={$t("Settings.delivery_title")}
+  description={$t("Settings.delivery_desc")}
   state={policyQuery.isPending ? "loading" : policyQuery.error ? "error" : "ready"}
   stateDescription={policyQuery.error?.message}
 >
   {#snippet actions()}
     <Button type="button" size="sm" disabled={saveMutation.isPending || policyQuery.isPending} onclick={() => saveMutation.mutate()}>
       {#if saveMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
-      保存策略
+      {$t("Settings.delivery_save")}
     </Button>
   {/snippet}
 
   <div class="grid gap-4 lg:grid-cols-2">
-    <DataPanel title="交付档案">
+    <DataPanel title={$t("Settings.delivery_profile_title")}>
       <p class="text-xs text-muted-foreground">
-        平台根据项目部署类型自动区分 API、静态前端与 SSR。API 和 SSR 动态响应不会进入这项静态资源缓存，仅影响公开静态资源。
+        {$t("Settings.delivery_profile_desc")}
       </p>
     </DataPanel>
-    <DataPanel title="安全默认值">
+    <DataPanel title={$t("Settings.delivery_defaults_title")}>
       <p class="text-xs text-muted-foreground">
-        压缩始终启用；平台不会自动重写 HTML、JavaScript 或认证响应。仅对公开 GET/HEAD 静态资源启用缓存。
+        {$t("Settings.delivery_defaults_desc")}
       </p>
     </DataPanel>
   </div>
 
-  <DataPanel title="缓存策略与有效期">
+  <DataPanel title={$t("Settings.delivery_cache_title")}>
     <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => saveMutation.mutate()}>
       <ProFormSelect
         name="cache_mode"
-        label="缓存模式"
+        label={$t("Settings.delivery_cache_mode")}
         value={cacheMode}
         onchange={(next) => {
           if (next === "disabled" || next === "public_versioned" || next === "public") cacheMode = next;
         }}
         options={[
-          { value: "disabled", label: "关闭共享缓存" },
-          { value: "public_versioned", label: "仅版本化资源" },
-          { value: "public", label: "公开资源" },
+          { value: "disabled", label: $t("Settings.delivery_mode_disabled") },
+          { value: "public_versioned", label: $t("Settings.delivery_mode_versioned") },
+          { value: "public", label: $t("Settings.delivery_mode_public") },
         ]}
         colProps={{ span: 8 }}
       />
       <ProFormDigit
         name="cache_ttl_seconds"
-        label="缓存 TTL（秒）"
+        label={$t("Settings.delivery_cache_ttl")}
         value={cacheTtl}
         onchange={(next) => { if (next !== null) cacheTtl = next; }}
         min={0}
@@ -123,7 +124,7 @@
       />
       <ProFormDigit
         name="stale_while_revalidate_seconds"
-        label="Stale-While-Revalidate（秒）"
+        label={$t("Settings.delivery_swr_label")}
         value={staleSeconds}
         onchange={(next) => { if (next !== null) staleSeconds = next; }}
         min={0}
@@ -135,6 +136,6 @@
 
   <FeedbackNotice
     tone="info"
-    message="当前策略会驱动 SupaCloud 管理的 Pingap 静态资源缓存，缓存响应会返回标准 Cache-Status 标头。"
+    message={$t("Settings.delivery_footer_notice")}
   />
 </PagePattern>

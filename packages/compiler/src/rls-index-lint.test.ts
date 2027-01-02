@@ -50,7 +50,7 @@ CREATE POLICY "invoices_tenant_owner_select" ON "public"."invoices"
   expect(diagnostics[0]?.message).toContain("owner_id");
   expect(diagnostics[1]?.message).toContain("tenant_id");
   expect(diagnostics[0]?.suggestion).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_invoices_owner_id_rls"');
-  expect(diagnostics[0]?.errorCode).toBe("SC4101");
+  expect(diagnostics[0]?.errorCode).toBe("SC4109");
 });
 
 test("lintRlsIndexes respects explicit CREATE INDEX SQL statements and ignores INSERT WITH CHECK-only predicates", () => {
@@ -85,7 +85,7 @@ test("extractPredicateColumnsFromRlsExpr handles multi-level nested EXISTS with 
   expect(cols).toEqual(["id", "tenant_id"]);
 });
 
-test("runDeepGovernance projects ZModel policies into SC4101 and respects migration CREATE INDEX", async () => {
+test("runDeepGovernance projects ZModel policies into SC4109 and respects migration CREATE INDEX", async () => {
   const root = await mkdtemp(join(tmpdir(), "deep-gov-sc4101-"));
   try {
     await mkdir(join(root, "src"), { recursive: true });
@@ -122,7 +122,7 @@ model Ticket {
         zmodel: "zenstack/schema.zmodel",
       },
     });
-    const sc4101Before = beforeIndex.filter((d) => d.errorCode === "SC4101");
+    const sc4101Before = beforeIndex.filter((d) => d.errorCode === "SC4109");
     expect(sc4101Before.map((d) => d.message)).toEqual([
       expect.stringContaining('"owner_id"'),
       expect.stringContaining('"tenant_id"'),
@@ -142,7 +142,7 @@ model Ticket {
         zmodel: "zenstack/schema.zmodel",
       },
     });
-    const sc4101After = afterIndex.filter((d) => d.errorCode === "SC4101");
+    const sc4101After = afterIndex.filter((d) => d.errorCode === "SC4109");
     expect(sc4101After).toHaveLength(1);
     expect(sc4101After[0]?.message).toContain('"owner_id"');
   } finally {
@@ -255,7 +255,7 @@ test("SQL AST parsing handles -- inside string literals, $$ dollar-quoted bodies
       USING (note <> 'foo -- bar' AND owner_id = auth.uid()::text);
   `;
   const splinterDashDiags = lintSplinterRules({ policySql: unwrappedAfterDashSql });
-  expect(splinterDashDiags.some((d) => d.errorCode === "SC4235")).toBe(true);
+  expect(splinterDashDiags.some((d) => d.errorCode === "SC4239")).toBe(true);
 
   // 2. `$$...$$` dollar-quoted functions containing semicolons and fake CREATE POLICY text before real policies
   const dollarQuotedMigration = `
@@ -272,7 +272,7 @@ test("SQL AST parsing handles -- inside string literals, $$ dollar-quoted bodies
       USING (lower(email) = (SELECT (auth.jwt() ->> 'email')) AND note <> $$line -- still string$$);
   `;
 
-  // 3. Expression index `lower(email)` covers `email`, while `note` remains unindexed (only 1 SC4101 on `note`)
+  // 3. Expression index `lower(email)` covers `email`, while `note` remains unindexed (only 1 SC4109 on `note`)
   const indexDiags = lintRlsIndexes({
     models: [
       {

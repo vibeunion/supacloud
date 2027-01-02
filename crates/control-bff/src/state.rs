@@ -180,6 +180,7 @@ pub struct ControlBffState {
     pub gateway_admin_url: String,
     pub gateway_admin_token: Option<String>,
     pub tencent_sms_endpoint: String,
+    pub captcha_verify_url_override: Option<String>,
     pub wechat_api_base: String,
     pub wechat_open_base: String,
     pub auth_runtime_owner_ref: Option<String>,
@@ -268,6 +269,10 @@ impl ControlBffState {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
+            captcha_verify_url_override: std::env::var("SUPACLOUD_CAPTCHA_VERIFY_URL_OVERRIDE")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_owned())
+                .filter(|v| !v.is_empty()),
             wechat_api_base: std::env::var(supacloud_auth_broker::wechat::WECHAT_API_BASE_ENV)
                 .ok()
                 .map(|v| v.trim().trim_end_matches('/').to_owned())

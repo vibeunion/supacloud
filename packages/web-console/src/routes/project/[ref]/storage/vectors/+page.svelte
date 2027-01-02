@@ -13,6 +13,7 @@
   import { apiClient } from "$lib/api";
   import { Braces, Plus, Search, Trash2 } from "lucide-svelte";
   import { toast } from "svelte-sonner";
+  import { t } from "svelte-i18n";
   import { onMount } from "svelte";
   import type { FieldDefinition } from "@svadmin/core";
 
@@ -73,7 +74,7 @@
       }
       await loadIndexes();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "加载 Vector Buckets 失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_load_buckets_failed"));
     } finally {
       loading = false;
     }
@@ -101,20 +102,20 @@
       selectedBucket = newBucketName.trim();
       newBucketName = "";
       await loadBuckets();
-      toast.success("Vector Bucket 已创建");
+      toast.success($t("Storage.vectors_bucket_created"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "创建失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_create_failed"));
     }
   }
 
   async function deleteBucket(name: string) {
-    if (!confirm(`删除 Vector Bucket “${name}”？桶中存在索引时将拒绝删除。`)) return;
+    if (!confirm($t("Storage.vectors_delete_bucket_confirm", { values: { name } }))) return;
     try {
       await vectorRequest("DeleteVectorBucket", { vectorBucketName: name });
       await loadBuckets();
-      toast.success("Vector Bucket 已删除");
+      toast.success($t("Storage.vectors_bucket_deleted"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_delete_failed"));
     }
   }
 
@@ -131,20 +132,20 @@
       selectedIndex = newIndexName.trim();
       newIndexName = "";
       await loadIndexes();
-      toast.success("Vector Index 已创建");
+      toast.success($t("Storage.vectors_index_created"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "创建索引失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_create_index_failed"));
     }
   }
 
   async function deleteIndex(name: string) {
-    if (!confirm(`删除 Vector Index “${name}”及其中全部向量？`)) return;
+    if (!confirm($t("Storage.vectors_delete_index_confirm", { values: { name } }))) return;
     try {
       await vectorRequest("DeleteIndex", { vectorBucketName: selectedBucket, indexName: name });
       await loadIndexes();
-      toast.success("Vector Index 已删除");
+      toast.success($t("Storage.vectors_index_deleted"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除索引失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_delete_index_failed"));
     }
   }
 
@@ -153,7 +154,7 @@
     try {
       const values = JSON.parse(queryVectorText) as unknown;
       if (!Array.isArray(values) || values.some((value) => typeof value !== "number")) {
-        throw new Error("查询向量必须是数字数组");
+        throw new Error($t("Storage.vectors_invalid_array"));
       }
       queryResult = await vectorRequest<QueryResult>("QueryVectors", {
         vectorBucketName: selectedBucket,
@@ -164,7 +165,7 @@
         returnMetadata: true,
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "查询失败");
+      toast.error(error instanceof Error ? error.message : $t("Storage.vectors_query_failed"));
     }
   }
 
@@ -184,23 +185,23 @@
 {/snippet}
 
 {#snippet indexActions({ record }: { record: Record<string, unknown>; id: string | number })}
-  <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteIndex(String(record.indexName ?? ""))} title="删除索引">
+  <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteIndex(String(record.indexName ?? ""))} title={$t("Storage.vectors_delete_index")}>
     <Trash2 size={14} class="text-destructive" />
   </Button>
 {/snippet}
 
 {#snippet indexEmpty()}
-  <p class="p-6 text-center text-sm text-muted-foreground">请选择桶并创建索引</p>
+  <p class="p-6 text-center text-sm text-muted-foreground">{$t("Storage.vectors_select_bucket_prompt")}</p>
 {/snippet}
 
 <PagePattern
   kind="list"
   title="Vector Buckets"
-  description="Supabase Storage Vectors 兼容的向量桶、索引与相似度查询。"
+  description={$t("Storage.vectors_desc")}
 >
   {#snippet actions()}
     <Button variant="outline" size="sm" href={resolve("/project/[ref]/storage", { ref: projectRef })}>
-      返回文件存储
+      {$t("Storage.vectors_back_to_storage")}
     </Button>
   {/snippet}
 
@@ -209,13 +210,13 @@
       <ProForm submitter={false} onFinish={() => void createBucket()}>
         <ProFormText name="bucket" bind:value={newBucketName} placeholder="embeddings" />
         <Button type="submit" size="sm" class="mt-2 w-full" disabled={!newBucketName.trim()}>
-          <Plus size={14} /> 创建 Vector Bucket
+          <Plus size={14} /> {$t("Storage.vectors_create_bucket")}
         </Button>
       </ProForm>
 
       <div class="mt-4 space-y-1">
         {#if buckets.length === 0 && !loading}
-          <p class="p-3 text-center text-xs text-muted-foreground">暂无 Vector Bucket</p>
+          <p class="p-3 text-center text-xs text-muted-foreground">{$t("Storage.vectors_no_buckets")}</p>
         {/if}
         {#each buckets as bucket (bucket.vectorBucketName)}
           <div class="group flex items-center rounded-lg {selectedBucket === bucket.vectorBucketName ? 'bg-primary/10 text-primary' : 'hover:bg-muted'}">
@@ -226,7 +227,7 @@
             >
               {bucket.vectorBucketName}
             </button>
-            <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteBucket(bucket.vectorBucketName)} title="删除桶">
+            <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteBucket(bucket.vectorBucketName)} title={$t("Storage.vectors_delete_bucket")}>
               <Trash2 size={13} class="text-destructive" />
             </Button>
           </div>
@@ -237,10 +238,10 @@
     <div class="space-y-5">
       <DataPanel title={`Indexes ${selectedBucket ? `/ ${selectedBucket}` : ""}`}>
         <ProForm grid={true} rowProps={{ gutter: 12 }} submitter={false} onFinish={() => void createIndex()}>
-          <ProFormText name="indexName" label="索引名" bind:value={newIndexName} placeholder="documents-openai" colProps={{ span: 9 }} />
+          <ProFormText name="indexName" label={$t("Storage.vectors_index_name")} bind:value={newIndexName} placeholder="documents-openai" colProps={{ span: 9 }} />
           <ProFormDigit
             name="dimension"
-            label="维度"
+            label={$t("Storage.vectors_dimension")}
             value={newIndexDimension}
             onchange={(next) => { if (next !== null) newIndexDimension = next; }}
             min={1}
@@ -249,7 +250,7 @@
           />
           <ProFormSelect
             name="metric"
-            label="距离度量"
+            label={$t("Storage.vectors_metric")}
             value={newIndexMetric}
             onchange={(next) => { newIndexMetric = next === "euclidean" ? "euclidean" : "cosine"; }}
             options={[
@@ -259,7 +260,7 @@
             colProps={{ span: 6 }}
           />
           <div class="col-span-4 flex items-end pb-1">
-            <Button type="submit" size="sm" class="w-full" disabled={!selectedBucket || !newIndexName.trim()}>创建索引</Button>
+            <Button type="submit" size="sm" class="w-full" disabled={!selectedBucket || !newIndexName.trim()}>{$t("Storage.vectors_create_index")}</Button>
           </div>
         </ProForm>
 
@@ -282,7 +283,7 @@
 
       <DataPanel title="Query Vectors">
         <ProForm grid={true} rowProps={{ gutter: 12 }} submitter={false} onFinish={() => void queryVectors()}>
-          <ProFormTextArea name="vector" label="查询向量 (JSON)" bind:value={queryVectorText} rows={3} placeholder="[0.1, 0.2, 0.3]" colProps={{ span: 16 }} />
+          <ProFormTextArea name="vector" label={$t("Storage.vectors_query_vector_label")} bind:value={queryVectorText} rows={3} placeholder="[0.1, 0.2, 0.3]" colProps={{ span: 16 }} />
           <ProFormDigit
             name="topK"
             label="Top K"
@@ -294,7 +295,7 @@
           />
           <div class="col-span-4 flex items-end pb-1">
             <Button type="submit" size="sm" class="w-full" disabled={!selectedIndex}>
-              <Search size={14} /> 查询
+              <Search size={14} /> {$t("Storage.vectors_query_action")}
             </Button>
           </div>
         </ProForm>

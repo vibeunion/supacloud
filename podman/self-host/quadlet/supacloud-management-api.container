@@ -22,7 +22,7 @@ Volume=/etc/supacloud/.legacy-secrets-migration.env:/run/secrets/supacloud-legac
 Volume=/etc/supacloud/realtime.env:/etc/supacloud/realtime.env:ro,z
 PublishPort=127.0.0.1:9090:9090
 
-HealthCmd=bun -e "fetch('http://127.0.0.1:9090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HealthCmd=python3 -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9090/health',timeout=2).status==200 else 1)"
 HealthInterval=5s
 HealthTimeout=3s
 HealthRetries=12

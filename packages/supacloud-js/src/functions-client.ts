@@ -44,10 +44,13 @@ export class FunctionsHttpError extends FunctionsError {
 
 export type FunctionInvokeMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
+export type FunctionResponseType = "json" | "text" | "arrayBuffer" | "blob" | "stream";
+
 export interface FunctionInvokeOptions {
   headers?: Record<string, string>;
   method?: FunctionInvokeMethod;
   region?: string;
+  responseType?: FunctionResponseType;
   body?:
     | string
     | Record<string, unknown>
@@ -109,111 +112,138 @@ export class SupaCloudFunctionsInvokeClient {
     };
   }
 
+  private async executeRequest(
+    functionName: string,
+    options: FunctionInvokeOptions,
+  ): Promise<
+    | { ok: true; response: Response }
+    | { ok: false; error: FunctionsError; response?: Response }
+  > {
+    throwIfAborted(options.signal);
+    const dynamicHeaders = this.getAuthHeaders ? await this.getAuthHeaders() : {};
+    const headerBag = new MiniProgramHeaders(this.baseHeaders);
+    for (const [k, v] of Object.entries(dynamicHeaders)) {
+      headerBag.set(k, v);
+    }
+    const region = options.region ?? this.defaultRegion;
+    if (region && region !== "any") {
+      headerBag.set("x-region", region);
+    }
+    if (options.headers) {
+      for (const [k, v] of Object.entries(options.headers)) {
+        headerBag.set(k, v);
+      }
+    }
+
+    let body: BodyInit | undefined;
+    const rawBody = options.body;
+    if (rawBody !== undefined) {
+      if (typeof rawBody === "string") {
+        if (!headerBag.has("content-type")) {
+          headerBag.set("content-type", "text/plain");
+        }
+        body = rawBody;
+      } else if (isBinaryOrStreamBody(rawBody)) {
+        if (
+          (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) &&
+          !headerBag.has("content-type")
+        ) {
+          headerBag.set("content-type", "application/octet-stream");
+        }
+        body = rawBody as BodyInit;
+      } else {
+        if (!headerBag.has("content-type")) {
+          headerBag.set("content-type", "application/json");
+        }
+        body = JSON.stringify(rawBody);
+      }
+    }
+
+    const targetUrl = `${this.baseUrl}/${functionName.replace(/^\/+/, "")}`;
+    const method = options.method ?? "POST";
+    const plainHeaders: Record<string, string> = headerBag.toRecord();
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(targetUrl, {
+        method,
+        headers: plainHeaders,
+        ...(body !== undefined && method !== "GET" ? { body } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (fetchErr) {
+      return { ok: false, error: new FunctionsFetchError(fetchErr) };
+    }
+
+    const isRelayError = response.headers.get("x-relay-error");
+    if (isRelayError && isRelayError === "true") {
+      return { ok: false, error: new FunctionsRelayError(response), response };
+    }
+
+    if (!response.ok) {
+      return { ok: false, error: new FunctionsHttpError(response), response };
+    }
+
+    return { ok: true, response };
+  }
+
   async invoke<T = unknown>(
     functionName: string,
     options: FunctionInvokeOptions = {},
   ): Promise<FunctionsResponse<T>> {
     try {
-      throwIfAborted(options.signal);
-      const dynamicHeaders = this.getAuthHeaders ? await this.getAuthHeaders() : {};
-      const headerBag = new MiniProgramHeaders(this.baseHeaders);
-      for (const [k, v] of Object.entries(dynamicHeaders)) {
-        headerBag.set(k, v);
-      }
-      const region = options.region ?? this.defaultRegion;
-      if (region && region !== "any") {
-        headerBag.set("x-region", region);
-      }
-      if (options.headers) {
-        for (const [k, v] of Object.entries(options.headers)) {
-          headerBag.set(k, v);
-        }
-      }
-
-      let body: BodyInit | undefined;
-      const rawBody = options.body;
-      if (rawBody !== undefined) {
-        if (typeof rawBody === "string") {
-          if (!headerBag.has("content-type")) {
-            headerBag.set("content-type", "text/plain");
-          }
-          body = rawBody;
-        } else if (isBinaryOrStreamBody(rawBody)) {
-          if (
-            (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) &&
-            !headerBag.has("content-type")
-          ) {
-            headerBag.set("content-type", "application/octet-stream");
-          }
-          body = rawBody as BodyInit;
-        } else {
-          if (!headerBag.has("content-type")) {
-            headerBag.set("content-type", "application/json");
-          }
-          body = JSON.stringify(rawBody);
-        }
-      }
-
-      const targetUrl = `${this.baseUrl}/${functionName.replace(/^\/+/, "")}`;
-      const method = options.method ?? "POST";
-      const plainHeaders: Record<string, string> = headerBag.toRecord();
-
-      let response: Response;
-      try {
-        response = await this.fetchImpl(targetUrl, {
-          method,
-          headers: plainHeaders,
-          ...(body !== undefined && method !== "GET" ? { body } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-      } catch (fetchErr) {
+      const result = await this.executeRequest(functionName, options);
+      if (!result.ok) {
         return {
           data: null,
-          error: new FunctionsFetchError(fetchErr),
+          error: result.error,
+          ...(result.response ? { response: result.response } : {}),
         };
       }
-
-      const isRelayError = response.headers.get("x-relay-error");
-      if (isRelayError && isRelayError === "true") {
-        return {
-          data: null,
-          error: new FunctionsRelayError(response),
-          response,
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          data: null,
-          error: new FunctionsHttpError(response),
-          response,
-        };
-      }
-
-      const contentType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+      const { response } = result;
       let data: unknown;
-      if (response.status === 204 || contentType === "") {
-        const text = await response.text();
-        data = text.length === 0 ? null : text;
-      } else if (contentType === "application/json" || contentType.endsWith("+json")) {
+      if (options.responseType === "stream") {
+        data = response.body;
+      } else if (options.responseType === "arrayBuffer") {
+        data = await response.arrayBuffer();
+      } else if (options.responseType === "blob") {
+        data =
+          typeof response.blob === "function"
+            ? await response.blob()
+            : new Blob([await response.arrayBuffer()], {
+                type: response.headers.get("content-type") ?? "application/octet-stream",
+              });
+      } else if (options.responseType === "text") {
+        data = await response.text();
+      } else if (options.responseType === "json") {
         const text = await response.text();
         data = text.length === 0 ? null : (JSON.parse(text) as unknown);
-      } else if (
-        contentType === "application/octet-stream" ||
-        contentType.startsWith("image/") ||
-        contentType.startsWith("audio/") ||
-        contentType.startsWith("video/") ||
-        contentType === "application/pdf"
-      ) {
-        if (typeof response.blob === "function") {
-          data = await response.blob();
-        } else {
-          data = await response.arrayBuffer();
-        }
-      } else if (contentType === "multipart/form-data" && typeof response.formData === "function") {
-        data = await response.formData();
       } else {
-        data = await response.text();
+        const contentType =
+          (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+        if (response.status === 204 || contentType === "") {
+          const text = await response.text();
+          data = text.length === 0 ? null : text;
+        } else if (contentType === "application/json" || contentType.endsWith("+json")) {
+          const text = await response.text();
+          data = text.length === 0 ? null : (JSON.parse(text) as unknown);
+        } else if (
+          contentType === "application/octet-stream" ||
+          contentType.startsWith("image/") ||
+          contentType.startsWith("audio/") ||
+          contentType.startsWith("video/") ||
+          contentType === "application/pdf"
+        ) {
+          if (typeof response.blob === "function") {
+            data = await response.blob();
+          } else {
+            data = await response.arrayBuffer();
+          }
+        } else if (contentType === "multipart/form-data" && typeof response.formData === "function") {
+          data = await response.formData();
+        } else {
+          data = await response.text();
+        }
       }
 
       return { data: data as T, error: null, response };
@@ -228,6 +258,44 @@ export class SupaCloudFunctionsInvokeClient {
         data: null,
         error: new FunctionsFetchError(error),
       };
+    }
+  }
+
+  /**
+   * Streams raw response chunks from an Edge Function via `ReadableStream`.
+   * Throws `FunctionsFetchError`, `FunctionsRelayError`, or `FunctionsHttpError` on failure.
+   */
+  async *invokeStream(
+    functionName: string,
+    options: Omit<FunctionInvokeOptions, "responseType"> = {},
+  ): AsyncGenerator<Uint8Array, void, unknown> {
+    const result = await this.executeRequest(functionName, {
+      ...options,
+      responseType: "stream",
+    });
+    if (!result.ok) {
+      throw result.error;
+    }
+    const body = result.response.body;
+    if (!body) {
+      const buf = new Uint8Array(await result.response.arrayBuffer());
+      if (buf.byteLength > 0) {
+        yield buf;
+      }
+      return;
+    }
+    const reader = body.getReader();
+    try {
+      while (true) {
+        throwIfAborted(options.signal);
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          yield value;
+        }
+      }
+    } finally {
+      reader.releaseLock();
     }
   }
 }

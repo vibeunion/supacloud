@@ -52,7 +52,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [Vibecoding Golden Paths & Agent Workflow](./vibecoding-golden-paths.md) — `< 4 KB` `.supacloud/ai-digest.md`, 6 read-only compiler MCP tools, `aspects --html` / `--sarif` offline review, ZModel full-stack codegen, and per-worktree Standalone agent loops ([简体中文](./vibecoding-golden-paths.zh-CN.md))
 - [Database Governance, ZModel RLS & Environment Promotion](./database-governance.md) — `@supacloud/db` runtime/governance split, declarative `db/modules.ts`, `FORCE ROW LEVEL SECURITY`, `SC4255` B-tree composite-index QuickFix & PGlite/PG `EXPLAIN` plan gate, and migration promotion ([简体中文](./database-governance.zh-CN.md))
 - [Compatibility, Deprecation & Auto-Retirement Policy](./compatibility-and-deprecation-policy.md) — Layer-specific retirement rules, physically retired `SC9001`–`SC9009` shims and permanent `supacloud-compiler migrate --write` codemods, Edge Runtime `compat_epoch >= 2` window, `enc:v2:` secret migration, and zero-usage gateway switches ([简体中文](./compatibility-and-deprecation-policy.zh-CN.md))
-- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 260 active compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
+- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 277 active compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
 
 ## 6. Security, Private Cache, Media & Client SDKs
 

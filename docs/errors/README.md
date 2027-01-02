@@ -95,6 +95,10 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC3051](SC3051.md) | `streaming-route-transactional-command` | compiler |
 | [SC3052](SC3052.md) | `conflicting-route-stream-schema` | compiler |
 | [SC3053](SC3053.md) | `webmcp-input-property-collision` | compiler |
+| [SC3054](SC3054.md) | `duplicate-route-tags`, `duplicate-route-invalidate-tags` | compiler |
+| [SC3055](SC3055.md) | `unresolved-route-body-policy` | compiler |
+| [SC3056](SC3056.md) | `invalid-route-parser` | compiler |
+| [SC3057](SC3057.md) | `invalid-delete-body-opt-in` | compiler |
 | [SC4001](SC4001.md) | `command-missing-permission` | compiler |
 | [SC4002](SC4002.md) | `duplicate-command` | compiler |
 | [SC4003](SC4003.md) | `route-command-unresolved` | compiler |
@@ -102,6 +106,8 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4005](SC4005.md) | `route-command-binding-disabled`, `route-command-binding-disallowed` | compiler |
 | [SC4006](SC4006.md) | `command-transaction-readonly` | compiler |
 | [SC4007](SC4007.md) | `invalid-job-scope` | compiler |
+| [SC4008](SC4008.md) | `invalid-command-branches`, `duplicate-command-branch`, `command-rpc-branches-conflict` | compiler |
+| [SC4009](SC4009.md) | `invalid-command-branches-fallback`, `command-branches-fallback-invalid`, `command-branches-fallback-without-branches` | compiler |
 | [SC4010](SC4010.md) | `dynamic-aspect-reference` | compiler |
 | [SC4011](SC4011.md) | `invalid-aspect-reference` | compiler |
 | [SC4012](SC4012.md) | `invalid-command-mode` | compiler |
@@ -151,6 +157,8 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4056](SC4056.md) | `invalid-cache-profile` | compiler |
 | [SC4057](SC4057.md) | `cache-tag-dependency-cycle` | compiler |
 | [SC4058](SC4058.md) | `unsupported-platform-matrix` | compiler |
+| [SC4059](SC4059.md) | `invalid-skip-aspect` | compiler |
+| [SC4060](SC4060.md) | `unknown-skip-aspect` | compiler |
 | [SC4101](SC4101.md) | `aot-codec-unsupported` | compiler |
 | [SC4102](SC4102.md) | `aot-schema-fallback` | compiler |
 | [SC4103](SC4103.md) | `sql-unknown-column` | governance |
@@ -159,6 +167,8 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4106](SC4106.md) | `aspect-telemetry-order` | governance |
 | [SC4107](SC4107.md) | `effect-error-governance` | governance |
 | [SC4108](SC4108.md) | `aot-incompatible-dependency` | compiler |
+| [SC4109](SC4109.md) | `database-rls-missing-index` | governance |
+| [SC4110](SC4110.md) | `sql-unknown-table` | governance |
 | [SC4201](SC4201.md) | `arch-forbid-import` | governance |
 | [SC4202](SC4202.md) | `arch-require-command-governance` | governance |
 | [SC4203](SC4203.md) | `arch-forbid-controller-write-sql` | governance |
@@ -170,7 +180,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4209](SC4209.md) | `arch-forbid-unguarded-mutation-route` | governance |
 | [SC4210](SC4210.md) | `env-undeclared-variable` | governance |
 | [SC4211](SC4211.md) | `env-missing-required` | governance |
-| [SC4212](SC4212.md) | `env-invalid-enum`, `env-invalid-pattern` | governance |
+| [SC4212](SC4212.md) | `env-invalid-enum`, `env-invalid-pattern`, `env-placeholder-value` | governance |
 | [SC4213](SC4213.md) | `env-secret-in-client` | governance |
 | [SC4214](SC4214.md) | `client-unprotected-table-access` | governance |
 | [SC4215](SC4215.md) | `client-sensitive-column-exposure` | governance |
@@ -183,10 +193,12 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4231](SC4231.md) | `ratchet-tsconfig-downgrade` | governance |
 | [SC4232](SC4232.md) | `ratchet-historical-migration-edited` | governance |
 | [SC4233](SC4233.md) | `ratchet-escape-hatch-added` | governance |
-| [SC4234](SC4234.md) | `database-unindexed-foreign-key`, `ratchet-schema-contract-weakened` | governance |
-| [SC4235](SC4235.md) | `database-rls-auth-initplan`, `ratchet-aot-coverage-regressed` | governance |
-| [SC4236](SC4236.md) | `database-rls-multiple-permissive-policies`, `ratchet-test-assertions-weakened` | governance |
+| [SC4234](SC4234.md) | `ratchet-schema-contract-weakened` | governance |
+| [SC4235](SC4235.md) | `ratchet-aot-coverage-regressed` | governance |
+| [SC4236](SC4236.md) | `ratchet-test-assertions-weakened` | governance |
 | [SC4237](SC4237.md) | `database-rls-policy-always-true` | governance |
+| [SC4238](SC4238.md) | `database-unindexed-foreign-key` | governance |
+| [SC4239](SC4239.md) | `database-rls-auth-initplan` | governance |
 | [SC4240](SC4240.md) | `arch-can-only-be-used-from` | compiler |
 | [SC4241](SC4241.md) | `arch-require-operation-aspects` | compiler |
 | [SC4242](SC4242.md) | `arch-experimental-api` | compiler |
@@ -206,6 +218,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4256](SC4256.md) | `arch-syntax-pattern-violation` | compiler |
 | [SC4257](SC4257.md) | `internal-dependency-usage` | compiler |
 | [SC4258](SC4258.md) | `internal-only-implement-violation` | compiler |
+| [SC4259](SC4259.md) | `database-rls-multiple-permissive-policies` | governance |
 | [SC5001](SC5001.md) | `unused-root-provider` | compiler |
 | [SC6001](SC6001.md) | `generated-any` | type-safety |
 | [SC6002](SC6002.md) | `source-any` | type-safety |
@@ -235,6 +248,10 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC6026](SC6026.md) | `source-suspicious-self-operation` | type-safety |
 | [SC6027](SC6027.md) | `source-dynamic-regex-redos` | type-safety |
 | [SC6028](SC6028.md) | `source-static-regex-redos` | type-safety |
+| [SC6029](SC6029.md) | `sql-prepare-invalid` | governance |
+| [SC6030](SC6030.md) | `sql-prepare-cache-miss` | governance |
+| [SC6031](SC6031.md) | `sql-prepare-schema-drift` | governance |
+| [SC6032](SC6032.md) | `pii-unknown-field` | governance |
 | [SC6101](SC6101.md) | `invalid-feature-states` | compiler |
 | [SC6102](SC6102.md) | `duplicate-feature-transition` | compiler |
 | [SC6103](SC6103.md) | `invalid-feature-transition` | compiler |

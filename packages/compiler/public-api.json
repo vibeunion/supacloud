@@ -3661,7 +3661,7 @@
     {
       "name": "PII_CODEGEN_DIAGNOSTIC_CODES",
       "kind": "value",
-      "signature": "export declare const PII_CODEGEN_DIAGNOSTIC_CODES: {\n    readonly \"pii-unknown-field\": {\n        readonly errorCode: \"SC6012\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6012\";\n    };\n    readonly \"pii-invalid-path\": {\n        readonly errorCode: \"SC6013\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6013\";\n    };\n};"
+      "signature": "export declare const PII_CODEGEN_DIAGNOSTIC_CODES: {\n    readonly \"pii-unknown-field\": {\n        readonly errorCode: \"SC6032\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6032\";\n    };\n    readonly \"pii-invalid-path\": {\n        readonly errorCode: \"SC6013\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6013\";\n    };\n};"
     },
     {
       "name": "PiiFieldRule",
@@ -4576,7 +4576,7 @@
     {
       "name": "SQL_PREPARE_DIAGNOSTIC_CODES",
       "kind": "value",
-      "signature": "export declare const SQL_PREPARE_DIAGNOSTIC_CODES: {\n    readonly \"sql-prepare-invalid\": {\n        readonly errorCode: \"SC6009\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6009\";\n    };\n    readonly \"sql-prepare-cache-miss\": {\n        readonly errorCode: \"SC6010\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6010\";\n    };\n    readonly \"sql-prepare-schema-drift\": {\n        readonly errorCode: \"SC6011\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6011\";\n    };\n};"
+      "signature": "export declare const SQL_PREPARE_DIAGNOSTIC_CODES: {\n    readonly \"sql-prepare-invalid\": {\n        readonly errorCode: \"SC6029\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6029\";\n    };\n    readonly \"sql-prepare-cache-miss\": {\n        readonly errorCode: \"SC6030\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6030\";\n    };\n    readonly \"sql-prepare-schema-drift\": {\n        readonly errorCode: \"SC6031\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6031\";\n    };\n};"
     },
     {
       "name": "SQL_SAFETY_DIAGNOSTIC_CODES",

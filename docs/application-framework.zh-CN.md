@@ -11,7 +11,7 @@ SupaCloud 可选应用工程栈以 **Metalama 编译期 Fabric 与架构治理**
 ```text
 TypeScript 业务声明 (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql / .graphql
   -> crates/app-compiler (Rust Oxc 多核并行语法扫描、AOT 形状/零 eval 门禁、.linq/.logdef 降级)
-  -> @supacloud/compiler (TS 7.1 contentMapper、DI 图校验、8 层 Fabric 织入、260 项 SC 诊断、SC4255 索引/EXPLAIN 校验)
+  -> @supacloud/compiler (TS 7.1 contentMapper、DI 图校验、8 层 Fabric 织入、277 项 SC 诊断、SC4255 索引/EXPLAIN 校验)
     -> generated/* (单态工厂、TypeBox Code() 校验器、O(K) 单遍 JSON 序列化器、静态 SQL Row Mapper、强类型客户端)
       -> @supacloud/host (零 Elysia 原生 Bun.serve 宿主；兼容 Bytecode 与 Native AOT)
         -> Stage-2 opsd delivery_tier (js-bundle | native-aot) / CLI derive-binary
@@ -167,6 +167,6 @@ SupaCloud 在严格锁定五项硬架构上限（显式四类边界、零合成�
 3. **命名缓存档案（`CachingProfile`）、二级 `L1+L2` 缓存与 `pgredis` `{hashTag}` 同槽内聚**：
    - `supacloud.config.ts` 统一声明 `cachingProfiles`（`SC4056`）与防环 `tagDependencies` 级联失效 DAG（`SC4057`），运行时结合 `createLayeredReadCacheStore`（`prefer-primary` 降级容错）与 `createPgRedisCacheStore(client, { clusterHashTag })` 彻底消除 Redis Cluster 多键 `CROSSSLOT` 报错（详见 [pgredis-runtime.zh-CN.md](pgredis-runtime.zh-CN.md#21-命名缓存档案cachingprofile二级-l1l2-容错缓存与-clusterhashtag-同槽标签内聚)）。
 4. **对标 `Metalama.Mcp` 的 6 项只读编译器 MCP 工具、离线双栏 HTML 切面报告与 SARIF 2.1.0 代码扫描**：
-   - `supacloud mcp serve --project-dir .` 原生暴露 `app_aspect_introspect`、`app_aspect_preview_diff`、`app_syntax_pattern_search`、`app_compiler_diagnostics_sarif`（SARIF 2.1.0）、`app_diagnostic_explain`（离线检索全部 260 项 `SCxxxx` 文档）与 `app_code_metrics`（方法圈复杂度与模块行数度量），以及 `.mlsym` 对齐的只读自省资源；CLI 同步支持生成零脚本离线双栏织入审查报告（`supacloud-compiler aspects --html`）与带预计算 QuickFix 替换补丁的 SARIF 2.1.0 扫描产物（`diagnostics --sarif` / `check --sarif`）。
+   - `supacloud mcp serve --project-dir .` 原生暴露 `app_aspect_introspect`、`app_aspect_preview_diff`、`app_syntax_pattern_search`、`app_compiler_diagnostics_sarif`（SARIF 2.1.0）、`app_diagnostic_explain`（离线检索全部 277 项 `SCxxxx` 文档）与 `app_code_metrics`（方法圈复杂度与模块行数度量），以及 `.mlsym` 对齐的只读自省资源；CLI 同步支持生成零脚本离线双栏织入审查报告（`supacloud-compiler aspects --html`）与带预计算 QuickFix 替换补丁的 SARIF 2.1.0 扫描产物（`diagnostics --sarif` / `check --sarif`）。
 
 关于与 **.NET Metalama**、**NestJS 12**、**AdonisJS v6** 及 **Elysia 2（with IoC）** 的 16 维 AOP 能力全景矩阵与同场景完整代码对照，详见[框架架构对比与选型指南第 5 节](framework-comparison.zh-CN.md#5-横切面aop能力全景矩阵与五框架同场景语法对照)。

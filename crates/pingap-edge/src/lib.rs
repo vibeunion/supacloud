@@ -4,6 +4,7 @@
 //! personality for `supacloud-platformd` (`supacloud-edge-gateway`).
 
 pub mod acme_native;
+pub mod acme_renew;
 pub mod admin_plugin;
 pub mod cluster_sync;
 pub mod compat_plugin;
@@ -229,8 +230,13 @@ where
     if !autonomous_disabled {
         let admin_for_hook = admin_plugin.clone();
         spawn_autonomous_reconcile_loop(
-            reconciler,
+            reconciler.clone(),
             Arc::new(move |hash| admin_for_hook.set_active_hash(hash)),
+        );
+        let admin_for_renew = admin_plugin.clone();
+        crate::acme_renew::spawn_acme_auto_renew_loop(
+            reconciler,
+            Arc::new(move |hash| admin_for_renew.set_active_hash(hash)),
         );
     }
 

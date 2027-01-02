@@ -747,6 +747,13 @@ impl Plugin for SupacloudAdminPlugin {
             (Method::POST, "/api/v1/certificates/deploy") => {
                 self.handle_deploy_certificate(session).await
             }
+            (Method::POST, "/api/v1/telemetry/compat-drain") => {
+                let deltas = supacloud_contracts::drain_deprecated_contract_signal_deltas();
+                json_response(
+                    StatusCode::OK,
+                    &json!({ "plane": "edge-gateway", "deltas": deltas }),
+                )
+            }
             (Method::GET, p) if p.starts_with("/api/v1/frontends/") => {
                 let tail = p
                     .trim_start_matches("/api/v1/frontends/")

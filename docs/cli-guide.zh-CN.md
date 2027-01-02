@@ -11,7 +11,7 @@ SupaCloud 将项目研发（`supacloud`）、静态编译器（`supacloud-compil
 | 命令 / 脚本 | 所属 Package / Crate | 使用对象与职责边界 |
 | --- | --- | --- |
 | `supacloud` | `crates/cli` 默认 + `@supacloud/cli` 启动器 | 项目开发者与 AI Agent：纯 Rust 控制面交互（`project`、`logs`/`tail`、`secrets`、`gateway`、`storage`、`edge_functions`、`scheduled_functions`、`frontend`、`release`/`mutations`/`ship`/`deploy`、`remote-dev`、`database`/`db`/`supabase`、`auth`、`oauth_clients`、`queue`、`branch`、`workspace`、`lite`、`ai`、`completion`、`mcp`），`app *` 与函数打包委托给 `@supacloud/compiler` |
-| `supacloud-compiler` | `@supacloud/compiler` | 应用静态编译器、Metalama Fabric 织入器、`260` 项 `SC1xxx`–`SC8xxx` 诊断、双模式 `publishAot`（`false | true`，含可选 `"compatible"` CLI 诊断桥）/ Stage-2 `derive-binary` 与 `explain-aot` 分析器、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）、`doctor --production` 生产准入门禁、OpenAPI 3.1 / GraphQL / 多语言 `client-sdk` 生成器、`migrate` 自动源码迁移与 `lsp` 语言服务器 |
+| `supacloud-compiler` | `@supacloud/compiler` | 应用静态编译器、Metalama Fabric 织入器、`277` 项 `SC1xxx`–`SC8xxx` 诊断、双模式 `publishAot`（`false | true`，含可选 `"compatible"` CLI 诊断桥）/ Stage-2 `derive-binary` 与 `explain-aot` 分析器、离线 `aspects --html` / SARIF 2.1.0（`--sarif`）、`doctor --production` 生产准入门禁、OpenAPI 3.1 / GraphQL / 多语言 `client-sdk` 生成器、`migrate` 自动源码迁移与 `lsp` 语言服务器 |
 | `supacloud-admin` | `crates/admin-cli` 默认 + `@supacloud/admin` 启动器 | 平台运维人员：纯 Rust 多租户 `project` 引导与生命周期、`gateway` 路由与 TLS、加密热生效 `platform` 动态参数、服务控制、备份与 Patroni 切换、升级事务、磁盘水位 GC、`secrets`、`completion` 及带外 `ssh`（`ping`/`versions`/`doctor`/`diagnose-plan`/`exec`） |
 | `supacloudctl` | `crates/platformd` / `crates/ops-tooling` 默认 + `supacloud` 启动器 | 开发机与宿主机统一分发器：原生分发 `supacloudctl cli ...` 与 `supacloudctl admin ...`，并执行宿主机离线生命周期命令（`status`、`switch`、`preflight-db`、`rollback`、`cleanup`、`addon`） |
 | `supacloud-standalone` | `crates/standalone` | 本地优先与单项目单二进制运行时（`start`、`stop`、`status`、`keys`、`migrate`），内置私有 `0700` Unix Socket PostgreSQL、纯 Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker |
@@ -163,7 +163,7 @@ bunx supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.s
 | `app_aspect_preview_diff` | `{ "target"?: string, "format"?: "ade" \| "unified" }` | 预览织入前后的词法 Token Diff、ADE 审查摘要与内联 Mermaid 切面管线图 |
 | `app_syntax_pattern_search` | `{ "pattern": string, "maxMatches"?: number }` | 使用 `$(var)` 元变量在 Rust Oxc / TS AST 上执行跨文件语法结构检索 |
 | `app_compiler_diagnostics_sarif` | `{ "strict"?: boolean }` | 返回内存态 OASIS SARIF 2.1.0 诊断日志与 dry-run QuickFix 补丁 |
-| `app_diagnostic_explain` | `{ "code": string }` | 离线检索 `docs/errors/SC*.md` 全部 260 项错误码说明、违规反例与修复步骤（支持 `SC4258` 或语义别名） |
+| `app_diagnostic_explain` | `{ "code": string }` | 离线检索 `docs/errors/SC*.md` 全部 277 项错误码说明、违规反例与修复步骤（支持 `SC4258` 或语义别名） |
 | `app_code_metrics` | `{ "module"?: string, "kind"?: string, "minCyclomaticComplexity"?: number }` | 统计模块与操作的方法圈复杂度、语句数、源码行数与构造器 DI 扇入数 |
 
 #### GitHub Actions CI 代码扫描与 HTML 构件归档片段
@@ -283,5 +283,5 @@ npx @supacloud/admin platform create_backup
 npx @supacloud/admin platform upgrade_trigger --version <published-version>
 ```
 
-- **本地研发工作区 MCP（`supacloud mcp serve --project-dir .`）**：暴露 23+ 项工程与编译器工具——包括项目/数据库治理工具（`project_status_and_handoff`、`db_schema_and_rls`、`run_rls_matrix`、`app_context`、`app_compiler_check`、`app_generate_slice`、`app_doctor`、`app_fix`、`app_verify`、`app_schema_diff` 等）以及对标 `Metalama.Mcp` 的 **6 项只读编译器分析工具**（`app_aspect_introspect`、`app_aspect_preview_diff`、`app_syntax_pattern_search`、`app_compiler_diagnostics_sarif`、`app_diagnostic_explain` 离线检索全部 260 项 `SCxxxx` 文档、`app_code_metrics` 圈复杂度与代码度量）——同时提供 `< 4 KB` `supacloud://project/ai-digest`、`.mlsym` 对齐的切面自省资源 `supacloud://project/aspects-introspection` 以及 3 项支持推送订阅的运行时资源（`supacloud://local/{preview-errors,traces,doctor}`）。
+- **本地研发工作区 MCP（`supacloud mcp serve --project-dir .`）**：暴露 23+ 项工程与编译器工具——包括项目/数据库治理工具（`project_status_and_handoff`、`db_schema_and_rls`、`run_rls_matrix`、`app_context`、`app_compiler_check`、`app_generate_slice`、`app_doctor`、`app_fix`、`app_verify`、`app_schema_diff` 等）以及对标 `Metalama.Mcp` 的 **6 项只读编译器分析工具**（`app_aspect_introspect`、`app_aspect_preview_diff`、`app_syntax_pattern_search`、`app_compiler_diagnostics_sarif`、`app_diagnostic_explain` 离线检索全部 277 项 `SCxxxx` 文档、`app_code_metrics` 圈复杂度与代码度量）——同时提供 `< 4 KB` `supacloud://project/ai-digest`、`.mlsym` 对齐的切面自省资源 `supacloud://project/aspects-introspection` 以及 3 项支持推送订阅的运行时资源（`supacloud://local/{preview-errors,traces,doctor}`）。
 - **远端运维 MCP**：承载于 `platformd` 的 Streamable HTTP MCP，受协作者 RBAC 与**只出方案不自动改生产（plan-only）**写安全边界严格约束。

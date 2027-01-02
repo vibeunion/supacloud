@@ -8,6 +8,7 @@
   import { onDestroy } from "svelte";
   import { Copy, Loader2, RefreshCw } from "lucide-svelte";
   import { toast } from "svelte-sonner";
+  import { t } from "svelte-i18n";
   import {
     loadProjectPoolingState,
     type ProjectPoolingState,
@@ -68,9 +69,9 @@
     copying = true;
     try {
       await navigator.clipboard.writeText(value);
-      if (scope === started) toast.success("连接字符串已复制");
+      if (scope === started) toast.success($t("Settings.pooling_copied"));
     } catch {
-      if (scope === started) toast.error("复制失败");
+      if (scope === started) toast.error($t("Settings.pooling_copy_failed"));
     } finally {
       if (scope === started) copying = false;
     }
@@ -80,25 +81,25 @@
 <div class="flex h-full flex-col space-y-4">
   <div class="flex items-start justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-bold">连接池</h1>
-      <p class="mt-1 text-sm text-muted-foreground">通过 PgBouncer 管理数据库连接，减少连接开销</p>
+      <h1 class="text-2xl font-bold">{$t("Settings.pooling_title")}</h1>
+      <p class="mt-1 text-sm text-muted-foreground">{$t("Settings.pooling_desc")}</p>
     </div>
     <Button
       variant="outline"
       size="sm"
       type="button"
-      title="刷新"
+      title={$t("Common.refresh")}
       onclick={() => void load(projectRef)}
       disabled={!projectRef || isLoading}
     >
       {#if isLoading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
-      刷新
+      {$t("Common.refresh")}
     </Button>
   </div>
 
   {#if failed}
     <div role="alert">
-      <FeedbackNotice tone="danger" message="连接池配置暂不可用，请稍后重试。" />
+      <FeedbackNotice tone="danger" message={$t("Settings.pooling_unavailable")} />
     </div>
   {/if}
 
@@ -106,16 +107,16 @@
     <DataState state="loading" class="flex-1" />
   {:else if available}
     <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <MetricBlock label="Pool 模式" value={snapshot?.poolMode ?? "未提供"} />
-      <MetricBlock label="Pool 大小" value={snapshot?.poolSize ?? "未提供"} />
-      <MetricBlock label="PgBouncer 端口" value={snapshot?.poolerPort ?? "未提供"} />
-      <MetricBlock label="直连端口" value={snapshot?.directPort ?? "未提供"} />
+      <MetricBlock label={$t("Settings.pooling_mode")} value={snapshot?.poolMode ?? $t("Settings.pooling_not_provided")} />
+      <MetricBlock label={$t("Settings.pooling_size")} value={snapshot?.poolSize ?? $t("Settings.pooling_not_provided")} />
+      <MetricBlock label={$t("Settings.pooling_port")} value={snapshot?.poolerPort ?? $t("Settings.pooling_not_provided")} />
+      <MetricBlock label={$t("Settings.pooling_direct_port")} value={snapshot?.directPort ?? $t("Settings.pooling_not_provided")} />
     </div>
 
-    <DataPanel title="连接字符串" description="Pooling 连接推荐用于 Serverless 与短生命周期连接场景">
+    <DataPanel title={$t("Settings.pooling_conn_strings")} description={$t("Settings.pooling_conn_desc")}>
       <div class="space-y-4">
         <div>
-          <span class="text-xs font-semibold uppercase text-muted-foreground">Pooling 连接（推荐用于 Serverless）</span>
+          <span class="text-xs font-semibold uppercase text-muted-foreground">{$t("Settings.pooling_pooler_label")}</span>
           <div class="mt-1 flex items-center gap-2">
             <div
               data-connection="pooler"
@@ -123,13 +124,13 @@
             >
               {connectionString}
             </div>
-            <Button variant="outline" size="icon-sm" type="button" title="复制连接池地址" onclick={() => void copy("pooler")} disabled={copying}>
+            <Button variant="outline" size="icon-sm" type="button" title={$t("Settings.pooling_copy_pooler")} onclick={() => void copy("pooler")} disabled={copying}>
               <Copy size={14} />
             </Button>
           </div>
         </div>
         <div>
-          <span class="text-xs font-semibold uppercase text-muted-foreground">直连（Direct Connection）</span>
+          <span class="text-xs font-semibold uppercase text-muted-foreground">{$t("Settings.pooling_direct_label")}</span>
           <div class="mt-1 flex items-center gap-2">
             <div
               data-connection="direct"
@@ -137,7 +138,7 @@
             >
               {directString}
             </div>
-            <Button variant="outline" size="icon-sm" type="button" title="复制直连地址" onclick={() => void copy("direct")} disabled={copying}>
+            <Button variant="outline" size="icon-sm" type="button" title={$t("Settings.pooling_copy_direct")} onclick={() => void copy("direct")} disabled={copying}>
               <Copy size={14} />
             </Button>
           </div>
@@ -145,23 +146,23 @@
       </div>
     </DataPanel>
 
-    <DataPanel title="连接池配置" padding="none">
+    <DataPanel title={$t("Settings.pooling_config_title")} padding="none">
       <div class="divide-y divide-border/20">
         <div class="flex items-center justify-between px-6 py-3.5">
-          <span class="text-sm font-medium">Pool 模式</span>
-          <span data-setting="mode" class="font-mono text-sm">{snapshot?.poolMode ?? "未提供"}</span>
+          <span class="text-sm font-medium">{$t("Settings.pooling_mode")}</span>
+          <span data-setting="mode" class="font-mono text-sm">{snapshot?.poolMode ?? $t("Settings.pooling_not_provided")}</span>
         </div>
         <div class="flex items-center justify-between px-6 py-3.5">
-          <span class="text-sm font-medium">Pool 大小</span>
-          <span data-setting="size" class="font-mono text-sm">{snapshot?.poolSize ?? "未提供"}</span>
+          <span class="text-sm font-medium">{$t("Settings.pooling_size")}</span>
+          <span data-setting="size" class="font-mono text-sm">{snapshot?.poolSize ?? $t("Settings.pooling_not_provided")}</span>
         </div>
         <div class="flex items-center justify-between px-6 py-3.5">
-          <span class="text-sm font-medium">PgBouncer 端口</span>
-          <span class="font-mono text-sm">{snapshot?.poolerPort ?? "未提供"}</span>
+          <span class="text-sm font-medium">{$t("Settings.pooling_port")}</span>
+          <span class="font-mono text-sm">{snapshot?.poolerPort ?? $t("Settings.pooling_not_provided")}</span>
         </div>
         <div class="flex items-center justify-between px-6 py-3.5">
-          <span class="text-sm font-medium">直连端口</span>
-          <span class="font-mono text-sm">{snapshot?.directPort ?? "未提供"}</span>
+          <span class="text-sm font-medium">{$t("Settings.pooling_direct_port")}</span>
+          <span class="font-mono text-sm">{snapshot?.directPort ?? $t("Settings.pooling_not_provided")}</span>
         </div>
       </div>
     </DataPanel>

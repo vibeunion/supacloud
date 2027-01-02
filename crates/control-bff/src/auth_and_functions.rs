@@ -168,6 +168,12 @@ fn legacy_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
         "saml_enabled": get("saml_enabled").cloned().unwrap_or(serde_json::Value::Null),
         "security_captcha_enabled": get("security_captcha_enabled").cloned().unwrap_or(serde_json::Value::Null),
         "security_captcha_provider": get("security_captcha_provider").cloned().unwrap_or_else(|| serde_json::json!("hcaptcha")),
+        "smtp_host": get("smtp_host").cloned().unwrap_or(serde_json::Value::Null),
+        "smtp_port": get("smtp_port").cloned().unwrap_or(serde_json::Value::Null),
+        "smtp_user": get("smtp_user").cloned().unwrap_or(serde_json::Value::Null),
+        "smtp_admin_email": get("smtp_admin_email").cloned().unwrap_or(serde_json::Value::Null),
+        "smtp_sender_name": get("smtp_sender_name").cloned().unwrap_or(serde_json::Value::Null),
+        "smtp_max_frequency": get("smtp_max_frequency").cloned().unwrap_or(serde_json::Value::Null),
         "experimental": get("experimental").cloned().unwrap_or_else(|| serde_json::json!({})),
     })
 }
@@ -297,6 +303,51 @@ pub async fn patch_auth_config(
             "Auth config patch must be a JSON object",
         );
     };
+    if let Some(captcha_secret) = patch_map
+        .get("security_captcha_secret")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "***")
+    {
+        if let Err(err) = supacloud_auth_broker::tencent_sms::write_control_secret(
+            &*state,
+            &project_ref,
+            "captcha",
+            "security_captcha_secret",
+            captcha_secret,
+        )
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to persist CAPTCHA secret: {err}"),
+            );
+        }
+    }
+    if let Some(smtp_pass) = patch_map
+        .get("smtp_pass")
+        .or_else(|| patch_map.get("pass"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "***")
+    {
+        if let Err(err) = supacloud_auth_broker::tencent_sms::write_control_secret(
+            &*state,
+            &project_ref,
+            "notification",
+            "smtp_pass",
+            smtp_pass,
+        )
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to persist SMTP password: {err}"),
+            );
+        }
+    }
     let sanitized_patch = strip_auth_secret_fields(&serde_json::Value::Object(patch_map));
     let current = match load_project_auth_settings(&state, &project_ref).await {
         Ok(auth) => auth,
@@ -341,12 +392,18 @@ pub async fn patch_auth_config(
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
     }
-    if let Some(jwt_exp) = merged_value
+    let jwt_exp_opt = merged_value
         .get("jwt_expiry")
         .or_else(|| merged_value.get("jwt_exp"))
         .and_then(serde_json::Value::as_i64)
-        .filter(|v| (60..=604_800).contains(v))
-    {
+        .filter(|v| (60..=604_800).contains(v));
+    let smtp_host_opt = merged_value
+        .get("smtp_host")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if jwt_exp_opt.is_some() || smtp_host_opt.is_some() {
         if let Some(project) =
             crate::runtime_material::load_project_material(&state, &project_ref).await
         {
@@ -354,14 +411,51 @@ pub async fn patch_auth_config(
                 crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
             {
                 if fk.explicit_url || state.meta_pool.is_some() {
-                    fk.put_realm_settings_json(
-                        &state.http,
-                        serde_json::json!({
-                            "default_signing_algorithm": "ES256",
-                            "access_token_lifetime": jwt_exp,
-                        }),
-                    )
-                    .await;
+                    let mut realm_patch = serde_json::Map::new();
+                    realm_patch.insert("default_signing_algorithm".to_owned(), serde_json::json!("ES256"));
+                    if let Some(jwt_exp) = jwt_exp_opt {
+                        realm_patch.insert("access_token_lifetime".to_owned(), serde_json::json!(jwt_exp));
+                    }
+                    if let Some(smtp_host) = smtp_host_opt {
+                        let smtp_pass = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+                            &*state,
+                            &project_ref,
+                            "notification",
+                            "smtp_pass",
+                        )
+                        .await
+                        .unwrap_or_default();
+                        let smtp_port = merged_value
+                            .get("smtp_port")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(587);
+                        let smtp_user = merged_value
+                            .get("smtp_user")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let smtp_from = merged_value
+                            .get("smtp_admin_email")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let smtp_name = merged_value
+                            .get("smtp_sender_name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("SupaCloud");
+                        realm_patch.insert(
+                            "smtp_server".to_owned(),
+                            serde_json::json!({
+                                "host": smtp_host,
+                                "port": smtp_port,
+                                "from": smtp_from,
+                                "from_display_name": smtp_name,
+                                "user": smtp_user,
+                                "password": smtp_pass,
+                                "starttls": true,
+                            }),
+                        );
+                    }
+                    fk.put_realm_settings_json(&state.http, serde_json::Value::Object(realm_patch))
+                        .await;
                 }
             }
         }
@@ -439,6 +533,72 @@ pub async fn list_auth_users(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    let search_q = uri
+        .query()
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "search" || k == "filter")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_default();
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        if let Ok(raw_users) = fk_client.list_users_filtered(&search_q).await {
+            let mapped: Vec<serde_json::Value> = raw_users
+                .iter()
+                .map(crate::ferriskey_lifecycle::map_ferriskey_user_to_supabase_json)
+                .collect();
+            return Json(serde_json::json!({
+                "users": mapped,
+                "total": mapped.len(),
+                "aud": "authenticated",
+            }))
+            .into_response();
+        }
+    }
+    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+    {
+        if let Ok(rows) = client
+            .query(
+                "SELECT id::text, email, email_confirmed_at, phone,
+                        COALESCE(raw_user_meta_data, '{}'::jsonb),
+                        COALESCE(raw_app_meta_data, '{}'::jsonb),
+                        banned_until, created_at, updated_at
+                 FROM auth.users
+                 WHERE deleted_at IS NULL
+                 ORDER BY created_at DESC NULLS LAST
+                 LIMIT 200",
+                &[],
+            )
+            .await
+        {
+            let users: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.get::<_, String>(0),
+                        "aud": "authenticated",
+                        "role": "authenticated",
+                        "email": r.get::<_, Option<String>>(1),
+                        "email_confirmed_at": r.get::<_, Option<std::time::SystemTime>>(2).map(|t| format_iso8601_utc_ms(system_time_to_ms(t))),
+                        "phone": r.get::<_, Option<String>>(3),
+                        "user_metadata": r.get::<_, serde_json::Value>(4),
+                        "app_metadata": r.get::<_, serde_json::Value>(5),
+                        "banned_until": r.get::<_, Option<std::time::SystemTime>>(6).map(|t| format_iso8601_utc_ms(system_time_to_ms(t))),
+                        "created_at": r.get::<_, Option<std::time::SystemTime>>(7).map(|t| format_iso8601_utc_ms(system_time_to_ms(t))),
+                        "updated_at": r.get::<_, Option<std::time::SystemTime>>(8).map(|t| format_iso8601_utc_ms(system_time_to_ms(t))),
+                    })
+                })
+                .collect();
+            return Json(serde_json::json!({
+                "users": users,
+                "total": users.len(),
+                "aud": "authenticated",
+            }))
+            .into_response();
+        }
     }
     if let Some(users) = fetch_gotrue_users(&state, &project_ref).await {
         return Json(users).into_response();
@@ -573,30 +733,72 @@ pub async fn delete_auth_user_fenced(
         .insert((project_ref.clone(), user_id.clone()), record.clone());
     persist_deletion_fence(&state, &record, &op_id).await;
 
-    // Phase 2: Issue GoTrue admin deletion (when configured), then complete fence transition.
+    // Phase 2: Issue live FerrisKey (or GoTrue) admin deletion and sync tenant PG auth.users.
     let mut failure: Option<String> = None;
-    if let (Some(base), Some(key)) = (gotrue_admin_base_url(), gotrue_service_key()) {
-        let url = format!(
-            "{base}/admin/users/{}?should_soft_delete={}",
-            user_id, query.should_soft_delete
-        );
-        match gotrue_request(
-            &state,
-            reqwest::Method::DELETE,
-            &url,
-            &key,
-            Some(&project_ref),
-            None,
-        )
-        .await
-        {
-            Some((status, _))
-                if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => {}
-            Some((status, body)) => {
-                failure = Some(format!("GoTrue admin delete returned {status}: {body}"));
+    let mut handled_by_ferriskey = false;
+    if let Some((_proj, _fk, fk_client)) =
+        crate::ferriskey_lifecycle::resolve_live_ferriskey_client(&state, &project_ref).await
+    {
+        handled_by_ferriskey = true;
+        let fk_res = if query.should_soft_delete {
+            let mut patch = serde_json::Map::new();
+            patch.insert("enabled".to_owned(), serde_json::Value::Bool(false));
+            fk_client.patch_user_fields(&user_id, &patch).await.map(|_| true)
+        } else {
+            fk_client.delete_user_by_id(&user_id).await
+        };
+        match fk_res {
+            Ok(_) => {
+                crate::ferriskey_lifecycle::sync_user_mirror_to_tenant_pg(
+                    &state,
+                    &project_ref,
+                    &user_id,
+                    Some(query.should_soft_delete),
+                    None,
+                )
+                .await;
+                state
+                    .mem
+                    .lock()
+                    .auth_users
+                    .get_mut(&project_ref)
+                    .map(|m| m.remove(&user_id));
             }
-            None => failure = Some("GoTrue admin delete request failed".to_owned()),
+            Err(err) => {
+                failure = Some(format!("FerrisKey admin delete failed: {}", err.message));
+            }
         }
+    }
+    if !handled_by_ferriskey {
+        if let (Some(base), Some(key)) = (gotrue_admin_base_url(), gotrue_service_key()) {
+            let url = format!(
+                "{base}/admin/users/{}?should_soft_delete={}",
+                user_id, query.should_soft_delete
+            );
+            match gotrue_request(
+                &state,
+                reqwest::Method::DELETE,
+                &url,
+                &key,
+                Some(&project_ref),
+                None,
+            )
+            .await
+            {
+                Some((status, _))
+                    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => {}
+                Some((status, body)) => {
+                    failure = Some(format!("GoTrue admin delete returned {status}: {body}"));
+                }
+                None => failure = Some("GoTrue admin delete request failed".to_owned()),
+            }
+        }
+        state
+            .mem
+            .lock()
+            .auth_users
+            .get_mut(&project_ref)
+            .map(|m| m.remove(&user_id));
     }
 
     if let Some(err) = failure {
@@ -819,6 +1021,76 @@ pub async fn deploy_edge_function(
             Err(err) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "BUNDLE_FAILED", err),
         }
     };
+
+    let root = crate::project_functions::functions_root();
+    let use_disk = state.meta_pool.is_some()
+        || std::env::var_os("SUPACLOUD_FUNCTIONS_DIR").is_some()
+        || std::env::var_os("EDGE_FUNCTIONS_DIR").is_some()
+        || root.is_dir();
+    if use_disk {
+        let req = crate::project_functions::DeployProjectFunctionRequest {
+            code: body.code.clone(),
+            prebundled: body.prebundled,
+            expected_sha256: None,
+            artifact_sha256: body.artifact_sha256.clone(),
+            expected_active_version: None,
+            expected_activation_id: None,
+            verify_jwt: Some(body.verify_jwt),
+            bytecode: None,
+            compat_epoch: None,
+            compat_flags: None,
+            background_routes: None,
+            framework: None,
+            capabilities: None,
+            limits: None,
+            minify: None,
+        };
+        let resp = crate::project_functions::deploy_project_function(
+            State(Arc::clone(&state)),
+            Path((project_ref.clone(), slug.to_owned())),
+            method,
+            uri,
+            headers,
+            Json(req),
+        )
+        .await;
+        if !resp.status().is_success() {
+            return resp;
+        }
+        let raw = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&raw).unwrap_or_else(|_| serde_json::json!({}));
+        let ver = parsed
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1);
+        let sha = parsed
+            .get("artifact_sha256")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or(artifact_sha256);
+        let item = EdgeFunctionItem {
+            slug: slug.to_owned(),
+            version: ver,
+            verify_jwt: body.verify_jwt,
+            artifact_sha256: sha,
+            size_bytes,
+            prebundled: body.prebundled,
+            status: "ACTIVE".to_owned(),
+            updated_at: now_utc_iso(),
+        };
+        state
+            .mem
+            .lock()
+            .functions
+            .entry(project_ref)
+            .or_default()
+            .insert(slug.to_owned(), item.clone());
+        return (StatusCode::CREATED, Json(item)).into_response();
+    }
 
     let mut guard = state.mem.lock();
     let fn_map = guard.functions.entry(project_ref).or_default();

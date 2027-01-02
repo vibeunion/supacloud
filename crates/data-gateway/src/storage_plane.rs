@@ -624,9 +624,9 @@ pub async fn try_direct_public_object_stream(
     };
     let policy_row = match control_client
         .query_opt(
-            "SELECT COALESCE((config->'storage_postprocess'->>'enabled')::boolean, false),
-                    COALESCE((config->'storage_postprocess'->>'quarantine_until_clean')::boolean, false),
-                    COALESCE(config->'storage_postprocess'->'buckets', '[]'::jsonb)
+            "SELECT COALESCE((config->'storage'->'postprocess'->>'enabled')::boolean, (config->'storage_postprocess'->>'enabled')::boolean, false),
+                    COALESCE((config->'storage'->'postprocess'->>'quarantine_until_clean')::boolean, (config->'storage_postprocess'->>'quarantine_until_clean')::boolean, false),
+                    COALESCE(config->'storage'->'postprocess'->'buckets', config->'storage_postprocess'->'buckets', '[]'::jsonb)
              FROM public.projects
              WHERE ref = $1 AND deleted_at IS NULL
              LIMIT 1",

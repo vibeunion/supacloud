@@ -92,7 +92,7 @@ export function lintSqlAgainstCatalog(input: {
         diagnostics.push({
           severity: "error",
           code: "sql-unknown-table",
-          errorCode: "SC4102",
+          errorCode: "SC4110",
           ...(input.file ? { file: input.file } : {}),
           line,
           message: `SQL references unknown table "${cleaned}" absent from data-catalog.json.`,

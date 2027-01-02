@@ -1,0 +1,25 @@
+[Unit]
+PartOf=supacloud.target
+Description=SupaCloud Native Rust Realtime Gateway
+Requires=supacloud-postgres.service
+After=supacloud-postgres.service
+
+[Container]
+Image=localhost/supacloud-realtime-gateway:local
+ContainerName=supacloud-realtime-gateway
+Network=supacloud.network
+NetworkAlias=realtime-gateway
+EnvironmentFile=/etc/supacloud/realtime-gateway.env
+Environment=REALTIME_PORT=4000
+PublishPort=127.0.0.1:4000:4000
+HealthCmd=curl -fsS http://127.0.0.1:4000/healthcheck
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=12
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=supacloud.target

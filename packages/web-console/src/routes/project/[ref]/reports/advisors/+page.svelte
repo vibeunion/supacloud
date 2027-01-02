@@ -11,6 +11,7 @@
   import { requestValidatedJson } from "$lib/validated-json";
   import { decodeAdvisorPayload, decodeConnectionRows, type AdvisorPayload, type ConnectionRow } from "$lib/project-advisors";
   import { Activity, AlertTriangle, BarChart3, Cpu, Gauge, RefreshCw, Shield } from "lucide-svelte";
+  import { t } from "svelte-i18n";
 
   const projectRef = $derived(page.params.ref);
 
@@ -69,19 +70,19 @@
         if (controller.signal.aborted) return;
         const failures: string[] = [];
         if (advisorResult.ok) payload = advisorResult.value;
-        else failures.push("顾问指标");
+        else failures.push($t("Reports.advisors_metrics_label"));
         if (connectionResult.ok) {
           connections = connectionResult.value.rows;
           connectionsTruncated = connectionResult.value.truncated;
-        } else failures.push("连接观测");
-        error = failures.length ? `${failures.join("、")}暂不可用` : null;
+        } else failures.push($t("Reports.advisors_connections_label"));
+        error = failures.length ? $t("Reports.advisors_part_unavailable", { values: { items: failures.join(", ") } }) : null;
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
           payload = null;
           connections = [];
           connectionsTruncated = false;
-          error = cause instanceof Error ? cause.message : "顾问数据不可用";
+          error = cause instanceof Error ? cause.message : $t("Reports.advisors_unavailable");
         }
       })
       .finally(() => {
@@ -92,8 +93,10 @@
 
   function rate(service: string): string {
     const item = payload?.error_rates.find((entry) => entry.service === service);
-    if (!item || item.error_rate === null) return "未采集";
-    return `${(item.error_rate * 100).toFixed(2)}% 错误率（${item.errors}/${item.observations}）`;
+    if (!item || item.error_rate === null) return $t("Reports.advisors_uncollected");
+    return $t("Reports.advisors_error_rate_detail", {
+      values: { rate: (item.error_rate * 100).toFixed(2), errors: item.errors, observations: item.observations },
+    });
   }
 
   function rateStatus(service: string): Advisor["status"] {
@@ -107,10 +110,10 @@
   }
 
   const performanceAdvisors = $derived<Advisor[]>([
-    { title: "Data API 错误率", description: "最近 1 小时请求日志样本的 5xx 比例", icon: BarChart3, status: rateStatus("data_api"), detail: rate("data_api") },
+    { title: $t("Reports.advisors_data_api_error"), description: $t("Reports.advisors_rate_desc"), icon: BarChart3, status: rateStatus("data_api"), detail: rate("data_api") },
     {
-      title: "连接使用率",
-      description: "项目客户端连接数 / 集群连接上限",
+      title: $t("Reports.advisors_conn_usage"),
+      description: $t("Reports.advisors_conn_usage_desc"),
       icon: Activity,
       status:
         payload &&
@@ -121,42 +124,42 @@
           : databaseStatus(),
       detail:
         payload && payload.database.connections.active !== null && payload.database.connections.max !== null
-          ? `${payload.database.connections.active}/${payload.database.connections.max} 个连接`
-          : "未采集",
+          ? $t("Reports.advisors_conn_count", { values: { active: payload.database.connections.active, max: payload.database.connections.max } })
+          : $t("Reports.advisors_uncollected"),
     },
     {
-      title: "锁等待",
-      description: "当前被其他会话阻塞的连接",
+      title: $t("Reports.advisors_lock_wait"),
+      description: $t("Reports.advisors_lock_wait_desc"),
       icon: AlertTriangle,
       status: !payload || payload.database.blocked_sessions === null ? "unknown" : payload.database.blocked_sessions ? "critical" : "good",
-      detail: !payload || payload.database.blocked_sessions === null ? "未采集" : `${payload.database.blocked_sessions} 个阻塞会话`,
+      detail: !payload || payload.database.blocked_sessions === null ? $t("Reports.advisors_uncollected") : $t("Reports.advisors_blocked_sessions", { values: { count: payload.database.blocked_sessions } }),
     },
     {
-      title: "未使用索引",
-      description: "未发现访问记录且可能冗余的索引",
+      title: $t("Reports.advisors_unused_indexes"),
+      description: $t("Reports.advisors_unused_indexes_desc"),
       icon: Gauge,
       status: !payload || payload.database.unused_indexes === null ? "unknown" : payload.database.unused_indexes ? "warning" : "good",
-      detail: !payload || payload.database.unused_indexes === null ? "未采集" : `${payload.database.unused_indexes} 个候选索引`,
+      detail: !payload || payload.database.unused_indexes === null ? $t("Reports.advisors_uncollected") : $t("Reports.advisors_unused_indexes_count", { values: { count: payload.database.unused_indexes } }),
     },
   ]);
 
   const securityAdvisors = $derived<Advisor[]>([
     {
-      title: "RLS 启用状态",
-      description: "检查 public 表是否启用 Row Level Security",
+      title: $t("Reports.advisors_rls_status"),
+      description: $t("Reports.advisors_rls_status_desc"),
       icon: Shield,
       status: !payload?.database.available ? "unknown" : payload.database.tables_without_rls.length ? "warning" : "good",
-      detail: payload?.database.available ? `${payload.database.tables_without_rls.length} 张表未启用 RLS` : "未采集",
+      detail: payload?.database.available ? $t("Reports.advisors_tables_without_rls", { values: { count: payload.database.tables_without_rls.length } }) : $t("Reports.advisors_uncollected"),
     },
-    { title: "Auth 错误率", description: "最近 1 小时请求日志样本的 5xx 比例", icon: Shield, status: rateStatus("auth"), detail: rate("auth") },
-    { title: "Storage 错误率", description: "最近 1 小时请求日志样本的 5xx 比例", icon: Shield, status: rateStatus("storage"), detail: rate("storage") },
-    { title: "Edge Functions 错误率", description: "最近 1 小时请求日志样本的 5xx 比例", icon: Cpu, status: rateStatus("edge_functions"), detail: rate("edge_functions") },
+    { title: $t("Reports.advisors_auth_error"), description: $t("Reports.advisors_rate_desc"), icon: Shield, status: rateStatus("auth"), detail: rate("auth") },
+    { title: $t("Reports.advisors_storage_error"), description: $t("Reports.advisors_rate_desc"), icon: Shield, status: rateStatus("storage"), detail: rate("storage") },
+    { title: $t("Reports.advisors_edge_error"), description: $t("Reports.advisors_rate_desc"), icon: Cpu, status: rateStatus("edge_functions"), detail: rate("edge_functions") },
     {
-      title: "Edge Functions 数量",
-      description: "当前项目已部署函数数量",
+      title: $t("Reports.advisors_edge_count"),
+      description: $t("Reports.advisors_edge_count_desc"),
       icon: Activity,
       status: !payload || !payload.edge_functions.available ? "unknown" : "good",
-      detail: !payload || payload.edge_functions.count === null ? "未采集" : `${payload.edge_functions.count} 个函数`,
+      detail: !payload || payload.edge_functions.count === null ? $t("Reports.advisors_uncollected") : $t("Reports.advisors_edge_count_detail", { values: { count: payload.edge_functions.count } }),
     },
   ]);
 
@@ -200,22 +203,22 @@
   }
 
   function getStatusLabel(status: Advisor["status"]): string {
-    if (status === "good") return "正常";
-    if (status === "warning") return "需注意";
-    if (status === "unknown") return "未知";
-    return "严重";
+    if (status === "good") return $t("Reports.advisors_status_good");
+    if (status === "warning") return $t("Reports.advisors_status_warning");
+    if (status === "unknown") return $t("Reports.advisors_status_unknown");
+    return $t("Reports.advisors_status_critical");
   }
 </script>
 
 <div class="flex h-full flex-col space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div>
-      <h1 class="text-2xl font-bold">数据库顾问</h1>
-      <p class="mt-1 text-sm text-muted-foreground">性能、安全、连接与锁等待检查</p>
+      <h1 class="text-2xl font-bold">{$t("Reports.advisors_title")}</h1>
+      <p class="mt-1 text-sm text-muted-foreground">{$t("Reports.advisors_subtitle")}</p>
     </div>
     <Button variant="outline" size="sm" type="button" onclick={() => { refreshToken += 1; }} disabled={loading}>
       <RefreshCw size={12} class={loading ? "animate-spin" : ""} />
-      刷新
+      {$t("Common.refresh")}
     </Button>
   </div>
 
@@ -224,25 +227,25 @@
   {/if}
 
   <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-    <MetricBlock label="性能检查项" value={performanceAdvisors.length} loading={loading} />
-    <MetricBlock label="安全检查项" value={securityAdvisors.length} loading={loading} />
+    <MetricBlock label={$t("Reports.advisors_perf_checks")} value={performanceAdvisors.length} loading={loading} />
+    <MetricBlock label={$t("Reports.advisors_sec_checks")} value={securityAdvisors.length} loading={loading} />
     <MetricBlock
-      label="待关注风险"
+      label={$t("Reports.advisors_attention_risks")}
       value={attentionCount}
       trendTone={attentionCount > 0 ? "warning" : "positive"}
       loading={loading}
     />
     <MetricBlock
-      label="阻塞连接会话"
+      label={$t("Reports.advisors_blocked_metric")}
       value={`${blockedConnections.length} / ${connections.length}`}
       trendTone={blockedConnections.length > 0 ? "negative" : "neutral"}
       loading={loading}
     />
   </div>
 
-  <FilterToolbar bind:query={searchQuery} placeholder="按检查项、应用名、角色或 PID 筛选" />
+  <FilterToolbar bind:query={searchQuery} placeholder={$t("Reports.advisors_filter_placeholder")} />
 
-  <DataPanel title="性能建议" padding="none">
+  <DataPanel title={$t("Reports.advisors_perf_title")} padding="none">
     {#if filteredPerformance.length === 0}
       <DataState state="filtered-empty" class="m-4" />
     {:else}
@@ -268,7 +271,7 @@
     {/if}
   </DataPanel>
 
-  <DataPanel title="安全建议" padding="none">
+  <DataPanel title={$t("Reports.advisors_sec_title")} padding="none">
     {#if filteredSecurity.length === 0}
       <DataState state="filtered-empty" class="m-4" />
     {:else}
@@ -295,28 +298,28 @@
   </DataPanel>
 
   <DataPanel
-    title="连接与锁等待"
-    description={`${connections.length} 个会话${connectionsTruncated ? "（已截断）" : ""}`}
+    title={$t("Reports.advisors_conn_panel_title")}
+    description={connectionsTruncated ? $t("Reports.advisors_conn_sessions_truncated", { values: { count: connections.length } }) : $t("Reports.advisors_conn_sessions", { values: { count: connections.length } })}
     padding="none"
   >
     {#if loading && connections.length === 0}
       <DataState state="loading" class="m-4" />
     {:else if filteredConnections.length === 0}
-      <DataState state={searchQuery.trim() ? "filtered-empty" : "empty"} title="暂无可用连接观测" class="m-4" />
+      <DataState state={searchQuery.trim() ? "filtered-empty" : "empty"} title={$t("Reports.advisors_no_connections")} class="m-4" />
     {:else}
       <div class="max-h-[32rem] divide-y divide-border/20 overflow-auto">
         {#each filteredConnections as row (row.pid)}
           <div class="grid grid-cols-[auto_1fr_auto] items-center gap-4 px-5 py-3 text-sm">
             <span class="font-mono text-xs text-muted-foreground">PID {row.pid}</span>
             <div class="min-w-0">
-              <div class="truncate">{row.application || "未命名客户端"} · {row.role || "未知角色"}</div>
+              <div class="truncate">{row.application || $t("Reports.advisors_unnamed_client")} · {row.role || $t("Reports.advisors_unknown_role")}</div>
               <div class="text-xs text-muted-foreground">
-                {row.state || "未知状态"}{row.wait_event_type ? ` · ${row.wait_event_type}/${row.wait_event || "等待"}` : ""}
+                {row.state || $t("Reports.advisors_unknown_state")}{row.wait_event_type ? ` · ${row.wait_event_type}/${row.wait_event || $t("Reports.advisors_waiting")}` : ""}
               </div>
             </div>
             <StatusBadge
               status={row.blocking_pids.length ? "danger" : "neutral"}
-              label={row.blocking_pids.length ? `被 PID ${row.blocking_pids.join(", ")} 阻塞` : "未阻塞"}
+              label={row.blocking_pids.length ? $t("Reports.advisors_blocked_by", { values: { pids: row.blocking_pids.join(", ") } }) : $t("Reports.advisors_not_blocked")}
             />
           </div>
         {/each}
@@ -325,6 +328,6 @@
   </DataPanel>
 
   {#if blockedConnections.length > 0}
-    <FeedbackNotice tone="danger" message={`当前有 ${blockedConnections.length} 个会话正在等待其他会话释放资源。`} />
+    <FeedbackNotice tone="danger" message={$t("Reports.advisors_blocked_warning", { values: { count: blockedConnections.length } })} />
   {/if}
 </div>

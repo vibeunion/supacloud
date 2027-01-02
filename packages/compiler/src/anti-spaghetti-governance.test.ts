@@ -321,7 +321,7 @@ export function runIt(cmd: ReferencedUnregisteredCommand) { return cmd; }
     expect(dirty.diagnostics.some((d) => d.errorCode === "SC4232")).toBe(true);
   });
 
-  test("static defaultAspects weave outermost into generated application.ts, honor skipAspects, reject blank reason (SC4031), and surface in ContextPack", async () => {
+  test("static defaultAspects weave outermost into generated application.ts, honor skipAspects, reject blank reason (SC4059), and surface in ContextPack", async () => {
     const root = await makeTempDir("default-aspects-");
     await writeFixtureProject(root, {
       "tsconfig.json": FIXTURE_TSCONFIG,
@@ -475,7 +475,7 @@ export class AppModule {}
     await pingRoute!.aspectPipeline!({ kind: "route", name: "GET /ping", input: {} }, async () => ({ ok: true }));
     expect(traceMod.traceLog).toEqual(["default:route:GET /ping", "custom:GET /ping"]);
 
-    // Blank skip reason is rejected with SC4031
+    // Blank skip reason is rejected with SC4059
     await writeFile(
       join(root, "src/features/ping/ping.module.ts"),
       `
@@ -496,7 +496,7 @@ export class PingModule {}
 `,
     );
     const badSkip = await compileProject(cfg);
-    expect(badSkip.diagnostics.some((d) => d.errorCode === "SC4031" && d.severity === "error")).toBe(true);
+    expect(badSkip.diagnostics.some((d) => d.errorCode === "SC4059" && d.severity === "error")).toBe(true);
     expect(badSkip.written).toEqual([]);
   });
 
@@ -681,7 +681,7 @@ export const ORDERS_OK = true;
     expect(applied.content).toContain("export const ORDERS_OK = true;");
   });
 
-  test("Autofix-First attaches preview fixes and clears SC4205, SC4032, SC4206 (.ts and .svelte), and SC4233", async () => {
+  test("Autofix-First attaches preview fixes and clears SC4205, SC4060, SC4206 (.ts and .svelte), and SC4233", async () => {
     const root = await makeTempDir("autofix-first-");
     await writeFixtureProject(root, {
       "tsconfig.json": FIXTURE_TSCONFIG,
@@ -747,7 +747,7 @@ export class AppModule {}
 
     const initial = await checkProject(cfg);
     const sc1005 = initial.diagnostics.find((d) => d.errorCode === "SC1005");
-    const sc4032 = initial.diagnostics.find((d) => d.errorCode === "SC4032");
+    const sc4032 = initial.diagnostics.find((d) => d.errorCode === "SC4060");
     const sc4206Ts = initial.diagnostics.find((d) => d.errorCode === "SC4206" && d.file?.endsWith("client.ts"));
     const sc4206Svelte = initial.diagnostics.find((d) => d.errorCode === "SC4206" && d.file?.endsWith("Panel.svelte"));
 
@@ -785,7 +785,7 @@ export class AppModule {}
     expect(pingAfter).toContain("traceAspect");
 
     const recheck = await checkProject(cfg);
-    expect(recheck.diagnostics.some((d) => ["SC1005", "SC4205", "SC4032", "SC4206"].includes(d.errorCode ?? ""))).toBe(false);
+    expect(recheck.diagnostics.some((d) => ["SC1005", "SC4205", "SC4060", "SC4206"].includes(d.errorCode ?? ""))).toBe(false);
 
     // Verify SC4233 ratchet fix strips added @ts-ignore comment cleanly
     const escapeFile = join(root, "src/features/notes/escaped.ts");

@@ -5,19 +5,20 @@
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { Loader2, Mail, Save, ChevronDown, ChevronUp, RotateCcw } from "lucide-svelte";
+  import { t } from "svelte-i18n";
   import {
     parseEmailTemplateReceipt,
     parseEmailTemplates,
     type AuthEmailTemplate,
   } from "$lib/auth-settings";
 
-  const TEMPLATE_DEF: { id: AuthEmailTemplate["id"]; name: string; description: string }[] = [
-    { id: "confirmation", name: "确认邮箱", description: "用户注册后发送的邮箱确认邮件" },
-    { id: "invite", name: "邀请用户", description: "管理员邀请新用户时发送的邮件" },
-    { id: "magic_link", name: "Magic Link", description: "无密码登录的 Magic Link 邮件" },
-    { id: "recovery", name: "密码重置", description: "用户请求重置密码时发送的邮件" },
-    { id: "email_change", name: "邮箱变更", description: "用户变更邮箱地址时发送的确认邮件" },
-    { id: "reauthentication", name: "重新认证", description: "敏感操作时的重新认证邮件" },
+  const TEMPLATE_DEF: { id: AuthEmailTemplate["id"]; nameKey: string; descriptionKey: string }[] = [
+    { id: "confirmation", nameKey: "AuthTemplates.confirmation_name", descriptionKey: "AuthTemplates.confirmation_desc" },
+    { id: "invite", nameKey: "AuthTemplates.invite_name", descriptionKey: "AuthTemplates.invite_desc" },
+    { id: "magic_link", nameKey: "AuthTemplates.magic_link_name", descriptionKey: "AuthTemplates.magic_link_desc" },
+    { id: "recovery", nameKey: "AuthTemplates.recovery_name", descriptionKey: "AuthTemplates.recovery_desc" },
+    { id: "email_change", nameKey: "AuthTemplates.email_change_name", descriptionKey: "AuthTemplates.email_change_desc" },
+    { id: "reauthentication", nameKey: "AuthTemplates.reauthentication_name", descriptionKey: "AuthTemplates.reauthentication_desc" },
   ];
 
   const projectRef = $derived(page.params.ref);
@@ -82,7 +83,7 @@
       if (projectRef === ref && receipt.warning) message = { kind: "warning", text: receipt.warning };
     } catch (error) {
       if (projectRef === ref) {
-        message = { kind: "error", text: error instanceof Error ? error.message : "保存失败" };
+        message = { kind: "error", text: error instanceof Error ? error.message : $t("AuthTemplates.save_failed") };
       }
     } finally {
       busy = false;
@@ -107,7 +108,7 @@
       }
     } catch (error) {
       if (projectRef === ref) {
-        message = { kind: "error", text: error instanceof Error ? error.message : "恢复默认失败" };
+        message = { kind: "error", text: error instanceof Error ? error.message : $t("AuthTemplates.reset_failed") };
       }
     } finally {
       busy = false;
@@ -118,21 +119,21 @@
 <div class="h-full flex flex-col space-y-4">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-2xl font-bold">邮件模板</h1>
-      <p class="text-sm text-muted-foreground mt-1">自定义认证流程中发送给用户的邮件模板（Subject 和 Body HTML）</p>
+      <h1 class="text-2xl font-bold">{$t("AuthTemplates.title")}</h1>
+      <p class="text-sm text-muted-foreground mt-1">{$t("AuthTemplates.description")}</p>
     </div>
     <div class="flex items-center gap-2">
       <Button variant="outline" size="sm" type="button"
         onclick={resetTemplates}
         disabled={busy || templates.length === 0}>
         {#if busy}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
-        恢复默认
+        {$t("AuthTemplates.reset_defaults")}
       </Button>
       <Button size="sm" type="button"
         onclick={saveTemplates}
         disabled={busy || templates.length === 0}>
         {#if busy}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
-        保存全部
+        {$t("AuthTemplates.save_all")}
       </Button>
     </div>
   </div>
@@ -152,7 +153,7 @@
     </div>
   {:else if loadError}
     <div role="alert" class="rounded-xl border bg-card flex items-center justify-center py-24 text-sm text-destructive">
-      邮件模板暂不可用，请稍后重试。
+      {$t("AuthTemplates.unavailable")}
     </div>
   {:else}
     <div class="space-y-3">
@@ -169,8 +170,8 @@
                 <Mail size={16} />
               </div>
               <div>
-                <span class="font-semibold text-sm">{def?.name ?? template.id}</span>
-                <p class="text-[10px] text-muted-foreground">{def?.description ?? ""}</p>
+                <span class="font-semibold text-sm">{def ? $t(def.nameKey) : template.id}</span>
+                <p class="text-[10px] text-muted-foreground">{def ? $t(def.descriptionKey) : ""}</p>
               </div>
             </div>
             <div class="flex items-center gap-2">

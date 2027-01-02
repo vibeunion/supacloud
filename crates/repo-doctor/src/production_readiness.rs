@@ -205,10 +205,32 @@ pub fn check_production_readiness(repo_root: &Path) -> ProductionReadinessReport
             .pointer("/primaryBaseline/postrustVersion")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let gotrue_ver = matrix
-            .pointer("/primaryBaseline/gotrueVersion")
+        let ferriskey_ver = matrix
+            .pointer("/primaryBaseline/ferriskeyVersion")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let legacy_gotrue_ver = matrix
+            .pointer("/primaryBaseline/legacyGotrueMigrationSourceVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let rt_default = matrix
+            .pointer("/primaryBaseline/realtimeEngineDefault")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let rt_rollback = matrix
+            .pointer("/primaryBaseline/realtimeRollbackEngine")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if rt_default != "rust" {
+            violations.push(format!(
+                "primaryBaseline.realtimeEngineDefault must be 'rust' (got '{rt_default}')"
+            ));
+        }
+        if rt_rollback != "retired" {
+            violations.push(format!(
+                "primaryBaseline.realtimeRollbackEngine must be 'retired' (got '{rt_rollback}')"
+            ));
+        }
 
         // Version pin parity across config.env, install.sh, studio-host probes.rs, and baseline docs
         let pin_checks: &[(&str, Vec<String>)] = &[
@@ -236,7 +258,8 @@ pub fn check_production_readiness(repo_root: &Path) -> ProductionReadinessReport
                     pigsty_ver.to_owned(),
                     format!("PG_VERSION={pg_major}"),
                     postrust_ver.to_owned(),
-                    gotrue_ver.to_owned(),
+                    ferriskey_ver.to_owned(),
+                    legacy_gotrue_ver.to_owned(),
                 ],
             ),
             (
@@ -245,7 +268,8 @@ pub fn check_production_readiness(repo_root: &Path) -> ProductionReadinessReport
                     pigsty_ver.to_owned(),
                     format!("PG_VERSION={pg_major}"),
                     postrust_ver.to_owned(),
-                    gotrue_ver.to_owned(),
+                    ferriskey_ver.to_owned(),
+                    legacy_gotrue_ver.to_owned(),
                 ],
             ),
         ];
@@ -414,12 +438,12 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("docs/self-hosted-stable-baseline.md"),
-            "v4.7.0 PG_VERSION=19 v6.0.0 v2.200.0",
+            "v4.7.0 PG_VERSION=19 v6.0.0 v0.10.2 v2.200.0",
         )
         .unwrap();
         fs::write(
             root.join("docs/self-hosted-stable-baseline.zh-CN.md"),
-            "v4.7.0 PG_VERSION=19 v6.0.0 v2.200.0",
+            "v4.7.0 PG_VERSION=19 v6.0.0 v0.10.2 v2.200.0",
         )
         .unwrap();
         fs::write(root.join("docs/request-task-tracing.md"), "# Runbooks\n").unwrap();
@@ -435,7 +459,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("docs/production-readiness-matrix.json"),
-            r#"{"schema":"supacloud.production-readiness-matrix.v1","primaryBaseline":{"postgresMajor":19,"pigstyVersion":"v4.7.0","postrustVersion":"v6.0.0","gotrueVersion":"v2.200.0"},"crateTiers":{"alpha":"ga_core","studio-host":"ga_core"},"packageTiers":{"ui":"ga_core"}}"#,
+            r#"{"schema":"supacloud.production-readiness-matrix.v1","primaryBaseline":{"postgresMajor":19,"pigstyVersion":"v4.7.0","postrustVersion":"v6.0.0","ferriskeyVersion":"v0.10.2","legacyGotrueMigrationSourceVersion":"v2.200.0","realtimeEngineDefault":"rust","realtimeRollbackEngine":"retired"},"crateTiers":{"alpha":"ga_core","studio-host":"ga_core"},"packageTiers":{"ui":"ga_core"}}"#,
         )
         .unwrap();
 

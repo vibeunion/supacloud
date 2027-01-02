@@ -11,7 +11,7 @@
   import { apiClient } from "$lib/api";
   import { onMount } from "svelte";
   import { Loader2, RefreshCw, Save } from "lucide-svelte";
-  import { locale, t } from "svelte-i18n";
+  import { t } from "svelte-i18n";
 
   let projectRef = $state("");
 
@@ -39,17 +39,17 @@
   }
 
   const TUNING_PARAMS = [
-    { name: "shared_buffers", labelZh: "共享缓冲区", labelEn: "Shared Buffers", groupZh: "内存", groupEn: "Memory", descZh: "PostgreSQL 用于缓存表数据的内存大小", descEn: "Memory used by PostgreSQL to cache table data" },
-    { name: "work_mem", labelZh: "工作内存", labelEn: "Work Mem", groupZh: "内存", groupEn: "Memory", descZh: "排序和哈希操作的工作内存", descEn: "Working memory for sort and hash operations" },
-    { name: "maintenance_work_mem", labelZh: "维护内存", labelEn: "Maintenance Work Mem", groupZh: "内存", groupEn: "Memory", descZh: "VACUUM、CREATE INDEX 等维护操作的内存", descEn: "Memory used for maintenance operations like VACUUM and CREATE INDEX" },
-    { name: "effective_cache_size", labelZh: "有效缓存大小", labelEn: "Effective Cache Size", groupZh: "内存", groupEn: "Memory", descZh: "操作系统和 PostgreSQL 缓存的总估计大小", descEn: "Estimated total cache available to the OS and PostgreSQL" },
-    { name: "max_connections", labelZh: "最大连接数", labelEn: "Max Connections", groupZh: "连接", groupEn: "Connections", descZh: "允许的最大并发连接数", descEn: "Maximum number of concurrent connections allowed" },
-    { name: "max_parallel_workers_per_gather", labelZh: "并行查询工作进程", labelEn: "Parallel Workers Per Gather", groupZh: "执行", groupEn: "Execution", descZh: "每个查询可使用的最大并行工作进程数", descEn: "Maximum parallel worker processes a single query can use" },
-    { name: "random_page_cost", labelZh: "随机页面代价", labelEn: "Random Page Cost", groupZh: "执行", groupEn: "Execution", descZh: "随机 I/O 的相对代价估计（SSD 建议 1.1）", descEn: "Relative cost of random I/O (1.1 recommended for SSDs)" },
-    { name: "effective_io_concurrency", labelZh: "I/O 并发度", labelEn: "I/O Concurrency", groupZh: "执行", groupEn: "Execution", descZh: "磁盘 I/O 并发请求数（SSD 建议 200）", descEn: "Concurrent disk I/O requests (200 recommended for SSDs)" },
-    { name: "wal_buffers", labelZh: "WAL 缓冲区", labelEn: "WAL Buffers", groupZh: "WAL", groupEn: "WAL", descZh: "WAL 日志使用的共享内存", descEn: "Shared memory used by WAL" },
-    { name: "checkpoint_completion_target", labelZh: "检查点完成目标", labelEn: "Checkpoint Completion Target", groupZh: "WAL", groupEn: "WAL", descZh: "检查点写入在间隔中的目标比例", descEn: "Target proportion of the checkpoint write interval" },
-    { name: "log_min_duration_statement", labelZh: "慢查询阈值 (ms)", labelEn: "Slow Query Threshold (ms)", groupZh: "日志", groupEn: "Logging", descZh: "超过此耗时的语句将被记录（-1 禁用）", descEn: "Statements slower than this are logged (-1 disables)" },
+    { name: "shared_buffers", groupKey: "memory" },
+    { name: "work_mem", groupKey: "memory" },
+    { name: "maintenance_work_mem", groupKey: "memory" },
+    { name: "effective_cache_size", groupKey: "memory" },
+    { name: "max_connections", groupKey: "connections" },
+    { name: "max_parallel_workers_per_gather", groupKey: "execution" },
+    { name: "random_page_cost", groupKey: "execution" },
+    { name: "effective_io_concurrency", groupKey: "execution" },
+    { name: "wal_buffers", groupKey: "wal" },
+    { name: "checkpoint_completion_target", groupKey: "wal" },
+    { name: "log_min_duration_statement", groupKey: "logging" },
   ];
 
   let settings = $state<Record<string, PgSetting>>({});
@@ -57,17 +57,9 @@
   let isLoading = $state(true);
   let isSaving = $state(false);
   let saveMsg: { tone: "info" | "warning" | "danger"; text: string } | null = $state.raw(null);
-  const isZh = $derived(($locale ?? "").toLowerCase().startsWith("zh"));
 
-  function groupLabel(group: string) {
-    const map: Record<string, string> = {
-      "内存": "Memory",
-      "连接": "Connections",
-      "执行": "Execution",
-      WAL: "WAL",
-      "日志": "Logging",
-    };
-    return isZh ? group : map[group] || group;
+  function groupLabel(groupKey: string) {
+    return $t(`PlatformTuning.group_${groupKey}`);
   }
 
   function usesPageUnits(setting: PgSetting | undefined): boolean {
@@ -186,7 +178,7 @@
 
   function paramSummary(param: (typeof TUNING_PARAMS)[number]): string {
     const s = settings[param.name];
-    const desc = isZh ? param.descZh : param.descEn;
+    const desc = $t(`PlatformTuning.param_${param.name}_desc`);
     if (!s) return desc;
     const val = settingInputValue(s);
     const unit = settingInputUnit(s, val);
@@ -199,7 +191,7 @@
     else isLoading = false;
   });
 
-  const groups = $derived([...new Set(TUNING_PARAMS.map((p) => p.groupZh))]);
+  const groups = $derived([...new Set(TUNING_PARAMS.map((p) => p.groupKey))]);
 </script>
 
 <PagePattern
@@ -235,7 +227,7 @@
         <DataPanel>
           <ProFormGroup title={groupLabel(group)}>
             <div class="space-y-4">
-              {#each TUNING_PARAMS.filter((p) => p.groupZh === group).map((param) => ({ param, s: settings[param.name] })) as { param, s } (param.name)}
+              {#each TUNING_PARAMS.filter((p) => p.groupKey === group).map((param) => ({ param, s: settings[param.name] })) as { param, s } (param.name)}
                 <div class="grid gap-2 border-b border-border/30 pb-3 last:border-b-0 last:pb-0 md:grid-cols-[1fr_240px] md:items-center">
                   <div class="space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
@@ -254,8 +246,8 @@
                   <ProFormFieldShell
                     name={param.name}
                     label={settingInputUnit(s, editValues[param.name] || "")
-                      ? `${isZh ? param.labelZh : param.labelEn} (${settingInputUnit(s, editValues[param.name] || "")})`
-                      : (isZh ? param.labelZh : param.labelEn)}
+                      ? `${$t(`PlatformTuning.param_${param.name}_label`)} (${settingInputUnit(s, editValues[param.name] || "")})`
+                      : $t(`PlatformTuning.param_${param.name}_label`)}
                     value={editValues[param.name]}
                   >
                     {#snippet children({ controlId, disabled: fieldDisabled })}

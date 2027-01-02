@@ -193,7 +193,7 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
   }
 });
 
-test("SupaCloudLanguageServer provides .zmodel live SC4101 diagnostics, @@meta/@ui/@pii completions, and compiled RLS SQL hover preview", async () => {
+test("SupaCloudLanguageServer provides .zmodel live SC4109 diagnostics, @@meta/@ui/@pii completions, and compiled RLS SQL hover preview", async () => {
   const root = await mkdtemp(join(tmpdir(), "supacloud-zmodel-lsp-"));
   try {
     const zmodelPath = join(root, "schema.zmodel");
@@ -230,7 +230,7 @@ test("SupaCloudLanguageServer provides .zmodel live SC4101 diagnostics, @@meta/@
 
     expect(notifications).toHaveLength(1);
     const diagPayload = notifications[0]?.params as { diagnostics: Array<{ code: string; message: string }> };
-    expect(diagPayload.diagnostics.some((d) => d.code === "SC4101")).toBe(true);
+    expect(diagPayload.diagnostics.some((d) => d.code === "SC4109")).toBe(true);
 
     const validZmodel = [
       "type Principal {",

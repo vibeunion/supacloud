@@ -51,6 +51,7 @@ instant-acme.workspace = true
 ipnet.workspace = true
 percent-encoding.workspace = true
 subtle.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
 tempfile.workspace = true

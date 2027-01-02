@@ -18,6 +18,25 @@ function compiler(): BunPlugin {
         () => ({ path: localFile("page.test-fixture.svelte.ts") }));
       builder.onResolve({ filter: /^\$lib\/jwt-settings$/ },
         () => ({ path: localFile("../../../../../lib/jwt-settings.ts") }));
+      builder.onResolve({ filter: /^svelte-i18n$/ }, () => ({ path: "svelte-i18n", namespace: "i18n-zh" }));
+      builder.onLoad({ filter: /.*/, namespace: "i18n-zh" }, async () => {
+        const dict = await Bun.file(localFile("../../../../../lib/i18n/locales/zh.json")).text();
+        return {
+          contents: `const dict = ${dict};
+function lookup(key, options) {
+  let cur = dict;
+  for (const part of String(key).split(".")) {
+    if (!cur || typeof cur !== "object" || !(part in cur)) return String(key);
+    cur = cur[part];
+  }
+  if (typeof cur !== "string") return String(key);
+  const values = options && options.values;
+  return values ? cur.replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_, k) => k in values ? String(values[k]) : "{" + k + "}") : cur;
+}
+export const t = { subscribe(run) { run(lookup); return () => {}; } };`,
+          loader: "js",
+        };
+      });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
         return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };

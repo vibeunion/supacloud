@@ -497,6 +497,41 @@ jobs:
               bun test
               bun run build
               bun run ../../scripts/audit_dependencies.ts
+          - name: Durable Approval
+            working-directory: packages/approval
+            script: |
+              bun install --frozen-lockfile
+              bun run typecheck
+              bun run typecheck:test
+              bun test
+              bun run build
+              bun run ../../scripts/audit_dependencies.ts
+          - name: Delivery Contract
+            working-directory: packages/delivery
+            script: |
+              bun install --frozen-lockfile
+              bun run typecheck
+              bun test
+              bun run build
+              bun run ../../scripts/audit_dependencies.ts
+          - name: Model Tooling
+            working-directory: packages/model-tooling
+            script: |
+              bun run ../../scripts/build-command-dependencies.ts db-zenstack
+              (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build)
+              bun install --frozen-lockfile
+              bun run typecheck
+              bun run build
+              bun test
+              bun run ../../scripts/audit_dependencies.ts
+          - name: VS Code Extension
+            working-directory: packages/vscode-extension
+            script: |
+              bun install --frozen-lockfile
+              bun run typecheck
+              bun test
+              bun run build
+              bun run ../../scripts/audit_dependencies.ts
 
     steps:
       - name: Checkout code

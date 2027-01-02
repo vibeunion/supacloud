@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end cloud production-readiness drill for SupaCloud on Ubuntu 24.04.
-# Runs static surface-freeze & promtool checks, 7-stage chaos fault drill,
+# Runs static surface-freeze & promtool checks, 8-stage chaos fault drill,
 # dual native PostgreSQL 19 clusters with DB-level CONNECT isolation,
 # live 4-daemon Rust stack (api/opsd/data-gateway/worker-supervisor),
 # Gates 2–4 receipts (honestly graded locally_verified on loopback),

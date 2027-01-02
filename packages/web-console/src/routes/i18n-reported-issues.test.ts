@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const en = JSON.parse(readFileSync(new URL("../lib/i18n/locales/en.json", import.meta.url), "utf8"));
 const zh = JSON.parse(readFileSync(new URL("../lib/i18n/locales/zh.json", import.meta.url), "utf8"));
@@ -85,5 +87,23 @@ describe("reported-issues i18n contract", () => {
     expect(source).not.toContain(">{task.status}<");
     expect(zh.TaskCenter.dead_letter_queue).toContain("死信队列");
     expect(en.TaskCenter.max_payload).toContain("Payload");
+  });
+
+  test("keeps all route Svelte components free of hardcoded CJK copy", () => {
+    const routesRoot = fileURLToPath(new URL(".", import.meta.url));
+    const svelteFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (entry.endsWith(".svelte")) svelteFiles.push(full);
+      }
+    };
+    walk(routesRoot);
+    expect(svelteFiles.length).toBeGreaterThan(50);
+    for (const file of svelteFiles) {
+      const source = readFileSync(file, "utf8");
+      expect(withoutComments(source), relative(routesRoot, file)).not.toMatch(hanCharacters);
+    }
   });
 });

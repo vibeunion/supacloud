@@ -10,7 +10,7 @@
   import { getProjectApiUrl } from "$lib/project-api-url";
   import { Loader2, Copy, Eye, EyeOff, Tag, Link2, ShieldAlert, Trash2, Plus } from "lucide-svelte";
   import { toast } from "svelte-sonner";
-  import { getContext } from "svelte";
+  import { t } from "svelte-i18n";
 
   import { useShow } from "$lib/admin/unsafe";
 
@@ -70,7 +70,7 @@
   const { refetch } = query;
 
   async function addCustomRateLimit() {
-    if (!newPath) return toast.error("请输入基础路径 (例如 /rest/v1)");
+    if (!newPath) return toast.error($t("Settings.api_path_required"));
     
     // Auto-fix path prefix if missing
     let targetPath = newPath.trim();
@@ -91,8 +91,8 @@
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "添加失败");
-      toast.success("限流规则添加成功");
+      if (!res.ok) throw new Error(data.error || $t("Settings.api_add_limit_failed"));
+      toast.success($t("Settings.api_add_limit_success"));
       newPath = "";
       newSecond = "";
       newMinute = "";
@@ -106,7 +106,7 @@
   }
 
   async function removeCustomRateLimit(path: string) {
-    if (!confirm(`确定要删除路径 ${path} 的限流规则吗？`)) return;
+    if (!confirm($t("Settings.api_delete_limit_confirm", { values: { path } }))) return;
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/gateway/custom-rate-limits`, {
         method: "DELETE",
@@ -114,8 +114,8 @@
         body: JSON.stringify({ path })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "删除失败");
-      toast.success("限流规则已删除");
+      if (!res.ok) throw new Error(data.error || $t("Settings.api_delete_limit_failed"));
+      toast.success($t("Settings.api_delete_limit_success"));
       refetch();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -124,7 +124,7 @@
 </script>
 
 <div class="flex flex-col space-y-6">
-  <p class="text-sm text-muted-foreground">项目 URL 和 API 密钥，用于访问数据库和连接服务。</p>
+  <p class="text-sm text-muted-foreground">{$t("Settings.api_page_desc")}</p>
 
   {#if isLoading}
     <div class="flex items-center justify-center py-24">
@@ -137,9 +137,9 @@
         <div class="border-b px-6 py-4 bg-muted/20">
           <h2 class="text-lg font-semibold flex items-center gap-2">
             <Link2 size={18} />
-            项目 URL
+            {$t("Settings.api_project_url")}
           </h2>
-          <p class="text-xs text-muted-foreground mt-1">用于查询和管理数据库的 RESTful 端点</p>
+          <p class="text-xs text-muted-foreground mt-1">{$t("Settings.api_project_url_desc")}</p>
         </div>
         <div class="p-6">
           <div class="flex items-center gap-2">
@@ -151,7 +151,7 @@
               class="px-4 py-2 text-sm font-medium rounded-lg border bg-background hover:bg-muted/50 transition-colors flex items-center gap-2"
             >
               <Copy size={16} />
-              复制
+              {$t("Common.copy")}
             </button>
           </div>
         </div>
@@ -162,9 +162,9 @@
         <div class="border-b px-6 py-4 bg-muted/20">
           <h2 class="text-lg font-semibold flex items-center gap-2">
             <Tag size={18} />
-            项目 API 密钥
+            {$t("Settings.api_keys_title")}
           </h2>
-          <p class="text-xs text-muted-foreground mt-1">用于认证请求的 API 密钥</p>
+          <p class="text-xs text-muted-foreground mt-1">{$t("Settings.api_keys_desc")}</p>
         </div>
 
         <div class="divide-y divide-border/50">
@@ -174,13 +174,13 @@
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-600">publishable</span>
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/10 text-blue-600">recommended</span>
             </div>
-            <p class="text-xs text-muted-foreground">推荐用于浏览器和移动客户端。网关会将其映射为 anon 权限，RLS 策略仍然生效。</p>
+            <p class="text-xs text-muted-foreground">{$t("Settings.api_publishable_desc")}</p>
             <div class="flex items-start gap-2">
               <textarea readonly rows="2"
                 class="w-full flex-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 text-foreground resize-none focus:outline-none"
-              >{publishableKey || "项目升级后将自动生成 sb_publishable_..."}</textarea>
+              >{publishableKey || $t("Settings.api_publishable_placeholder")}</textarea>
               <button onclick={() => copyToClipboard(publishableKey)} disabled={!publishableKey}
-                class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-40" title="复制">
+                class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-40" title={$t("Common.copy")}>
                 <Copy size={14} />
               </button>
             </div>
@@ -192,7 +192,7 @@
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-red-500/10 text-red-600">secret</span>
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/10 text-amber-600">server only</span>
             </div>
-            <p class="text-xs text-muted-foreground">Secret Key 映射为 service_role 权限，只在项目创建或密钥轮换响应中返回明文，请保存到服务端密钥管理系统。</p>
+            <p class="text-xs text-muted-foreground">{$t("Settings.api_secret_desc")}</p>
             <div class="px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 text-muted-foreground">sb_secret_••••••••••••••••••••••••</div>
           </div>
 
@@ -202,7 +202,7 @@
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-green-500/10 text-green-600">anon</span>
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/10 text-blue-600">legacy</span>
             </div>
-            <p class="text-xs text-muted-foreground">此密钥可安全用于浏览器端，前提是你已为所有表启用了行级安全 (RLS) 并配置了策略。</p>
+            <p class="text-xs text-muted-foreground">{$t("Settings.api_anon_desc")}</p>
             <div class="flex items-start gap-2">
               <div class="flex-1">
                 <textarea readonly rows="3"
@@ -212,12 +212,12 @@
               </div>
               <div class="flex flex-col gap-2 shrink-0">
                 <button onclick={() => copyToClipboard(String((project as Record<string, unknown>)?.anon_key || ""))}
-                  class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors" title="复制">
+                  class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors" title={$t("Common.copy")}>
                   <Copy size={14} />
                 </button>
                 <button onclick={() => showAnonKey = !showAnonKey}
                   class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors"
-                  title={showAnonKey ? "隐藏" : "显示"}>
+                  title={showAnonKey ? $t("Settings.api_hide") : $t("Settings.api_show")}>
                   {#if showAnonKey}<EyeOff size={14} />{:else}<Eye size={14} />{/if}
                 </button>
               </div>
@@ -230,7 +230,7 @@
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/10 text-amber-600">service_role</span>
               <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-red-500/10 text-red-600">legacy secret</span>
             </div>
-            <p class="text-xs text-muted-foreground">此密钥可绕过行级安全策略，请勿公开分享。</p>
+            <p class="text-xs text-muted-foreground">{$t("Settings.api_service_role_desc")}</p>
             <div class="flex items-start gap-2">
               <div class="flex-1">
                 <textarea readonly rows="3"
@@ -240,12 +240,12 @@
               </div>
               <div class="flex flex-col gap-2 shrink-0">
                 <button onclick={() => copyToClipboard(String((project as Record<string, unknown>)?.service_role_key || ""))}
-                  class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors" title="复制">
+                  class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors" title={$t("Common.copy")}>
                   <Copy size={14} />
                 </button>
                 <button onclick={() => showServiceKey = !showServiceKey}
                   class="px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors"
-                  title={showServiceKey ? "隐藏" : "显示"}>
+                  title={showServiceKey ? $t("Settings.api_hide") : $t("Settings.api_show")}>
                   {#if showServiceKey}<EyeOff size={14} />{:else}<Eye size={14} />{/if}
                 </button>
               </div>
@@ -259,9 +259,9 @@
         <div class="border-b px-6 py-4 bg-muted/20">
           <h2 class="text-lg font-semibold flex items-center gap-2">
             <ShieldAlert size={18} />
-            自定义路由限流
+            {$t("Settings.api_rate_limits_title")}
           </h2>
-          <p class="text-xs text-muted-foreground mt-1">控制特定接口路径的调用频率，防范恶意滥用并保护底层数据库资源。最高不可突破平台兜底限制 (100/秒，2000/分钟)。每个项目最多配置 20 条自定义限制。</p>
+          <p class="text-xs text-muted-foreground mt-1">{$t("Settings.api_rate_limits_desc")}</p>
         </div>
 
         <div class="p-6 space-y-4">
@@ -271,11 +271,11 @@
               <Table.Root class="w-full text-sm text-left">
                 <Table.Header class="bg-muted/50 text-xs uppercase text-muted-foreground">
                   <Table.Row>
-                    <Table.Head class="px-4 py-3 font-medium">路由路径 (Path)</Table.Head>
-                    <Table.Head class="px-4 py-3 font-medium">每秒限制 (Second)</Table.Head>
-                    <Table.Head class="px-4 py-3 font-medium">每分钟限制 (Minute)</Table.Head>
-                    <Table.Head class="px-4 py-3 font-medium">每小时限制 (Hour)</Table.Head>
-                    <Table.Head class="px-4 py-3 font-medium text-right">操作</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">{$t("Settings.api_col_path")}</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">{$t("Settings.api_col_second")}</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">{$t("Settings.api_col_minute")}</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">{$t("Settings.api_col_hour")}</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium text-right">{$t("Settings.api_col_actions")}</Table.Head>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body class="divide-y">
@@ -286,7 +286,7 @@
                       <Table.Cell class="px-4 py-3">{limits.minute || "-"}</Table.Cell>
                       <Table.Cell class="px-4 py-3">{limits.hour || "-"}</Table.Cell>
                       <Table.Cell class="px-4 py-3 text-right">
-                        <button onclick={() => removeCustomRateLimit(path)} class="text-red-500 hover:text-red-700 transition-colors" title="删除规则">
+                        <button onclick={() => removeCustomRateLimit(path)} class="text-red-500 hover:text-red-700 transition-colors" title={$t("Settings.api_delete_rule")}>
                           <Trash2 size={16} />
                         </button>
                       </Table.Cell>
@@ -297,26 +297,26 @@
             </div>
           {:else}
             <div class="px-4 py-8 text-center border rounded-lg border-dashed bg-muted/10 text-muted-foreground text-sm">
-              暂未配置任何自定义限流规则。
+              {$t("Settings.api_rate_limits_empty")}
             </div>
           {/if}
 
           <!-- Add New Limit Form -->
           <div class="flex items-end gap-3 mt-4 pt-4 border-t border-border/50">
             <div class="flex-1 space-y-1">
-              <span class="block text-xs font-semibold text-muted-foreground">匹配路径</span>
+              <span class="block text-xs font-semibold text-muted-foreground">{$t("Settings.api_match_path")}</span>
               <Input type="text" bind:value={newPath} placeholder="/rest/v1/payments" class="w-full text-sm" />
             </div>
             <div class="w-24 space-y-1">
-              <span class="block text-xs font-semibold text-muted-foreground">次 / 秒</span>
+              <span class="block text-xs font-semibold text-muted-foreground">{$t("Settings.api_per_second")}</span>
               <input type="number" bind:value={newSecond} placeholder="10" class="w-full px-3 py-2 text-sm rounded border bg-background" />
             </div>
             <div class="w-24 space-y-1">
-              <span class="block text-xs font-semibold text-muted-foreground">次 / 分钟</span>
+              <span class="block text-xs font-semibold text-muted-foreground">{$t("Settings.api_per_minute")}</span>
               <input type="number" bind:value={newMinute} placeholder="100" class="w-full px-3 py-2 text-sm rounded border bg-background" />
             </div>
             <div class="w-24 space-y-1">
-              <span class="block text-xs font-semibold text-muted-foreground">次 / 小时</span>
+              <span class="block text-xs font-semibold text-muted-foreground">{$t("Settings.api_per_hour")}</span>
               <input type="number" bind:value={newHour} placeholder="1000" class="w-full px-3 py-2 text-sm rounded border bg-background" />
             </div>
             <Button type="button" onclick={addCustomRateLimit}
@@ -324,7 +324,7 @@
               {#if isSubmittingLimit}
                 <Loader2 size={16} class="animate-spin" />
               {:else}
-                <Plus size={16} /> 新增
+                <Plus size={16} /> {$t("Settings.api_add")}
               {/if}
             </Button>
           </div>

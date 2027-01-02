@@ -190,13 +190,18 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
     subpath: &str,
     body: Bytes,
 ) -> Response {
-    let sms_val = state
-        .mem
-        .lock()
-        .auth_sms_configs
-        .get(&project.project_ref)
+    let sms_val = project
+        .config
+        .pointer("/auth/sms")
         .cloned()
-        .or_else(|| project.config.pointer("/auth/sms").cloned())
+        .or_else(|| {
+            state
+                .mem
+                .lock()
+                .auth_sms_configs
+                .get(&project.project_ref)
+                .cloned()
+        })
         .unwrap_or_else(|| json!({}));
     let Ok(sms_config) =
         serde_json::from_value::<supacloud_auth_broker::tencent_sms::TencentSmsConfig>(sms_val)
@@ -215,23 +220,22 @@ pub(crate) async fn dispatch_native_ferriskey_sms_otp(
         );
     }
 
-    let read_ctrl = |name: &str| -> String {
-        state
-            .mem
-            .lock()
-            .control_secrets
-            .get(&project.project_ref)
-            .and_then(|m| {
-                m.get(&(
-                    supacloud_auth_broker::tencent_sms::SMS_PROVIDER_SCOPE.to_owned(),
-                    name.to_owned(),
-                ))
-            })
-            .and_then(|enc| decrypt_secret_if_needed(enc, &state.secrets_encryption_key, None).ok())
-            .unwrap_or_default()
-    };
-    let secret_id = read_ctrl(supacloud_auth_broker::tencent_sms::TENCENT_SECRET_ID_NAME);
-    let secret_key = read_ctrl(supacloud_auth_broker::tencent_sms::TENCENT_SECRET_KEY_NAME);
+    let secret_id = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+        &*state,
+        &project.project_ref,
+        supacloud_auth_broker::tencent_sms::SMS_PROVIDER_SCOPE,
+        supacloud_auth_broker::tencent_sms::TENCENT_SECRET_ID_NAME,
+    )
+    .await
+    .unwrap_or_default();
+    let secret_key = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+        &*state,
+        &project.project_ref,
+        supacloud_auth_broker::tencent_sms::SMS_PROVIDER_SCOPE,
+        supacloud_auth_broker::tencent_sms::TENCENT_SECRET_KEY_NAME,
+    )
+    .await
+    .unwrap_or_default();
     if secret_id.is_empty() || secret_key.is_empty() {
         return json_error(
             StatusCode::PRECONDITION_FAILED,

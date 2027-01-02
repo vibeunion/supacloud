@@ -61,6 +61,6 @@ describe("edge function JWT toggle", () => {
     expect(source).toContain("requestImmutableFunctionVersion(apiClient");
     expect(source).toContain("if (res === null)");
     expect(source.match(/disabled=\{versionRecord\.version === "0"/g)).toHaveLength(2);
-    expect(source).toContain("兼容版本 v0 仅作为并发控制标记，不提供不可变版本详情");
+    expect(source).toContain('$t("Functions.v0_compat_notice")');
   });
 });

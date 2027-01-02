@@ -45,7 +45,7 @@ Every Vibecoding project maintains exactly three human/agent-authored sources:
    Inside a local MCP session (`supacloud mcp serve --project-dir .` or `bunx supacloud-compiler mcp-tool <name>`), agents query 6 `Metalama.Mcp`-aligned read-only compiler tools without triggering full builds:
    - `app_aspect_introspect` / `supacloud://project/aspects-introspection`: `O(1)` single-app or monorepo-wide (`workspace: true`) 8-tier aspect provenance and constant-folded options;
    - `app_aspect_preview_diff`: Authored vs. Woven lexical token diffs and inline Mermaid pipeline diagrams;
-   - `app_diagnostic_explain`: Offline lookup across all 260 `docs/errors/SCxxxx.md` counterexamples and remediation guides;
+   - `app_diagnostic_explain`: Offline lookup across all 277 `docs/errors/SCxxxx.md` counterexamples and remediation guides;
    - `app_compiler_diagnostics_sarif`: In-memory OASIS SARIF 2.1.0 diagnostics enriched with dry-run QuickFix replacements;
    - `app_syntax_pattern_search` & `app_code_metrics`: AST structural search with `$(var)` metavariables and per-operation cyclomatic complexity / DI fan-in metrics.
 

@@ -56,7 +56,7 @@ test("compilePiiRedactor emits flat zero-reflection TypeScript code supporting n
   expect(original.email).toBe("alice@example.com");
 });
 
-test("compilePiiRedactor emits SC6012 on unknown schema paths and SC6013 on malformed paths", () => {
+test("compilePiiRedactor emits SC6032 on unknown schema paths and SC6013 on malformed paths", () => {
   const artifact = compilePiiRedactor({
     name: "Order",
     fields: [
@@ -66,5 +66,5 @@ test("compilePiiRedactor emits SC6012 on unknown schema paths and SC6013 on malf
     knownPaths: ["id", "email"],
   });
 
-  expect(artifact.diagnostics.map((d) => d.errorCode)).toEqual(["SC6012", "SC6013"]);
+  expect(artifact.diagnostics.map((d) => d.errorCode)).toEqual(["SC6032", "SC6013"]);
 });

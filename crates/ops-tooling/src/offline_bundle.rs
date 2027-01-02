@@ -33,7 +33,6 @@ pub(crate) const SUPPORTED_LINUX_DISTRO_FAMILIES: &[&str] = &[
 const OPTIONAL_OFFLINE_ADDONS: &[&str] = &[
     "addon-doc-media",
     "addon-storage",
-    "addon-pipelines-realtime-elixir",
     "addon-runtime-podman",
     "addon-pigsty-ha",
 ];
@@ -116,14 +115,6 @@ const CORE_ARTIFACT_SPECS: &[CoreArtifactSpec] = &[
         delivery_kind: "native-binary",
         default_version: "0.45.1",
         systemd_unit: "supacloud-edge-runtime.service",
-        follows_release_version: false,
-    },
-    CoreArtifactSpec {
-        id: "pgredis-runtime",
-        relative_path: "core/bin/supacloud-pgredis-runtime",
-        delivery_kind: "native-binary",
-        default_version: "0.17.0",
-        systemd_unit: "supacloud-pgredis-runtime.service",
         follows_release_version: false,
     },
     CoreArtifactSpec {
@@ -1348,7 +1339,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(core.manifest.components.len(), 18);
+        assert_eq!(core.manifest.components.len(), 17);
         assert!(core.manifest.components.iter().any(|c| {
             c.id == "ferriskey"
                 && c.delivery_kind == "native-binary"

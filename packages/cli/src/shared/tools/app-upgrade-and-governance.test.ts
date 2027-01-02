@@ -428,7 +428,7 @@ export class OrderModule {}
         expect(payload.diagnostics.some((d) => d.errorCode === "SC4210")).toBe(true);
     });
 
-    test("sql-prepare --offline passes on matching cache and blocks on modified SQL (SC6010)", async () => {
+    test("sql-prepare --offline passes on matching cache and blocks on modified SQL (SC6030)", async () => {
         const { hashSqlQuery } = await import("@supacloud/compiler");
         const root = createTempDir("supacloud-cli-sql-prepare-");
         const qSql = "SELECT id, email FROM public.users WHERE id = $1";
@@ -462,7 +462,7 @@ export class OrderModule {}
         expect(okJson.ok).toBe(true);
         expect(okJson.verifiedCount).toBe(1);
 
-        // Alter SQL in source without updating cache -> SC6010 miss
+        // Alter SQL in source without updating cache -> SC6030 miss
         writeFiles(root, {
             "src/repo.ts": `export async function loadUser(db: { query: (sql: string, args: unknown[]) => Promise<unknown> }, id: string) {\n  return db.query("SELECT id, phone FROM public.users WHERE id = $1", [id]);\n}\n`,
         });
@@ -479,6 +479,6 @@ export class OrderModule {}
             diagnostics: Array<{ errorCode?: string }>;
         };
         expect(missJson.ok).toBe(false);
-        expect(missJson.diagnostics.some((d) => d.errorCode === "SC6010")).toBe(true);
+        expect(missJson.diagnostics.some((d) => d.errorCode === "SC6030")).toBe(true);
     });
 });

@@ -19,7 +19,7 @@ SupaCloud 在**项目级客户端协议与开发工作流**上保持与 `@supaba
 | 异步任务、物联网与缓存 | 内聚纯 Rust `worker-supervisor`（区域亲和异步任务、DLQ、Cron、Webhook Outbox）、纯 Rust `RMQTT 5.0` -> 分片 PGMQ 物联网桥接、零中间件 `PeerMesh` 集群协同与 `data-gateway` `pgredis` L1 + `LISTEN/NOTIFY` `{hashTag}` 缓存 | 进程内 PGMQ / 异步任务队列与 `SCR1` Bun Worker | `pg_cron`、`pg_net`、Supabase Queues、Edge Function `waitUntil` | 需手工拼装扩展与调度链路 |
 | 媒体与文档处理 | 纯 Rust `image-gateway`（`candle` safetensors 视觉模型 + imgproxy URL）及可选 `pdf-helper` / `office-converter` | 共享 `dataplane-core` 存储与图像变换核心 | 托管 imgproxy 图像变换 | 可选独立 imgproxy 容器 |
 | 内网离线与国内政企适配 | Ed25519 签名 Linux `amd64`/`arm64` 离线 `.run` 安装包；零分叉多 Realm FerrisKey `v0.10.x` OIDC（存量 GoTrue 零改密平迁）、Abyss 联邦桥（微信/支付宝/钉钉/企微/飞书）、小程序与腾讯云短信 OTP | 零 Docker、零系统 `bun` 依赖的单文件可执行程序 | 仅限公有云联网使用 | 需手工同步离线镜像并自建国内认证代理 |
-| 可选编译期应用工程框架 | `@supacloud/app` + `@supacloud/compiler` + `crates/app-compiler` + `@supacloud/host` + ZModel（`FORCE RLS`、`SC4255` 索引与 `EXPLAIN` 门禁及 260 项 `SCxxxx` 诊断） | 同一套编译产物可直接在 `SCR1` 或 `bun run dev` 中运行 | 需自行选型后端应用框架 | 需自行选型后端应用框架 |
+| 可选编译期应用工程框架 | `@supacloud/app` + `@supacloud/compiler` + `crates/app-compiler` + `@supacloud/host` + ZModel（`FORCE RLS`、`SC4255` 索引与 `EXPLAIN` 门禁及 277 项 `SCxxxx` 诊断） | 同一套编译产物可直接在 `SCR1` 或 `bun run dev` 中运行 | 需自行选型后端应用框架 | 需自行选型后端应用框架 |
 
 ## 2. 横向 BaaS 竞品全景对比（Appwrite、PocketBase、Convex / Firebase）
 

@@ -19,8 +19,10 @@ import {
 } from "./postrust-client.js";
 import {
   createRealtimeAdapter,
+  WebSocketRealtimeTransport,
   type RealtimeChannelConfig,
   type RealtimeTransport,
+  type RealtimeWebSocketConstructor,
   type SupaCloudRealtimeAdapter,
   type SupaCloudRealtimeChannel,
 } from "./realtime.js";
@@ -189,10 +191,27 @@ export class SupaCloudDataClient<
       getAuthHeaders,
     });
 
+    const wsCtor =
+      typeof options.realtime?.transport === "function"
+        ? (options.realtime.transport as RealtimeWebSocketConstructor)
+        : typeof globalThis.WebSocket === "function"
+          ? (globalThis.WebSocket as unknown as RealtimeWebSocketConstructor)
+          : undefined;
+    const defaultTransport: RealtimeTransport | undefined =
+      options.realtime?.realtimeTransport ??
+      (wsCtor
+        ? new WebSocketRealtimeTransport({
+            url: trimmedUrl,
+            apikey: trimmedKey,
+            ...(options.realtime?.headers ? { headers: options.realtime.headers } : {}),
+            ...(options.realtime?.params ? { params: options.realtime.params } : {}),
+            getAccessToken: () => this.auth.resolveAccessToken(),
+            WebSocketImpl: wsCtor,
+          })
+        : undefined);
+
     this.realtime = createRealtimeAdapter({
-      ...(options.realtime?.realtimeTransport
-        ? { transport: options.realtime.realtimeTransport }
-        : {}),
+      ...(defaultTransport ? { transport: defaultTransport } : {}),
       ...(options.projectRef ? { projectRef: options.projectRef } : {}),
     });
   }

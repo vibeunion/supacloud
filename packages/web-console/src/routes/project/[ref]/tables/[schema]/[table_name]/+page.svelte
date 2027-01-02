@@ -12,6 +12,7 @@
   import { matchingTableTenant, type TableRowsIdentity } from "$lib/admin/table-rows";
   import { requestValidatedJson } from "$lib/validated-json";
   import SchemaCodegenDrawer from "$lib/components/SchemaCodegenDrawer.svelte";
+  import TableRowMutationDrawers from "./TableRowMutationDrawers.svelte";
   import type { CodegenTableSpec } from "$lib/schema-codegen";
   import {
     captureAdminContext,
@@ -21,7 +22,7 @@
   } from "@svadmin/core";
   import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
   import { t } from "svelte-i18n";
-  import { ArrowUpRight, BookOpen, ChevronRight, Code2, Database, GitFork, ShieldCheck, Table as TableIcon } from "lucide-svelte";
+  import { ArrowUpRight, BookOpen, ChevronRight, Code2, Database, GitFork, Plus, Pencil, ShieldCheck, Table as TableIcon } from "lucide-svelte";
 
   const parentAdminContext = captureAdminContext();
   const projectRef = $derived(page.params.ref ?? "");
@@ -38,6 +39,9 @@
   let tableResource = $state<ResourceDefinition>();
   let loadedColumns = $state<TableColumnMetadata[]>([]);
   let showCodegen = $state(false);
+  let showRowMutation = $state(false);
+  let rowMutationMode = $state<"insert" | "edit">("insert");
+  let tableMutationVersion = $state(0);
   let retainedResources = $state<ResourceDefinition[]>([]);
   let loading = $state(true);
   let errorMessage = $state("");
@@ -166,6 +170,24 @@
     <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
+        onclick={() => { rowMutationMode = "insert"; showRowMutation = true; }}
+        disabled={loadedColumns.length === 0}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:brightness-110 disabled:opacity-50"
+      >
+        <Plus size={13} />
+        {$t("TableViewer.insert_row")}
+      </button>
+      <button
+        type="button"
+        onclick={() => { rowMutationMode = "edit"; showRowMutation = true; }}
+        disabled={loadedColumns.length === 0}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 disabled:opacity-50"
+      >
+        <Pencil size={13} class="text-primary" />
+        {$t("TableViewer.edit_or_delete_row")}
+      </button>
+      <button
+        type="button"
         onclick={() => { showCodegen = true; }}
         disabled={loadedColumns.length === 0}
         class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 disabled:opacity-50"
@@ -228,7 +250,7 @@
         </div>
       {/snippet}
 
-      {#key currentResourceName}
+      {#key `${currentResourceName}:${tableMutationVersion}`}
         <AutoTable
           resourceName={currentResourceName}
           defaultCellRenderer={customDefaultRenderer}
@@ -242,5 +264,15 @@
     bind:open={showCodegen}
     specs={codegenSpecs}
     apiUrl={typeof window !== "undefined" ? window.location.origin : "https://api.supacloud.local"}
+  />
+
+  <TableRowMutationDrawers
+    bind:open={showRowMutation}
+    bind:mode={rowMutationMode}
+    {projectRef}
+    {schema}
+    {tableName}
+    columns={loadedColumns}
+    onMutated={() => { tableMutationVersion += 1; }}
   />
 </div>

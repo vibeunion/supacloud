@@ -32,7 +32,7 @@ The TypeScript application framework (`@supacloud/app`, `@supacloud/compiler`, `
 | Primary architecture acceptance target | `amd64` |
 | Database substrate | Pigsty `v4.7.0`, PostgreSQL 19 (`PG_VERSION=19`) |
 | Edge gateway | SupaCloud-managed Pingap service (`crates/pingap-edge`) with safe `zstd`/`gzip` compression and static-asset cache headers |
-| Control & data plane | Static musl Rust daemons (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), shared multi-realm FerrisKey `v0.10.x` (`:3333`, zero-password-reset migration from legacy GoTrue `v2.200.0`), per-tenant Postrust `v6.0.0`, pure-Rust `pgoutput` `realtime-gateway`, Rust `image-gateway`, Edge Runtime, Web Console, and VictoriaLogs |
+| Control & data plane | Static musl Rust daemons (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), shared multi-realm FerrisKey `v0.10.2` (`:3333`, zero-password-reset migration from legacy GoTrue `v2.200.0`), per-tenant Postrust `v6.0.0`, pure-Rust `pgoutput` `realtime-gateway`, Rust `image-gateway`, Edge Runtime, Web Console, and VictoriaLogs |
 | Storage | JuiceFS with PostgreSQL metadata by default, or an explicit per-project S3-compatible binding |
 | Artifact mode | Published, SHA256-verified, provenance/Ed25519-attested release artifacts |
 | HA claim | None for the single-host baseline |

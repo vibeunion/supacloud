@@ -43,6 +43,21 @@ export interface StorageFileUploadOptions {
   headers?: Record<string, string>;
 }
 
+export interface StorageTransformOptions {
+  width?: number;
+  height?: number;
+  resize?: "cover" | "contain" | "fill";
+  quality?: number;
+  format?: "origin";
+}
+
+export interface StorageResumableUploadOptions extends StorageFileUploadOptions {
+  chunkSize?: number;
+  onProgress?: (bytesUploaded: number, bytesTotal: number) => void;
+  retryDelays?: number[];
+  signal?: AbortSignal;
+}
+
 export interface StorageListOptions {
   limit?: number;
   offset?: number;
@@ -53,6 +68,36 @@ export interface StorageListOptions {
 export type StorageResult<T> =
   | { data: T; error: null }
   | { data: null; error: StorageError };
+
+function applyTransformOptions(urlObj: URL, transform?: StorageTransformOptions): void {
+  if (!transform) return;
+  if (transform.width !== undefined) urlObj.searchParams.set("width", String(transform.width));
+  if (transform.height !== undefined) urlObj.searchParams.set("height", String(transform.height));
+  if (transform.resize !== undefined) urlObj.searchParams.set("resize", transform.resize);
+  if (transform.quality !== undefined) urlObj.searchParams.set("quality", String(transform.quality));
+  if (transform.format !== undefined) urlObj.searchParams.set("format", transform.format);
+}
+
+function encodeBase64Utf8(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  if (typeof btoa === "function") return btoa(binary);
+  return Buffer.from(bytes).toString("base64");
+}
+
+function toUint8Array(fileBody: Blob | ArrayBuffer | ArrayBufferView): Promise<Uint8Array> {
+  if (fileBody instanceof Uint8Array) return Promise.resolve(fileBody);
+  if (ArrayBuffer.isView(fileBody)) {
+    return Promise.resolve(
+      new Uint8Array(fileBody.buffer.slice(fileBody.byteOffset, fileBody.byteOffset + fileBody.byteLength)),
+    );
+  }
+  if (fileBody instanceof ArrayBuffer) return Promise.resolve(new Uint8Array(fileBody));
+  return fileBody.arrayBuffer().then((buf) => new Uint8Array(buf));
+}
 
 function encodeStoragePath(path: string): string {
   return path
@@ -268,7 +313,7 @@ export class SupaCloudStorageBucketApi {
   async createSignedUrl(
     path: string,
     expiresIn: number,
-    options?: { download?: string | boolean },
+    options?: { download?: string | boolean; transform?: StorageTransformOptions },
   ): Promise<StorageResult<{ signedUrl: string }>> {
     try {
       const headers = await this.buildHeaders({ "content-type": "application/json" });
@@ -277,13 +322,24 @@ export class SupaCloudStorageBucketApi {
         {
           method: "POST",
           headers,
-          body: JSON.stringify({ expiresIn }),
+          body: JSON.stringify({
+            expiresIn,
+            ...(options?.transform ? { transform: options.transform } : {}),
+          }),
         },
       );
       if (!res.ok) return { data: null, error: await parseStorageError(res) };
       const body = (await res.json()) as { signedURL?: string; signedUrl?: string };
       const rawSigned = body.signedURL ?? body.signedUrl ?? "";
-      const urlObj = new URL(rawSigned.startsWith("http") ? rawSigned : `${this.baseUrl}${rawSigned.startsWith("/") ? "" : "/"}${rawSigned}`);
+      const normalizedSigned = rawSigned.startsWith("http")
+        ? rawSigned
+        : `${this.baseUrl}${rawSigned.startsWith("/") ? "" : "/"}${rawSigned}`;
+      const urlObj = new URL(
+        options?.transform
+          ? normalizedSigned.replace("/object/sign/", "/render/image/sign/")
+          : normalizedSigned,
+      );
+      applyTransformOptions(urlObj, options?.transform);
       if (options?.download) {
         urlObj.searchParams.set(
           "download",
@@ -291,6 +347,182 @@ export class SupaCloudStorageBucketApi {
         );
       }
       return { data: { signedUrl: urlObj.toString() }, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof StorageError ? err : new StorageError(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  async createSignedUploadUrl(
+    path: string,
+    options?: { upsert?: boolean },
+  ): Promise<StorageResult<{ signedUrl: string; token: string; path: string }>> {
+    try {
+      const cleanPath = path.replace(/^\/+/, "");
+      const headers = await this.buildHeaders({
+        ...(options?.upsert ? { "x-upsert": "true" } : {}),
+      });
+      const res = await this.fetchImpl(
+        `${this.baseUrl}/object/upload/sign/${encodeURIComponent(this.bucketId)}/${encodeStoragePath(cleanPath)}`,
+        { method: "POST", headers },
+      );
+      if (!res.ok) return { data: null, error: await parseStorageError(res) };
+      const body = (await res.json()) as { url?: string; signedURL?: string; signedUrl?: string; token?: string };
+      const raw = body.url ?? body.signedURL ?? body.signedUrl ?? "";
+      const fullUrl = raw.startsWith("http")
+        ? raw
+        : `${this.baseUrl}${raw.startsWith("/") ? "" : "/"}${raw}`;
+      const parsed = new URL(fullUrl);
+      const token = body.token ?? parsed.searchParams.get("token") ?? "";
+      return {
+        data: { signedUrl: parsed.toString(), token, path: cleanPath },
+        error: null,
+      };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof StorageError ? err : new StorageError(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  async uploadToSignedUrl(
+    path: string,
+    token: string,
+    fileBody: BodyInit | ArrayBufferView,
+    options: StorageFileUploadOptions = {},
+  ): Promise<StorageResult<{ path: string; fullPath: string }>> {
+    try {
+      const cleanPath = path.replace(/^\/+/, "");
+      const headers = await this.buildHeaders({
+        "cache-control": `max-age=${options.cacheControl ?? "3600"}`,
+        ...(options.contentType ? { "content-type": options.contentType } : {}),
+        ...(options.upsert ? { "x-upsert": "true" } : {}),
+        ...(options.headers ?? {}),
+      });
+      let body: BodyInit;
+      if (ArrayBuffer.isView(fileBody)) {
+        const copy = new Uint8Array(fileBody.byteLength);
+        copy.set(new Uint8Array(fileBody.buffer, fileBody.byteOffset, fileBody.byteLength));
+        body = copy.buffer;
+      } else {
+        body = fileBody;
+      }
+      const target = new URL(
+        `${this.baseUrl}/object/upload/sign/${encodeURIComponent(this.bucketId)}/${encodeStoragePath(cleanPath)}`,
+      );
+      target.searchParams.set("token", token);
+      const res = await this.fetchImpl(target.toString(), { method: "PUT", headers, body });
+      if (!res.ok) return { data: null, error: await parseStorageError(res) };
+      const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        data: {
+          path: cleanPath,
+          fullPath: typeof payload["Key"] === "string" ? payload["Key"] : `${this.bucketId}/${cleanPath}`,
+        },
+        error: null,
+      };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof StorageError ? err : new StorageError(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  async uploadResumable(
+    path: string,
+    fileBody: Blob | ArrayBuffer | ArrayBufferView,
+    options: StorageResumableUploadOptions = {},
+  ): Promise<StorageResult<{ path: string; fullPath: string; uploadUrl: string }>> {
+    try {
+      const cleanPath = path.replace(/^\/+/, "");
+      const bytes = await toUint8Array(fileBody);
+      const totalBytes = bytes.byteLength;
+      const chunkSize = Math.max(1024, options.chunkSize ?? 6 * 1024 * 1024);
+      const contentType =
+        options.contentType ??
+        (typeof Blob === "function" && fileBody instanceof Blob && fileBody.type
+          ? fileBody.type
+          : "application/octet-stream");
+      const metaEntries = [
+        `bucketName ${encodeBase64Utf8(this.bucketId)}`,
+        `objectName ${encodeBase64Utf8(cleanPath)}`,
+        `contentType ${encodeBase64Utf8(contentType)}`,
+        `cacheControl ${encodeBase64Utf8(options.cacheControl ?? "3600")}`,
+      ];
+      if (options.metadata) {
+        for (const [k, v] of Object.entries(options.metadata)) {
+          if (v !== undefined) {
+            metaEntries.push(`${k} ${encodeBase64Utf8(String(v))}`);
+          }
+        }
+      }
+
+      const createHeaders = await this.buildHeaders({
+        "tus-resumable": "1.0.0",
+        "upload-length": String(totalBytes),
+        "upload-metadata": metaEntries.join(","),
+        ...(options.upsert ? { "x-upsert": "true" } : {}),
+        ...(options.headers ?? {}),
+      });
+      const createRes = await this.fetchImpl(`${this.baseUrl}/upload/resumable`, {
+        method: "POST",
+        headers: createHeaders,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!createRes.ok) {
+        return { data: null, error: await parseStorageError(createRes) };
+      }
+      const rawLocation = createRes.headers.get("location") ?? "";
+      if (!rawLocation) {
+        return {
+          data: null,
+          error: new StorageError("TUS resumable upload response missing Location header", createRes.status),
+        };
+      }
+      const uploadUrl = rawLocation.startsWith("http")
+        ? rawLocation
+        : `${new URL(this.baseUrl).origin}${rawLocation.startsWith("/") ? "" : "/"}${rawLocation}`;
+
+      let offset = 0;
+      if (totalBytes === 0) {
+        options.onProgress?.(0, 0);
+      }
+      while (offset < totalBytes) {
+        const end = Math.min(offset + chunkSize, totalBytes);
+        const chunk = bytes.slice(offset, end);
+        const patchHeaders = await this.buildHeaders({
+          "tus-resumable": "1.0.0",
+          "upload-offset": String(offset),
+          "content-type": "application/offset+octet-stream",
+          ...(options.headers ?? {}),
+        });
+        const patchRes = await this.fetchImpl(uploadUrl, {
+          method: "PATCH",
+          headers: patchHeaders,
+          body: chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength),
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+        if (!patchRes.ok) {
+          return { data: null, error: await parseStorageError(patchRes) };
+        }
+        const serverOffsetRaw = patchRes.headers.get("upload-offset");
+        const parsedOffset = serverOffsetRaw !== null ? Number(serverOffsetRaw) : NaN;
+        offset = Number.isFinite(parsedOffset) && parsedOffset >= end ? parsedOffset : end;
+        options.onProgress?.(Math.min(offset, totalBytes), totalBytes);
+      }
+
+      return {
+        data: {
+          path: cleanPath,
+          fullPath: `${this.bucketId}/${cleanPath}`,
+          uploadUrl,
+        },
+        error: null,
+      };
     } catch (err) {
       return {
         data: null,
@@ -345,11 +577,13 @@ export class SupaCloudStorageBucketApi {
 
   getPublicUrl(
     path: string,
-    options?: { download?: string | boolean },
+    options?: { download?: string | boolean; transform?: StorageTransformOptions },
   ): { data: { publicUrl: string } } {
+    const prefix = options?.transform ? "/render/image/public" : "/object/public";
     const urlObj = new URL(
-      `${this.baseUrl}/object/public/${encodeURIComponent(this.bucketId)}/${encodeStoragePath(path)}`,
+      `${this.baseUrl}${prefix}/${encodeURIComponent(this.bucketId)}/${encodeStoragePath(path)}`,
     );
+    applyTransformOptions(urlObj, options?.transform);
     if (options?.download) {
       urlObj.searchParams.set(
         "download",
@@ -451,6 +685,32 @@ export class SupaCloudStorageClient {
       });
       if (!res.ok) return { data: null, error: await parseStorageError(res) };
       return { data: (await res.json()) as { name: string }, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof StorageError ? err : new StorageError(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  async updateBucket(
+    id: string,
+    options: { public: boolean; fileSizeLimit?: number | string | null; allowedMimeTypes?: string[] | null },
+  ): Promise<StorageResult<{ message: string }>> {
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/bucket/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: await this.buildHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          id,
+          name: id,
+          public: options.public,
+          ...(options.fileSizeLimit !== undefined ? { file_size_limit: options.fileSizeLimit } : {}),
+          ...(options.allowedMimeTypes !== undefined ? { allowed_mime_types: options.allowedMimeTypes } : {}),
+        }),
+      });
+      if (!res.ok) return { data: null, error: await parseStorageError(res) };
+      return { data: (await res.json()) as { message: string }, error: null };
     } catch (err) {
       return {
         data: null,

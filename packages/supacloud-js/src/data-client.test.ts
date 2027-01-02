@@ -5,6 +5,11 @@ import {
   FunctionsFetchError,
   FunctionsHttpError,
   FunctionsRelayError,
+  MemoryRealtimeTransport,
+  stripSelectWhitespaceOutsideQuotes,
+  SupaCloudCrdtAwareness,
+  SupaCloudCrdtClient,
+  SupaCloudRealtimeChannel,
   type QueryData,
 } from "./index";
 import { createMiniProgramSupaCloudClient, type MiniProgramHostApi } from "./miniprogram";
@@ -273,5 +278,138 @@ describe("built-in zero-dependency SupaCloudDataClient & Mini-Program data plane
     expect(sumRes.error).toBeNull();
     expect(sumRes.data).toBe(1800);
     expect(requestAuthHeaders).toEqual([`Bearer ${mpJwt}`, `Bearer ${mpJwt}`]);
+  });
+
+  test("preserves spaces inside quoted select projections, supports storage transforms/signed upload/TUS/updateBucket, function streaming, and CRDT awareness", async () => {
+    expect(stripSelectWhitespaceOutsideQuotes('id, "Full Name", items ( id, title )')).toBe(
+      'id,"Full Name",items(id,title)',
+    );
+
+    const tusOffsets: number[] = [];
+    const client = createClient("https://api.supacloud.example", "sb_publishable_demo", {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: {
+        fetch: async (input, init) => {
+          const req = new Request(input, init);
+          const parsedUrl = new URL(req.url);
+          if (parsedUrl.pathname === "/storage/v1/object/upload/sign/docs/hello.txt" && req.method === "POST") {
+            return Response.json({ url: "/object/upload/sign/docs/hello.txt?token=up_tok_1", token: "up_tok_1" });
+          }
+          if (parsedUrl.pathname === "/storage/v1/object/upload/sign/docs/hello.txt" && req.method === "PUT") {
+            expect(parsedUrl.searchParams.get("token")).toBe("up_tok_1");
+            return Response.json({ Key: "docs/hello.txt" });
+          }
+          if (parsedUrl.pathname === "/storage/v1/upload/resumable" && req.method === "POST") {
+            expect(req.headers.get("tus-resumable")).toBe("1.0.0");
+            return new Response(null, {
+              status: 201,
+              headers: { location: "/storage/v1/upload/resumable/tus_1" },
+            });
+          }
+          if (parsedUrl.pathname === "/storage/v1/upload/resumable/tus_1" && req.method === "PATCH") {
+            const offset = Number(req.headers.get("upload-offset") ?? "0");
+            const chunk = new Uint8Array(await req.arrayBuffer());
+            tusOffsets.push(offset);
+            return new Response(null, {
+              status: 204,
+              headers: { "upload-offset": String(offset + chunk.byteLength) },
+            });
+          }
+          if (parsedUrl.pathname === "/storage/v1/bucket/docs" && req.method === "PUT") {
+            return Response.json({ message: "Updated" });
+          }
+          if (parsedUrl.pathname === "/functions/v1/stream-fn") {
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("chunk1-"));
+                controller.enqueue(new TextEncoder().encode("chunk2"));
+                controller.close();
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { "content-type": "text/plain" },
+            });
+          }
+          if (parsedUrl.pathname === "/functions/v1/bin-fn") {
+            return new Response(new Uint8Array([1, 2, 3]), {
+              status: 200,
+              headers: { "content-type": "application/octet-stream" },
+            });
+          }
+          if (parsedUrl.pathname.endsWith("/crdt/rooms/room-1/updates")) {
+            return Response.json({ seq: 7 });
+          }
+          return Response.json({ ok: true });
+        },
+      },
+    });
+
+    // Storage transform URLs
+    expect(
+      client.storage.from("avatars").getPublicUrl("u1.png", {
+        transform: { width: 200, height: 100, resize: "cover", quality: 80 },
+      }).data.publicUrl,
+    ).toBe(
+      "https://api.supacloud.example/storage/v1/render/image/public/avatars/u1.png?width=200&height=100&resize=cover&quality=80",
+    );
+
+    const signedUpload = await client.storage.from("docs").createSignedUploadUrl("hello.txt");
+    expect(signedUpload.data?.token).toBe("up_tok_1");
+    const putRes = await client.storage.from("docs").uploadToSignedUrl("hello.txt", "up_tok_1", "hello");
+    expect(putRes.data?.fullPath).toBe("docs/hello.txt");
+
+    const progress: Array<[number, number]> = [];
+    const tusBytes = new Uint8Array(2500);
+    const tusRes = await client.storage.from("docs").uploadResumable("big.bin", tusBytes, {
+      chunkSize: 1024,
+      onProgress: (up, total) => progress.push([up, total]),
+    });
+    expect(tusRes.error).toBeNull();
+    expect(tusOffsets).toEqual([0, 1024, 2048]);
+    expect(progress[progress.length - 1]).toEqual([2500, 2500]);
+
+    const updBucket = await client.storage.updateBucket("docs", { public: true });
+    expect(updBucket.data?.message).toBe("Updated");
+
+    // Functions responseType + invokeStream
+    const binRes = await client.functions.invoke<ArrayBuffer>("bin-fn", { responseType: "arrayBuffer" });
+    expect(binRes.error).toBeNull();
+    expect(new Uint8Array(binRes.data!)).toEqual(new Uint8Array([1, 2, 3]));
+
+    let streamed = "";
+    for await (const chunk of client.functions.invokeStream("stream-fn")) {
+      streamed += new TextDecoder().decode(chunk);
+    }
+    expect(streamed).toBe("chunk1-chunk2");
+
+    // CRDT Awareness & connectRoom
+    const transport = new MemoryRealtimeTransport();
+    const chA = new SupaCloudRealtimeChannel("crdt:room-1", transport);
+    const chB = new SupaCloudRealtimeChannel("crdt:room-1", transport);
+    chA.subscribe();
+    chB.subscribe();
+    const crdtClient = new SupaCloudCrdtClient({
+      managementApiUrl: "https://api.supacloud.example",
+      projectRef: "proj_1",
+      capabilityToken: "cap_1",
+      transport: async () => Response.json({ seq: 7 }),
+    });
+    const roomA = crdtClient.connectRoom("room-1", { channel: chA, clientId: "client-a" });
+    const roomB = crdtClient.connectRoom("room-1", {
+      channel: chB,
+      clientId: "client-b",
+      awareness: new SupaCloudCrdtAwareness("client-b"),
+    });
+    const receivedSeqs: number[] = [];
+    roomB.subscribe((evt) => {
+      if (evt.seq !== undefined) receivedSeqs.push(evt.seq);
+    });
+    roomA.awareness.setLocalState({ cursor: { x: 10, y: 20 } });
+    expect(roomB.awareness.getStates().get("client-a")).toEqual({ cursor: { x: 10, y: 20 } });
+    await roomA.applyUpdate({ mode: "lww_json", operations: [{ key: "title", value: "hi" }] });
+    expect(receivedSeqs).toEqual([7]);
+    await roomA.close();
+    await roomB.close();
   });
 });

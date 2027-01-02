@@ -137,7 +137,7 @@ test("compileProject & checkProject wire generateHealth (health.ts) and piiRedac
         },
       ],
     });
-    expect(invalidPii.diagnostics.some((d) => d.errorCode === "SC6012")).toBe(true);
+    expect(invalidPii.diagnostics.some((d) => d.errorCode === "SC6032")).toBe(true);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

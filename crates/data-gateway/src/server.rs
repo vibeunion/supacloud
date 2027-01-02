@@ -191,6 +191,7 @@ pub struct DataGatewayState {
     pub storage_upstream_url: String,
     pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
     pub auth_upstream_url: String,
+    pub auth_broker_url: String,
     pub auth_admin: crate::auth_admin::AuthAdmin,
     pub rest_upstream_url: String,
     pub realtime_upstream_url: String,

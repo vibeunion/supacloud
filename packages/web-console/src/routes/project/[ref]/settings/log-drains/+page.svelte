@@ -9,6 +9,7 @@
   import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
   import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
   import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import { t } from "svelte-i18n";
 
   interface LogDrain {
     id: string;
@@ -31,12 +32,12 @@
   let newUrl = $state("");
   let newToken = $state("");
 
-  const DRAIN_TYPES = [
-    { id: "webhook", label: "Webhook", icon: "🌐", desc: "发送日志到自定义 HTTP 端点" },
-    { id: "datadog", label: "Datadog", icon: "🐕", desc: "发送到 Datadog Log Management" },
-    { id: "loki", label: "Grafana Loki", icon: "📊", desc: "发送到 Grafana Loki 日志聚合服务" },
-    { id: "elasticsearch", label: "Elasticsearch", icon: "🔍", desc: "发送到 Elasticsearch / OpenSearch" },
-  ];
+  const DRAIN_TYPES = $derived([
+    { id: "webhook", label: "Webhook", icon: "🌐", desc: $t("Settings.log_drains_type_webhook") },
+    { id: "datadog", label: "Datadog", icon: "🐕", desc: $t("Settings.log_drains_type_datadog") },
+    { id: "loki", label: "Grafana Loki", icon: "📊", desc: $t("Settings.log_drains_type_loki") },
+    { id: "elasticsearch", label: "Elasticsearch", icon: "🔍", desc: $t("Settings.log_drains_type_es") },
+  ]);
 
   const drainsQuery = createQuery(() => ({
     queryKey: ["log_drains", projectRef],
@@ -76,7 +77,7 @@
         body: JSON.stringify({ name: newName, type: newType, url: newUrl, token: newToken || undefined }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.message || "创建失败");
+      if (!res.ok) throw new Error(data.error || data.message || $t("Settings.log_drains_create_failed"));
       return data;
     },
     onSuccess: () => {
@@ -84,12 +85,12 @@
       newName = "";
       newUrl = "";
       newToken = "";
-      msg = "✅ 日志转发目标已添加";
+      msg = $t("Settings.log_drains_created");
       setTimeout(() => (msg = null), 3000);
       queryClient.invalidateQueries({ queryKey: ["log_drains", projectRef] });
     },
     onError: (err: unknown) => {
-      errMsg = (err instanceof Error ? err.message : String(err)) || "创建失败";
+      errMsg = (err instanceof Error ? err.message : String(err)) || $t("Settings.log_drains_create_failed");
     },
   }));
 
@@ -101,12 +102,12 @@
         body: JSON.stringify({ enabled: !drain.enabled }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.message || "更新失败");
+      if (!res.ok) throw new Error(data.error || data.message || $t("Settings.log_drains_update_failed"));
       return data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["log_drains", projectRef] }),
     onError: (err: unknown) => {
-      errMsg = (err instanceof Error ? err.message : String(err)) || "更新失败";
+      errMsg = (err instanceof Error ? err.message : String(err)) || $t("Settings.log_drains_update_failed");
     },
   }));
 
@@ -114,26 +115,26 @@
     mutationFn: async (drainId: string) => {
       const res = await apiClient(`/v1/projects/${projectRef}/log-drains/${drainId}`, { method: "DELETE" });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.message || "删除失败");
+      if (!res.ok) throw new Error(data.error || data.message || $t("Settings.log_drains_delete_failed"));
       return data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["log_drains", projectRef] }),
     onError: (err: unknown) => {
-      errMsg = (err instanceof Error ? err.message : String(err)) || "删除失败";
+      errMsg = (err instanceof Error ? err.message : String(err)) || $t("Settings.log_drains_delete_failed");
     },
   }));
 
   function addDrain() {
     errMsg = null;
     if (!newName.trim() || !newUrl.trim()) {
-      errMsg = "请填写名称和端点 URL";
+      errMsg = $t("Settings.log_drains_required_fields");
       return;
     }
     createDrainMutation.mutate();
   }
 
   function removeDrain(id: string) {
-    if (!confirm("确定删除此日志转发目标？")) return;
+    if (!confirm($t("Settings.log_drains_delete_confirm"))) return;
     deleteMutation.mutate(id);
   }
 
@@ -145,11 +146,11 @@
 <PagePattern
   kind="list"
   pageId="log-drains"
-  title="日志转发"
-  description="将项目日志转发到外部日志服务进行聚合和分析"
+  title={$t("Settings.log_drains_title")}
+  description={$t("Settings.log_drains_desc")}
   state={pageState}
-  stateTitle={pageState === "error" ? (loadError || "加载失败") : pageState === "empty" ? "暂无日志转发目标" : "加载中..."}
-  stateDescription={pageState === "empty" ? "点击上方按钮添加第一个日志转发目标" : pageState === "error" ? loadError || undefined : undefined}
+  stateTitle={pageState === "error" ? (loadError || $t("Settings.log_drains_load_failed")) : pageState === "empty" ? $t("Settings.log_drains_empty_title") : $t("Common.loading")}
+  stateDescription={pageState === "empty" ? $t("Settings.log_drains_empty_desc") : pageState === "error" ? loadError || undefined : undefined}
   retry={() => { void drainsQuery.refetch(); }}
   class="h-full"
 >
@@ -158,11 +159,11 @@
       onclick={() => (showAdd = !showAdd)}
       class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
     >
-      <Plus size={14} /> 添加目标
+      <Plus size={14} /> {$t("Settings.log_drains_add_target")}
     </button>
   {/snippet}
   {#snippet toolbar()}
-    <FilterToolbar bind:query={drainQuery} placeholder="搜索名称、类型或地址" clearLabel="清除搜索" />
+    <FilterToolbar bind:query={drainQuery} placeholder={$t("Settings.log_drains_search_placeholder")} clearLabel={$t("Common.clear_search")} />
   {/snippet}
 
   {#if msg}
@@ -174,10 +175,10 @@
 
   {#if showAdd}
     <div class="rounded-xl border bg-card p-5 space-y-4">
-      <h3 class="text-sm font-semibold">添加日志转发目标</h3>
+      <h3 class="text-sm font-semibold">{$t("Settings.log_drains_add_panel_title")}</h3>
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <span class="text-xs text-muted-foreground">名称</span>
+          <span class="text-xs text-muted-foreground">{$t("Settings.log_drains_name")}</span>
           <Input
             type="text"
             bind:value={newName}
@@ -185,7 +186,7 @@
             class="w-full mt-1 text-xs" />
         </div>
         <div>
-          <span class="text-xs text-muted-foreground">类型</span>
+          <span class="text-xs text-muted-foreground">{$t("Settings.log_drains_type")}</span>
           <NativeCustomizableSelect
             value={newType}
             onchange={(next) => { newType = next as typeof newType; }}
@@ -195,7 +196,7 @@
         </div>
       </div>
       <div>
-        <span class="text-xs text-muted-foreground">端点 URL</span>
+        <span class="text-xs text-muted-foreground">{$t("Settings.log_drains_endpoint_url")}</span>
         <Input
           type="url"
           bind:value={newUrl}
@@ -203,19 +204,19 @@
           class="w-full mt-1 text-xs font-mono" />
       </div>
       <div>
-        <span class="text-xs text-muted-foreground">认证 Token（可选）</span>
+        <span class="text-xs text-muted-foreground">{$t("Settings.log_drains_token_label")}</span>
         <Input
           type="password"
           bind:value={newToken}
-          placeholder="Bearer token 或 API Key"
+          placeholder={$t("Settings.log_drains_token_placeholder")}
           class="w-full mt-1 text-xs font-mono" />
       </div>
       <div class="flex justify-end gap-2">
-        <button onclick={() => (showAdd = false)} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">取消</button>
+        <button onclick={() => (showAdd = false)} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">{$t("Common.cancel")}</button>
         <Button type="button" size="sm" onclick={addDrain}
           disabled={createDrainMutation.isPending}>
           {#if createDrainMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
-          添加
+          {$t("Settings.log_drains_add_submit")}
         </Button>
       </div>
     </div>
@@ -223,16 +224,16 @@
 
   <div class="rounded-lg border bg-blue-500/5 border-blue-500/20 p-3 flex items-start gap-2">
     <Send size={14} class="text-blue-600 mt-0.5 shrink-0" />
-    <p class="text-xs text-blue-700">日志转发支持将 PostgreSQL 查询日志、Auth 事件、Storage Access 日志等实时推送到外部服务。支持 Webhook、Datadog、Grafana Loki、Elasticsearch 等目标。</p>
+    <p class="text-xs text-blue-700">{$t("Settings.log_drains_intro")}</p>
   </div>
 
   {#if isLoading}
-    <p class="text-xs font-mono uppercase tracking-widest text-muted-foreground">加载中...</p>
+    <p class="text-xs font-mono uppercase tracking-widest text-muted-foreground">{$t("Common.loading")}</p>
   {:else if filteredDrains.length === 0}
     <DataState
       state={drains.length === 0 ? "empty" : "filtered-empty"}
-      title={drains.length === 0 ? "暂无日志转发目标" : "没有匹配结果"}
-      description={drains.length === 0 ? "点击上方按钮添加第一个日志转发目标" : "请调整或清除搜索条件。"}
+      title={drains.length === 0 ? $t("Settings.log_drains_empty_title") : $t("Settings.log_drains_filtered_empty")}
+      description={drains.length === 0 ? $t("Settings.log_drains_empty_desc") : $t("Settings.log_drains_filtered_desc")}
     />
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">

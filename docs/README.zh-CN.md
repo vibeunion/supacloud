@@ -52,7 +52,7 @@
 - [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、6 项只读编译器 MCP 工具、`aspects --html` / `--sarif` 离线审查、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
 - [数据库治理、ZModel RLS 与环境晋级](./database-governance.zh-CN.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`FORCE ROW LEVEL SECURITY`、`SC4255` B-tree 复合索引 QuickFix 与 PGlite/PG `EXPLAIN` 退化检测及迁移晋级流 ([English](./database-governance.md))
 - [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.zh-CN.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime `compat_epoch >= 2` 窗口、`enc:v2:` 密钥重封装及网关零流量切换门禁 ([English](./compatibility-and-deprecation-policy.md))
-- [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 260 项现行编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引
+- [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 277 项现行编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引
 
 ## 6. 身份鉴权、私有缓存、存储媒体与客户端 SDK
 

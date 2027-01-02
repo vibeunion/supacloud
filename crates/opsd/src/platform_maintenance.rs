@@ -698,6 +698,8 @@ mod tests {
             functions_root: functions_root.clone(),
             snapshot_dir: root.join("runtime"),
             tenants_dir: root.join("tenants"),
+            storage_root: None,
+            frontends_root: None,
             config_paths: Vec::new(),
             database_url: Some("postgresql://u:p@localhost:5432/meta".to_owned()),
             iam_database_url: None,

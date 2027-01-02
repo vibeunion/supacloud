@@ -7,6 +7,7 @@
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { apiClient } from "$lib/api";
   import { ArrowLeft, Loader2 } from "lucide-svelte";
+  import { t } from "svelte-i18n";
 
   let name = $state("");
   let isCreating = $state(false);
@@ -25,17 +26,17 @@
       body: JSON.stringify({ name: projectName }),
     });
     const project: unknown = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(errorMessage(project, "创建项目失败"));
+    if (!response.ok) throw new Error(errorMessage(project, $t("Projects.create_failed")));
 
     const ref = (project as Record<string, unknown> | null)?.ref;
-    if (typeof ref !== "string" || !ref) throw new Error("创建项目响应缺少项目标识");
+    if (typeof ref !== "string" || !ref) throw new Error($t("Projects.create_missing_ref"));
     return ref;
   }
 
   async function createProject() {
     const projectName = name.trim();
     if (!projectName) {
-      error = "请输入项目名称";
+      error = $t("Projects.create_name_required");
       return;
     }
 
@@ -45,18 +46,18 @@
       const ref = await submitProjectCreation(projectName);
       window.location.assign(`/project/${encodeURIComponent(ref)}`);
     } catch (caught) {
-      error = caught instanceof Error ? caught.message : "创建项目失败";
+      error = caught instanceof Error ? caught.message : $t("Projects.create_failed");
     } finally {
       isCreating = false;
     }
   }
 </script>
 
-<PagePattern kind="form" title="新建项目" description="创建后会在后台初始化数据库与服务。">
+<PagePattern kind="form" title={$t("Projects.create_title")} description={$t("Projects.create_desc")}>
   {#snippet actions()}
-    <Button variant="outline" size="sm" href="/projects" aria-label="返回项目列表">
+    <Button variant="outline" size="sm" href="/projects" aria-label={$t("Projects.create_back_to_list")}>
       <ArrowLeft size={15} />
-      返回项目列表
+      {$t("Projects.create_back_to_list")}
     </Button>
   {/snippet}
 
@@ -64,7 +65,7 @@
     <ProForm submitter={false} onFinish={() => void createProject()}>
       <ProFormText
         name="name"
-        label="项目名称"
+        label={$t("Projects.create_name_label")}
         bind:value={name}
         required={true}
         maxLength={100}
@@ -76,13 +77,13 @@
       {/if}
 
       <div class="flex justify-end gap-2 pt-3">
-        <Button variant="outline" href="/projects">取消</Button>
+        <Button variant="outline" href="/projects">{$t("Common.cancel")}</Button>
         <Button type="submit" disabled={isCreating}>
           {#if isCreating}
             <Loader2 size={16} class="animate-spin" />
-            正在创建…
+            {$t("Projects.create_submitting")}
           {:else}
-            创建项目
+            {$t("Projects.create_submit")}
           {/if}
         </Button>
       </div>

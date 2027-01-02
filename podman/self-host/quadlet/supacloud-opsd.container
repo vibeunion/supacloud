@@ -1,0 +1,30 @@
+[Unit]
+PartOf=supacloud.target
+Description=SupaCloud Autonomous Ops Daemon (opsd)
+Requires=supacloud-postgres.service
+After=supacloud-postgres.service
+
+[Container]
+Image=localhost/supacloud-management-api:local
+Entrypoint=/usr/local/bin/supacloud-opsd
+ContainerName=supacloud-opsd
+Network=supacloud.network
+NetworkAlias=opsd
+EnvironmentFile=/etc/supacloud/management-api.env
+Environment=OPSD_BIND_HOST=0.0.0.0
+Environment=OPSD_PORT=9110
+Volume=/var/lib/supacloud/tenants:/etc/supabase/tenants:z
+Volume=/var/lib/supacloud/functions:/data/functions:z
+Volume=/var/lib/supacloud/frontends:/var/supacloud/frontends:z
+PublishPort=127.0.0.1:9110:9110
+HealthCmd=curl -fsS http://127.0.0.1:9110/health
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=12
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=supacloud.target

@@ -1005,7 +1005,7 @@ See [Application Framework Guide](../../docs/application-framework.md), [Databas
 
 ## Metalama 2027.0 / Roslyn Waves 2–6 Governance, Offline HTML Workbench, SARIF 2.1.0 & 6 Compiler MCP Tools
 
-`@supacloud/compiler` enforces **260** cataloged `SC1xxx`–`SC8xxx` diagnostics across its 8-tier Metalama Fabric cascade while strictly preserving the 5 frozen zero-reflection / zero-eval architectural ceilings:
+`@supacloud/compiler` enforces **277** cataloged `SC1xxx`–`SC8xxx` diagnostics across its 8-tier Metalama Fabric cascade while strictly preserving the 5 frozen zero-reflection / zero-eval architectural ceilings:
 
 - **Architecture-as-Code & Caching Governance**: `@Internal` (`SC4257`), `@Closed()` / `internal-only-implement` (`SC4258`), `includeDerivedTypes: true` transitive reference propagation (`SC4240`/`SC4251`), `@Immutable()` (`SC4256`/`SC6016`), `CachingProfile` compile-time folding (`SC4056`), cycle-checked `tagDependencies` cascading invalidation DAGs (`SC4057`), platform compatibility matrix (`SC4058`), and Roslyn security/correctness gates (`SC6017`–`SC6028`).
 - **Zero-JS Offline Dual-Pane HTML Weaving Report (`aspects --html`) & OASIS SARIF 2.1.0 (`--sarif`)**:
@@ -1014,7 +1014,7 @@ See [Application Framework Guide](../../docs/application-framework.md), [Databas
   supacloud-compiler check --strict --vcs-clean --sarif ./reports/supacloud.sarif
   ```
   `aspects --html` emits a self-contained, zero-script HTML5 workbench combining `.mlsym` semantic hashes, Reverse Aspect Usage Index, 8-tier provenance, Authored vs. Woven side-by-side code panes, and audited `skipAspects` / `suppressDiagnostics` exemptions. `--sarif` emits OASIS SARIF 2.1.0 JSON enriched with precomputed dry-run `fixes[].artifactChanges[]` patches ready for `github/codeql-action/upload-sarif@v3` and IDE SARIF viewers.
-- **Six `Metalama.Mcp`-Aligned Read-Only Compiler MCP Tools (`mcp-tool`)**: `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif`, `app_diagnostic_explain` (offline lookup across all 260 `docs/errors/SC*.md` guides), and `app_code_metrics` (cyclomatic complexity & DI fan-in).
+- **Six `Metalama.Mcp`-Aligned Read-Only Compiler MCP Tools (`mcp-tool`)**: `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif`, `app_diagnostic_explain` (offline lookup across all 277 `docs/errors/SC*.md` guides), and `app_code_metrics` (cyclomatic complexity & DI fan-in).
 
 See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md), [Unified CLI & MCP Reference](../../docs/cli-guide.md), and [5-Framework AOP Matrix & Side-by-Side Syntax Comparison](../../docs/framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison).
 

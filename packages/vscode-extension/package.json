@@ -15,6 +15,8 @@
   ],
   "activationEvents": [
     "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:svelte",
     "onLanguage:zmodel",
     "onLanguage:graphql",
     "workspaceContains:**/supacloud.config.*",
@@ -76,7 +78,8 @@
     "build": "tsc -p tsconfig.json",
     "watch": "tsc -w -p tsconfig.json",
     "bundle": "bun build src/extension.ts --outfile dist/extension.js --target node --external vscode --format esm",
-    "package:vsix": "bun run bundle && node scripts/package-vsix.mjs"
+    "bundle:lsp": "bun build ../compiler/src/cli.ts --outfile dist/lsp-server.mjs --target node --format esm",
+    "package:vsix": "bun run bundle && bun run bundle:lsp && node scripts/package-vsix.mjs"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",

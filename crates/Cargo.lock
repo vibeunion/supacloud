@@ -9233,6 +9233,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]
@@ -9429,6 +9430,7 @@ dependencies = [
  "subtle",
  "supacloud-ai-gateway",
  "supacloud-app-compiler",
+ "supacloud-auth-broker",
  "supacloud-contracts",
  "supacloud-data-gateway",
  "supacloud-dataplane-core",

@@ -338,7 +338,7 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
             });
             const existingTableSet = new Set([...createdTables.keys()].map((t) => `public.${t}`));
 
-            // 1) SC4101 missing RLS scan column index autofix on already-migrated tables
+            // 1) SC4109 missing RLS scan column index autofix on already-migrated tables
             const existingTablePolicies = projected.policies.filter((p) => existingTableSet.has(`${p.schema}.${p.table}`));
             if (existingTablePolicies.length > 0) {
                 const indexDiags = lintRlsIndexes({
@@ -382,7 +382,7 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
                         code: "VIBECODING_RLS_INDEX_MISSING",
                         message: `RLS USING predicate column(s) lack supporting index: ${missingIndexes.map((i) => `${i.schema}.${i.table}.${i.column}`).join(", ")}`,
                         file: "zenstack/schema.zmodel",
-                        suggestion: "Add supporting B-tree indexes on RLS scan columns to prevent sequential scan bottlenecks (SC4101).",
+                        suggestion: "Add supporting B-tree indexes on RLS scan columns to prevent sequential scan bottlenecks (SC4109).",
                         fix: {
                             type: "create_rls_index_migration",
                             targetFile: `supabase/migrations/${nextStamp()}_add_rls_indexes.sql`,

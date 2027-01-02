@@ -178,6 +178,42 @@ pub fn check_diagnostic_docs_codes(crates_dir: &Path) -> DiagnosticDocsReport {
     }
 
     walk_rs(crates_dir, &mut codes, &mut malformed);
+
+    if let Some(repo_root) = crates_dir.parent() {
+        let compiler_src = repo_root.join("packages/compiler/src");
+        let docs_dir = repo_root.join("docs/errors");
+        if compiler_src.is_dir() && docs_dir.is_dir() {
+            static TS_SC_RE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r#"["'](SC\d{4})["']"#).expect("sc regex"));
+            let mut ts_files = Vec::new();
+            walk_non_test_ts_files(&compiler_src, &mut ts_files);
+            let retired_docs: BTreeSet<&str> = [
+                "SC0000", "SC9001", "SC9002", "SC9003", "SC9004", "SC9005", "SC9006", "SC9007",
+                "SC9008", "SC9009",
+            ]
+            .into_iter()
+            .collect();
+            let mut ts_codes = BTreeSet::new();
+            for file in ts_files {
+                if let Ok(raw) = fs::read_to_string(&file) {
+                    for cap in TS_SC_RE.captures_iter(&raw) {
+                        let code = cap[1].to_owned();
+                        if retired_docs.contains(code.as_str()) {
+                            continue;
+                        }
+                        ts_codes.insert(code);
+                    }
+                }
+            }
+            for code in ts_codes {
+                if !docs_dir.join(format!("{code}.md")).is_file() {
+                    malformed.push(format!("undocumented:{code}"));
+                }
+                codes.insert(code);
+            }
+        }
+    }
+
     DiagnosticDocsReport {
         ok: malformed.is_empty(),
         unique_codes_discovered: codes.into_iter().collect(),
@@ -311,5 +347,32 @@ mod tests {
             prepared.required_published,
             vec!["@supacloud/contracts@0.81.0".to_owned()]
         );
+    }
+
+    #[test]
+    fn check_diagnostic_docs_codes_flags_undocumented_ts_code_and_passes_real_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+        fs::create_dir_all(root.join("packages/compiler/src")).unwrap();
+        fs::create_dir_all(root.join("docs/errors")).unwrap();
+        fs::write(root.join("docs/errors/SC1001.md"), "# SC1001\n").unwrap();
+        fs::write(
+            root.join("packages/compiler/src/sample.ts"),
+            r#"export const a = "SC1001"; export const b = "SC9999";"#,
+        )
+        .unwrap();
+        let rep = check_diagnostic_docs_codes(&root.join("crates"));
+        assert!(!rep.ok);
+        assert!(rep.malformed_codes.contains(&"undocumented:SC9999".to_owned()));
+        assert!(rep.unique_codes_discovered.contains(&"SC1001".to_owned()));
+
+        let real_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo-doctor lives under crates/repo-doctor");
+        let real = check_diagnostic_docs_codes(&real_root.join("crates"));
+        assert!(real.ok, "unexpected docs-check failures: {:?}", real.malformed_codes);
+        assert!(real.unique_codes_discovered.len() >= 260);
     }
 }

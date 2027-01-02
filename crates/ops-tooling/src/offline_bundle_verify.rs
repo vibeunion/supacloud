@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(verified.bundle_kind, "core");
         assert_eq!(verified.release_version, "0.159.0");
         assert!(verified.requires_backup);
-        assert_eq!(verified.component_paths.len(), 18);
+        assert_eq!(verified.component_paths.len(), 17);
         assert!(verified
             .component_paths
             .iter()
