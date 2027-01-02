@@ -245,7 +245,7 @@ pub fn list_project_logical_backups(
         if !name.ends_with(".json") {
             continue;
         }
-        if let Ok(raw) = fs::read(&entry.path()) {
+        if let Ok(raw) = fs::read(entry.path()) {
             if let Ok(rec) = serde_json::from_slice::<LogicalBackupRecord>(&raw) {
                 items.push(rec);
             }
