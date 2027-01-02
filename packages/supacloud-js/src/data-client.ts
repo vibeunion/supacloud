@@ -94,7 +94,7 @@ export class SupaCloudDataClient<
   readonly realtime: SupaCloudRealtimeAdapter;
   readonly lsnTracker: CausalLsnTracker;
 
-  private readonly activeChannels = new Set<SupaCloudRealtimeChannel>();
+  public readonly activeChannels = new Set<SupaCloudRealtimeChannel>();
 
   constructor(
     projectUrl: string,

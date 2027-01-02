@@ -86,8 +86,8 @@ export interface RealtimeTransport {
  * In-memory transport for testing, embedded runtimes, and local event dispatch.
  */
 export class MemoryRealtimeTransport implements RealtimeTransport {
-  private subscribers = new Map<string, Set<(msg: RealtimeTransportMessage) => void>>();
-  private connected = true;
+  public subscribers = new Map<string, Set<(msg: RealtimeTransportMessage) => void>>();
+  public connected = true;
 
   connect(): void {
     this.connected = true;
@@ -146,25 +146,25 @@ export class MemoryRealtimeTransport implements RealtimeTransport {
  */
 export class SupaCloudRealtimeChannel {
   readonly topic: string;
-  private readonly config: RealtimeChannelConfig;
-  private readonly transport: RealtimeTransport;
-  private channelStatus: RealtimeChannelStatus = "CLOSED";
+  public readonly config: RealtimeChannelConfig;
+  public readonly transport: RealtimeTransport;
+  public channelStatus: RealtimeChannelStatus = "CLOSED";
 
-  private statusCallbacks: Array<(status: RealtimeChannelStatus, err?: Error) => void> = [];
-  private broadcastCallbacks: Array<{
+  public statusCallbacks: Array<(status: RealtimeChannelStatus, err?: Error) => void> = [];
+  public broadcastCallbacks: Array<{
     event: string;
     callback: (payload: RealtimeBroadcastPayload) => void;
   }> = [];
-  private presenceCallbacks: Array<{
+  public presenceCallbacks: Array<{
     event: "sync" | "join" | "leave";
     callback: (payload: unknown) => void;
   }> = [];
 
-  private presences: RealtimePresenceState = {};
-  private presenceKey: string;
-  private localPresenceRef: string;
-  private transportUnsubscribe: (() => void) | null = null;
-  private subscriptionTimer: ReturnType<typeof setTimeout> | null = null;
+  public presences: RealtimePresenceState = {};
+  public presenceKey: string;
+  public localPresenceRef: string;
+  public transportUnsubscribe: (() => void) | null = null;
+  public subscriptionTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     topic: string,
@@ -454,7 +454,7 @@ export class SupaCloudRealtimeChannel {
     return this.presences as RealtimePresenceState<T>;
   }
 
-  private emitStatus(status: RealtimeChannelStatus, err?: Error): void {
+  public emitStatus(status: RealtimeChannelStatus, err?: Error): void {
     this.channelStatus = status;
     for (const cb of this.statusCallbacks) {
       try {
@@ -465,7 +465,7 @@ export class SupaCloudRealtimeChannel {
     }
   }
 
-  private handleIncomingMessage(message: RealtimeTransportMessage): void {
+  public handleIncomingMessage(message: RealtimeTransportMessage): void {
     const { event, payload } = message;
 
     if (event === "broadcast") {
@@ -513,7 +513,7 @@ export class SupaCloudRealtimeChannel {
     }
   }
 
-  private dispatchBroadcast(event: string, payload: unknown): void {
+  public dispatchBroadcast(event: string, payload: unknown): void {
     for (const listener of this.broadcastCallbacks) {
       if (listener.event === "*" || listener.event === event) {
         try {
@@ -529,7 +529,7 @@ export class SupaCloudRealtimeChannel {
     }
   }
 
-  private dispatchPresence(event: "sync" | "join" | "leave", payload: unknown): void {
+  public dispatchPresence(event: "sync" | "join" | "leave", payload: unknown): void {
     for (const listener of this.presenceCallbacks) {
       if (listener.event === event) {
         try {

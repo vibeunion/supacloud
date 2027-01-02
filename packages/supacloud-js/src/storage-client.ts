@@ -83,10 +83,10 @@ async function parseStorageError(response: Response): Promise<StorageError> {
 
 export class SupaCloudStorageBucketApi {
   constructor(
-    private readonly baseUrl: string,
-    private readonly bucketId: string,
-    private readonly fetchImpl: FetchTransport,
-    private readonly buildHeaders: (extra?: Record<string, string>) => Promise<Record<string, string>>,
+    public readonly baseUrl: string,
+    public readonly bucketId: string,
+    public readonly fetchImpl: FetchTransport,
+    public readonly buildHeaders: (extra?: Record<string, string>) => Promise<Record<string, string>>,
   ) {}
 
   async upload(
@@ -105,7 +105,7 @@ export class SupaCloudStorageBucketApi {
     return this.uploadOrUpdate("PUT", path, fileBody, options);
   }
 
-  private async uploadOrUpdate(
+  public async uploadOrUpdate(
     method: "POST" | "PUT",
     path: string,
     fileBody: BodyInit | ArrayBufferView,
@@ -368,10 +368,10 @@ export interface SupaCloudStorageClientOptions {
 }
 
 export class SupaCloudStorageClient {
-  private readonly baseUrl: string;
-  private readonly baseHeaders: Record<string, string>;
-  private readonly fetchImpl: FetchTransport;
-  private readonly getAuthHeaders:
+  public readonly baseUrl: string;
+  public readonly baseHeaders: Record<string, string>;
+  public readonly fetchImpl: FetchTransport;
+  public readonly getAuthHeaders:
     | (() => Promise<Record<string, string>> | Record<string, string>)
     | undefined;
 
@@ -382,7 +382,7 @@ export class SupaCloudStorageClient {
     this.getAuthHeaders = options.getAuthHeaders;
   }
 
-  private async buildHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  public async buildHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
     const dynamicHeaders = this.getAuthHeaders ? await this.getAuthHeaders() : {};
     const bag = new MiniProgramHeaders(this.baseHeaders);
     for (const [k, v] of Object.entries(dynamicHeaders)) bag.set(k, v);

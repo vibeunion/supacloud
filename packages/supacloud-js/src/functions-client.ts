@@ -86,11 +86,11 @@ function isBinaryOrStreamBody(value: unknown): value is BodyInit {
 }
 
 export class SupaCloudFunctionsInvokeClient {
-  private readonly baseUrl: string;
-  private baseHeaders: Record<string, string>;
-  private readonly defaultRegion: string | undefined;
-  private readonly fetchImpl: FetchTransport;
-  private readonly getAuthHeaders:
+  public readonly baseUrl: string;
+  public baseHeaders: Record<string, string>;
+  public readonly defaultRegion: string | undefined;
+  public readonly fetchImpl: FetchTransport;
+  public readonly getAuthHeaders:
     | (() => Promise<Record<string, string>> | Record<string, string>)
     | undefined;
 

@@ -169,22 +169,22 @@ function normalizeUserObject(
  */
 export class SupaCloudSessionAuthClient {
   readonly oidc: SupaCloudFerrisKeyOidcClient | undefined;
-  private readonly authUrl: string;
-  private readonly baseOrigin: string;
-  private readonly apikey: string | undefined;
-  private readonly baseHeaders: Record<string, string>;
-  private readonly storage: SupaCloudAuthStorage;
-  private readonly storageKey: string;
-  private readonly persistSession: boolean;
-  private readonly autoRefreshEnabled: boolean;
-  private readonly fetchImpl: FetchTransport;
+  public readonly authUrl: string;
+  public readonly baseOrigin: string;
+  public readonly apikey: string | undefined;
+  public readonly baseHeaders: Record<string, string>;
+  public readonly storage: SupaCloudAuthStorage;
+  public readonly storageKey: string;
+  public readonly persistSession: boolean;
+  public readonly autoRefreshEnabled: boolean;
+  public readonly fetchImpl: FetchTransport;
 
-  private currentSession: Session | null = null;
-  private hydrated = false;
-  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private inflightRefresh: Promise<{ data: { session: Session | null; user: User | null }; error: AuthError | null }> | null = null;
-  private listenerSeq = 0;
-  private readonly listeners = new Map<string, AuthStateChangeSubscription>();
+  public currentSession: Session | null = null;
+  public hydrated = false;
+  public refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  public inflightRefresh: Promise<{ data: { session: Session | null; user: User | null }; error: AuthError | null }> | null = null;
+  public listenerSeq = 0;
+  public readonly listeners = new Map<string, AuthStateChangeSubscription>();
 
   constructor(options: SupaCloudSessionAuthOptions) {
     this.authUrl = options.url.replace(/\/+$/, "");
@@ -216,7 +216,7 @@ export class SupaCloudSessionAuthClient {
     }
   }
 
-  private buildRequestHeaders(jwt?: string): Record<string, string> {
+  public buildRequestHeaders(jwt?: string): Record<string, string> {
     const bag = new MiniProgramHeaders(this.baseHeaders);
     if (this.apikey && !bag.has("apikey")) {
       bag.set("apikey", this.apikey);
@@ -229,7 +229,7 @@ export class SupaCloudSessionAuthClient {
     return bag.toRecord();
   }
 
-  private async ensureHydrated(): Promise<void> {
+  public async ensureHydrated(): Promise<void> {
     if (this.hydrated) return;
     this.hydrated = true;
     if (!this.persistSession) return;
@@ -250,7 +250,7 @@ export class SupaCloudSessionAuthClient {
     }
   }
 
-  private async saveSession(session: Session, event: AuthChangeEvent): Promise<void> {
+  public async saveSession(session: Session, event: AuthChangeEvent): Promise<void> {
     this.currentSession = session;
     this.hydrated = true;
     if (this.persistSession) {
@@ -262,7 +262,7 @@ export class SupaCloudSessionAuthClient {
     this.emit(event, session);
   }
 
-  private scheduleNextRefresh(session: Session): void {
+  public scheduleNextRefresh(session: Session): void {
     this.clearRefreshTimer();
     const nowSec = Math.floor(Date.now() / 1000);
     const expSec = session.expires_at ?? nowSec + session.expires_in;
@@ -274,14 +274,14 @@ export class SupaCloudSessionAuthClient {
     }, delayMs);
   }
 
-  private clearRefreshTimer(): void {
+  public clearRefreshTimer(): void {
     if (this.refreshTimer !== null) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
     }
   }
 
-  private emit(event: AuthChangeEvent, session: Session | null): void {
+  public emit(event: AuthChangeEvent, session: Session | null): void {
     for (const sub of [...this.listeners.values()]) {
       try {
         sub.callback(event, session);

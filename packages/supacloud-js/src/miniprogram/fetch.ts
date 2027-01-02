@@ -63,8 +63,8 @@ export function createCausalLsnTracker(initialLsn?: string | null): CausalLsnTra
 }
 
 export class MiniProgramHeaders {
-  private readonly map = new Map<string, string>();
-  private readonly casing = new Map<string, string>();
+  public readonly map = new Map<string, string>();
+  public readonly casing = new Map<string, string>();
 
   constructor(init?: HeadersInit | MiniProgramHeaders | Record<string, string>) {
     if (!init) return;

@@ -196,7 +196,7 @@ export class PostrustTransformBuilder<
   TResult,
 > implements PromiseLike<PostrustSingleResponse<TResult>>
 {
-  protected readonly state: PostrustRequestState;
+  public readonly state: PostrustRequestState;
 
   constructor(state: PostrustRequestState) {
     this.state = state;
@@ -308,7 +308,7 @@ export class PostrustTransformBuilder<
     return this.execute().then(onfulfilled, onrejected);
   }
 
-  private async execute(): Promise<PostrustSingleResponse<TResult>> {
+  public async execute(): Promise<PostrustSingleResponse<TResult>> {
     try {
       throwIfAborted(this.state.signal);
       const dynamicAuth = this.state.getAuthHeaders ? await this.state.getAuthHeaders() : {};
@@ -655,7 +655,7 @@ export class PostrustQueryBuilder<
   TRelation extends GenericTable | GenericView,
 > {
   constructor(
-    private readonly config: {
+    public readonly config: {
       baseUrl: string;
       relationName: string;
       schema: string;
@@ -667,7 +667,7 @@ export class PostrustQueryBuilder<
     },
   ) {}
 
-  private baseState(method: PostrustRequestState["method"]): PostrustRequestState {
+  public baseState(method: PostrustRequestState["method"]): PostrustRequestState {
     return {
       method,
       baseUrl: this.config.baseUrl,
@@ -812,10 +812,10 @@ export class SupaCloudPostrustClient<
   readonly url: string;
   readonly headers: Record<string, string>;
   readonly lsnTracker: CausalLsnTracker | undefined;
-  private readonly schemaName: string;
-  private readonly explicitSchema: boolean;
-  private readonly fetchImpl: FetchTransport;
-  private readonly getAuthHeaders:
+  public readonly schemaName: string;
+  public readonly explicitSchema: boolean;
+  public readonly fetchImpl: FetchTransport;
+  public readonly getAuthHeaders:
     | (() => Promise<Record<string, string>> | Record<string, string>)
     | undefined;
 
