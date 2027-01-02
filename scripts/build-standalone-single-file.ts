@@ -47,6 +47,7 @@ const parsedCliArgs = parseArgs({
     "postgres-dir": { type: "string" },
     "fetch-sidecars": { type: "boolean" },
     "build-postrust-from-source": { type: "boolean" },
+    "build-ferriskey-from-source": { type: "boolean" },
     "build-gotrue-from-source": { type: "boolean" },
     "require-sidecars": { type: "boolean" },
     "auto-stage-postgres": { type: "boolean" },
@@ -68,6 +69,7 @@ type StandaloneBuildStringFlag =
 type StandaloneBuildBooleanFlag =
   | "--fetch-sidecars"
   | "--build-postrust-from-source"
+  | "--build-ferriskey-from-source"
   | "--build-gotrue-from-source"
   | "--require-sidecars"
   | "--auto-stage-postgres"
@@ -108,7 +110,10 @@ function parseShellVars(scriptPath: string): Record<string, string> {
     if (!line || line.startsWith("#")) continue;
     const m = /^([A-Z0-9_]+)="([^"]*)"$/.exec(line);
     if (m && m[1] && m[2] !== undefined) {
-      out[m[1]] = m[2].replace(/\$\{([A-Z0-9_]+)\}/g, (_, k: string) => out[k] ?? "");
+      out[m[1]] = m[2].replace(
+        /\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g,
+        (_, k: string, fallback: string | undefined) => out[k] ?? fallback ?? "",
+      );
     }
   }
   return out;
@@ -154,22 +159,37 @@ function hostPresetName(): string | undefined {
   return undefined;
 }
 
+function detectHostPostgresMajor(pgDir: string): number | undefined {
+  const postgresBin = join(pgDir, "bin", "postgres");
+  if (!existsSync(postgresBin)) return undefined;
+  const res = Bun.spawnSync([postgresBin, "--version"], { stdout: "pipe", stderr: "pipe" });
+  if (res.exitCode !== 0) return undefined;
+  const out = `${new TextDecoder().decode(res.stdout)} ${new TextDecoder().decode(res.stderr)}`;
+  const afterLabel = out.includes("PostgreSQL)") ? (out.split("PostgreSQL)").pop() ?? out) : out;
+  const match = /\b(\d+)(?:\.\d+|beta\d*|rc\d*|alpha\d*|devel)?\b/i.exec(afterLabel);
+  if (!match?.[1]) return undefined;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 function discoverHostPostgresDir(): string | undefined {
   const candidates = [
     process.env["SUPACLOUD_POSTGRES_DIR"],
-    "/opt/homebrew/opt/postgresql@18",
     "/opt/homebrew/opt/postgresql@19",
+    "/opt/homebrew/opt/postgresql@18",
     "/opt/homebrew/opt/postgresql",
+    "/usr/local/opt/postgresql@19",
     "/usr/local/opt/postgresql@18",
+    "/usr/lib/postgresql/19",
     "/usr/lib/postgresql/18",
-    "/usr/lib/postgresql/17",
-    "/usr/lib/postgresql/16",
-    "/usr/lib/postgresql/15",
   ].filter((c): c is string => Boolean(c && c.trim()));
 
   for (const dir of candidates) {
     if (existsSync(join(dir, "bin", "postgres")) && existsSync(join(dir, "bin", "initdb"))) {
-      return dir;
+      const major = detectHostPostgresMajor(dir);
+      if (major !== undefined && major >= 18) {
+        return dir;
+      }
     }
   }
   return undefined;
@@ -287,6 +307,12 @@ function copyFilteredPgSubtree(srcRoot: string, curSrc: string, dstRoot: string)
  * when `--prefix=/usr/lib/postgresql/<ver>` splits `share` into `/usr/share/postgresql/<ver>`).
  */
 function stagePortablePostgresTree(sourcePgDir: string, stageDir: string): string {
+  const major = detectHostPostgresMajor(sourcePgDir);
+  if (!major || major < 18) {
+    throw new Error(
+      `Portable PostgreSQL staging requires PostgreSQL 18 or 19+, found '${major ?? "unknown"}' at ${sourcePgDir}`,
+    );
+  }
   const outPg = join(stageDir, "portable-pg");
   mkdirSync(join(outPg, "bin"), { recursive: true });
   mkdirSync(join(outPg, "lib"), { recursive: true });
@@ -625,6 +651,130 @@ function fetchVerifiedPinnedSidecars(
   return result;
 }
 
+function buildPinnedFerriskeyFromSource(
+  repoRoot: string,
+  rustTargetTriple: string | undefined,
+  workDir: string,
+): string {
+  const fkPins = parseShellVars(join(repoRoot, "scripts", "lib", "ferriskey_upgrade.sh"));
+  const targetVersion =
+    process.env["FERRISKEY_VERSION"]?.trim() ||
+    fkPins["SUPACLOUD_FERRISKEY_DEFAULT_VERSION"] ||
+    "v0.10.2";
+  const repoSlug =
+    process.env["SUPACLOUD_FERRISKEY_REPO_SLUG"]?.trim() ||
+    fkPins["SUPACLOUD_FERRISKEY_REPO_SLUG"] ||
+    "ferriskey/ferriskey";
+  const srcDir = join(workDir, "ferriskey-src");
+  const sourceArchive = process.env["FERRISKEY_SOURCE_ARCHIVE"]?.trim();
+  if (sourceArchive && existsSync(sourceArchive)) {
+    mkdirSync(srcDir, { recursive: true });
+    runChecked(["tar", "-xzf", sourceArchive, "-C", srcDir, "--strip-components=1"], workDir);
+  } else {
+    runChecked(
+      ["gh", "repo", "clone", repoSlug, srcDir, "--", "--branch", targetVersion, "--depth", "1"],
+      workDir,
+    );
+  }
+
+  let hasServerBin = false;
+  let apiPackage = "api";
+  const manifestCandidates = [join(srcDir, "Cargo.toml")];
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      const subManifest = join(srcDir, entry.name, "Cargo.toml");
+      if (existsSync(subManifest)) manifestCandidates.push(subManifest);
+    }
+  }
+  for (const mf of manifestCandidates) {
+    if (!existsSync(mf)) continue;
+    const manifest = readFileSync(mf, "utf8");
+    if (manifest.includes("ferriskey-server")) {
+      hasServerBin = true;
+      break;
+    }
+    const packageName = /^name\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+    if (packageName && ["ferriskey-api", "api"].includes(packageName)) {
+      apiPackage = packageName;
+    }
+  }
+
+  const hostRustTriple =
+    platform() === "linux"
+      ? arch() === "arm64"
+        ? "aarch64-unknown-linux-gnu"
+        : "x86_64-unknown-linux-gnu"
+      : platform() === "darwin"
+        ? arch() === "arm64"
+          ? "aarch64-apple-darwin"
+          : "x86_64-apple-darwin"
+        : undefined;
+  const cleanTarget = rustTargetTriple?.replace(/\.\d+\.\d+$/, "");
+  const isNativeFerriskeyTarget = !cleanTarget || cleanTarget === hostRustTriple;
+  const { useZigbuild: rawZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
+  const useZigbuild = rawZigbuild && !isNativeFerriskeyTarget;
+  const cargoArgs = [
+    "cargo",
+    useZigbuild ? "zigbuild" : "build",
+    "--release",
+    "--locked",
+    ...(hasServerBin ? ["--bin", "ferriskey-server"] : ["-p", apiPackage]),
+  ];
+  if (rustTargetTriple) {
+    const targetSpec = useZigbuild
+      ? /\.\d+\.\d+$/.test(rustTargetTriple)
+        ? rustTargetTriple
+        : `${rustTargetTriple}.${glibcVersion}`
+      : rustTargetTriple;
+    cargoArgs.push("--target", targetSpec);
+  }
+  if (useZigbuild) {
+    delete process.env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"];
+    delete process.env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"];
+  }
+  const isolatedTargetDir = join(workDir, "ferriskey-cargo-target");
+  const buildEnv: NodeJS.ProcessEnv = {
+    SQLX_OFFLINE: "true",
+    CARGO_TARGET_DIR: isolatedTargetDir,
+    CARGO_PROFILE_RELEASE_LTO: "off",
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
+  };
+  if (platform() === "darwin" && !process.env["OPENSSL_DIR"]) {
+    for (const cand of ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"]) {
+      if (existsSync(cand)) {
+        buildEnv["OPENSSL_DIR"] = cand;
+        buildEnv["OPENSSL_LIB_DIR"] = join(cand, "lib");
+        buildEnv["OPENSSL_INCLUDE_DIR"] = join(cand, "include");
+        break;
+      }
+    }
+  }
+  const toolchain = process.env["RUSTUP_TOOLCHAIN"]?.trim() || pinnedRustToolchain(repoRoot);
+  if (toolchain) buildEnv["RUSTUP_TOOLCHAIN"] = toolchain;
+  runChecked(cargoArgs, srcDir, buildEnv);
+
+  const builtDirTarget = rustTargetTriple
+    ? useZigbuild
+      ? rustTargetTriple.replace(/\.\d+\.\d+$/, "")
+      : rustTargetTriple
+    : undefined;
+  const binNames = ["ferriskey-server", "ferriskey-api", "api"];
+  const searchDirs = [
+    ...(builtDirTarget ? [join(isolatedTargetDir, builtDirTarget, "release")] : []),
+    join(isolatedTargetDir, "release"),
+  ];
+  for (const dir of searchDirs) {
+    for (const name of binNames) {
+      const cand = join(dir, name);
+      if (existsSync(cand)) {
+        chmodSync(cand, 0o755);
+        return cand;
+      }
+    }
+  }
+  throw new Error(`Unable to locate compiled FerrisKey binary under ${isolatedTargetDir}`);
+}
+
 const repoRoot = resolve(import.meta.dir, "..");
 const cratesDir = join(repoRoot, "crates");
 const cargoTargetDir = process.env["CARGO_TARGET_DIR"]
@@ -673,15 +823,20 @@ try {
     if (!gotrueBin && fetched.gotrue) gotrueBin = fetched.gotrue;
   }
 
+  if (!ferriskeyBin && hasFlag("--build-ferriskey-from-source")) {
+    console.log("[0/4] Building pinned zero-fork FerrisKey (v0.10.2) OIDC sidecar from source...");
+    ferriskeyBin = buildPinnedFerriskeyFromSource(repoRoot, rustTarget, workDir);
+  }
+
   if (hasFlag("--require-sidecars")) {
     if (!postrustBin || !existsSync(postrustBin)) {
       throw new Error(
         "--require-sidecars failed: postrust binary is missing (pass --postrust-bin or --fetch-sidecars)",
       );
     }
-    if (!gotrueBin || !existsSync(gotrueBin)) {
+    if (!ferriskeyBin || !existsSync(ferriskeyBin)) {
       throw new Error(
-        "--require-sidecars failed: gotrue binary is missing (pass --gotrue-bin, --fetch-sidecars, or --build-gotrue-from-source)",
+        "--require-sidecars failed: ferriskey binary is missing (pass --ferriskey-bin or --build-ferriskey-from-source)",
       );
     }
   }

@@ -5,13 +5,15 @@
 //! Loopback Control RPC (`/_supacloud/control/rpc`).
 
 use crate::app_bundle::{build_app_bundle_proxy_router, AppProxyState};
+use crate::dataplane_ext::{build_dataplane_ext_router, DataplaneExtState};
 use crate::dev_auth::{build_dev_auth_router, upsert_local_user, DevAuthState};
+use crate::mqtt_plane::{build_mqtt_plane_router, MqttPlaneState};
 use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion_with_options,
     generate_typescript_database_types, parse_pg_dsn_endpoint,
 };
 use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectPaths,
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential_async, ProjectPaths,
     ProjectSecrets,
 };
 use crate::rest_plane::{build_rest_plane_router, reload_rest_catalog, RestPlaneState};
@@ -46,6 +48,12 @@ pub struct StandaloneControlState {
     pub has_embedded_bundle: bool,
     pub strict_parity: bool,
     pub app_route_prefix: Option<String>,
+    pub engine_policy: &'static str,
+    pub postrust_source: &'static str,
+    pub ferriskey_source: &'static str,
+    pub app_delivery_tier: Option<&'static str>,
+    pub mqtt_port: Option<u16>,
+    pub mqtt_mode: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +96,14 @@ async fn standalone_health(State(ctrl): State<Arc<StandaloneControlState>>) -> i
         "edge_worker_mode": ctrl.worker.worker_mode_label(),
         "verify_zero_eval": ctrl.worker.verify_zero_eval,
         "app_route_prefix": ctrl.app_route_prefix,
+        "engine_policy": ctrl.engine_policy,
+        "postrust_source": ctrl.postrust_source,
+        "ferriskey_source": ctrl.ferriskey_source,
+        "app_delivery_tier": ctrl.app_delivery_tier,
+        "mqtt_mode": ctrl.mqtt_mode,
+        "mqtt_port": ctrl.mqtt_port,
+        "s3_protocol": true,
+        "image_core": supacloud_image_core::capabilities(),
         "cached_tables": tables,
     }))
 }
@@ -122,6 +138,14 @@ async fn control_rpc_handler(
                     "worker_mode": ctrl.worker.worker_mode_label(),
                     "verify_zero_eval": ctrl.worker.verify_zero_eval,
                     "app_route_prefix": ctrl.app_route_prefix,
+                    "engine_policy": ctrl.engine_policy,
+                    "postrust_source": ctrl.postrust_source,
+                    "ferriskey_source": ctrl.ferriskey_source,
+                    "app_delivery_tier": ctrl.app_delivery_tier,
+                    "mqtt_mode": ctrl.mqtt_mode,
+                    "mqtt_port": ctrl.mqtt_port,
+                    "s3_protocol": true,
+                    "image_core": supacloud_image_core::capabilities(),
                 }
             }))
             .into_response()
@@ -275,7 +299,13 @@ async fn realtime_http_broadcast(
     Json(body): Json<PublicBroadcastRequest>,
 ) -> Response {
     let raw_tok = extract_raw_token_from_headers_or_query(&headers, None);
-    if let Err(msg) = resolve_standalone_credential(raw_tok.as_deref(), &ctrl.secrets) {
+    if let Err(msg) = resolve_standalone_credential_async(
+        raw_tok.as_deref(),
+        &ctrl.secrets,
+        ctrl.rest.jwks_store.as_deref(),
+    )
+    .await
+    {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized", "message": msg })),
@@ -316,7 +346,7 @@ pub fn build_unified_standalone_router(
     auth: Arc<DevAuthState>,
     storage: Arc<LocalStorageState>,
 ) -> Router {
-    build_unified_standalone_router_with_app(ctrl, auth, storage, None)
+    build_unified_standalone_router_full(ctrl, auth, storage, None, None, None)
 }
 
 pub fn build_unified_standalone_router_with_app(
@@ -325,13 +355,25 @@ pub fn build_unified_standalone_router_with_app(
     storage: Arc<LocalStorageState>,
     app_proxy: Option<Arc<AppProxyState>>,
 ) -> Router {
+    build_unified_standalone_router_full(ctrl, auth, storage, app_proxy, None, None)
+}
+
+pub fn build_unified_standalone_router_full(
+    ctrl: Arc<StandaloneControlState>,
+    auth: Arc<DevAuthState>,
+    storage: Arc<LocalStorageState>,
+    app_proxy: Option<Arc<AppProxyState>>,
+    dataplane_ext: Option<Arc<DataplaneExtState>>,
+    mqtt_plane: Option<Arc<MqttPlaneState>>,
+) -> Router {
     let hub = ctrl.realtime_hub.clone();
     let registry = TenantRegistry::new(Some(ctrl.secrets.jwt_secret.clone()));
     let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
+    let combined_jwks = auth.jwks_store.combined_jwks_json();
 
     // Register canonical aliases ("local", "default", "localhost", "127") WITH live PostgreSQL
-    // CDC endpoint fields (`db_host`, `db_port`, `db_name`, `db_user`, `db_password`) so
-    // Realtime `postgres_changes` and `ShapeStreamHub` connect directly to the local DB!
+    // CDC endpoint fields (`db_host`, `db_port`, `db_name`, `db_user`, `db_password`) plus
+    // unified asymmetric JWKS + publishable key so Realtime accepts ES256/RS256 OIDC tokens.
     for alias in [
         ctrl.secrets.project_ref.as_str(),
         "default",
@@ -342,6 +384,8 @@ pub fn build_unified_standalone_router_with_app(
         if let Ok(t) = TenantConfig::from_registration(json!({
             "id": alias,
             "jwt_secret": ctrl.secrets.jwt_secret,
+            "jwt_jwks": combined_jwks,
+            "publishable_key": ctrl.secrets.publishable_key,
             "db_host": pg_ep.host,
             "db_port": pg_ep.port,
             "db_name": pg_ep.dbname,
@@ -376,6 +420,12 @@ pub fn build_unified_standalone_router_with_app(
         .merge(build_dev_auth_router(auth))
         .merge(build_local_storage_router(storage))
         .merge(create_realtime_router(rt_state));
+    if let Some(ext_state) = dataplane_ext {
+        router = router.merge(build_dataplane_ext_router(ext_state));
+    }
+    if let Some(mqtt_state) = mqtt_plane {
+        router = router.merge(build_mqtt_plane_router(mqtt_state));
+    }
     if let Some(app_state) = app_proxy {
         router = router.merge(build_app_bundle_proxy_router(app_state));
     }

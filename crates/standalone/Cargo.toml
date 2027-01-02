@@ -21,6 +21,12 @@ supacloud-dataplane-core.workspace = true
 supacloud-fs-authority.workspace = true
 supacloud-realtime-gateway = { path = "../realtime-gateway" }
 supacloud-db-governance.workspace = true
+supacloud-image-core = { workspace = true, features = ["pdf", "icc", "c2pa"] }
+supacloud-ai-gateway.workspace = true
+supacloud-data-gateway.workspace = true
+rumqttc.workspace = true
+p256.workspace = true
+flate2.workspace = true
 axum = { workspace = true, features = ["ws"] }
 tokio.workspace = true
 tokio-util.workspace = true

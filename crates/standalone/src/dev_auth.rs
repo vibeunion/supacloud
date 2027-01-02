@@ -32,7 +32,7 @@ use uuid::Uuid;
 const PBKDF2_ITERS: u32 = 100_000;
 const OTP_TTL_SECS: u64 = 300;
 const MAX_OTP_VERIFY_ATTEMPTS: u8 = 5;
-const OAUTH_CODE_TTL_SECS: u64 = 300;
+pub(crate) const OAUTH_CODE_TTL_SECS: u64 = 300;
 const LITE_OIDC_KEY_ID: &str = "lite-oidc-es256-1";
 
 #[derive(Debug, Clone)]
@@ -56,6 +56,7 @@ pub struct PendingOAuthCode {
 
 pub struct OidcEs256Signer {
     encoding_key: jsonwebtoken::EncodingKey,
+    decoding_key: jsonwebtoken::DecodingKey,
     jwks: Value,
 }
 
@@ -87,14 +88,37 @@ impl OidcEs256Signer {
             ]
         });
         let encoding_key = jsonwebtoken::EncodingKey::from_ec_der(pkcs8.as_ref());
-        Ok(Self { encoding_key, jwks })
+        let decoding_key = jsonwebtoken::DecodingKey::from_ec_components(&x, &y)
+            .map_err(|e| format!("failed to build P-256 decoding key: {e}"))?;
+        Ok(Self {
+            encoding_key,
+            decoding_key,
+            jwks,
+        })
     }
 
-    pub fn sign_id_token(&self, claims: &Value) -> Result<String, String> {
+    pub fn jwks_value(&self) -> Value {
+        self.jwks.clone()
+    }
+
+    pub fn sign_es256_token(&self, claims: &Value) -> Result<String, String> {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
         header.kid = Some(LITE_OIDC_KEY_ID.to_owned());
         jsonwebtoken::encode(&header, claims, &self.encoding_key)
-            .map_err(|e| format!("failed to sign ES256 id_token: {e}"))
+            .map_err(|e| format!("failed to sign ES256 token: {e}"))
+    }
+
+    pub fn sign_id_token(&self, claims: &Value) -> Result<String, String> {
+        self.sign_es256_token(claims)
+    }
+
+    pub fn verify_es256_token(&self, token: &str) -> Result<Value, String> {
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256);
+        validation.validate_exp = true;
+        validation.validate_aud = false;
+        jsonwebtoken::decode::<Value>(token, &self.decoding_key, &validation)
+            .map(|d| d.claims)
+            .map_err(|e| format!("ES256 token verification failed: {e}"))
     }
 }
 
@@ -109,6 +133,8 @@ pub struct DevAuthState {
     pub pending_oauth_codes: moka::sync::Cache<String, PendingOAuthCode>,
     pub registered_oauth_clients: moka::sync::Cache<String, Value>,
     pub oidc_signer: OidcEs256Signer,
+    pub jwks_store: Arc<crate::oidc_bridge::RuntimeJwksStore>,
+    pub strict_oidc: bool,
     pub http: reqwest::Client,
     #[cfg(test)]
     pub test_in_memory_users: bool,
@@ -125,6 +151,24 @@ impl DevAuthState {
         let upgraded = secrets.with_derived_opaque_keys();
         let oidc_signer =
             OidcEs256Signer::generate().expect("P-256 OIDC key generation must succeed");
+        let jwks_store = Arc::new(crate::oidc_bridge::RuntimeJwksStore::new(
+            upgraded.project_ref.clone(),
+            upgraded.jwt_secret.clone(),
+            oidc_signer.jwks_value(),
+            http.clone(),
+        ));
+        if let Some(up) = gotrue
+            .as_ref()
+            .map(|g| g.upstream_url.as_str())
+            .or(external_auth_upstream.as_deref())
+        {
+            if up.contains("/realms/") {
+                jwks_store.set_remote_jwks_url(format!(
+                    "{}/protocol/openid-connect/certs",
+                    up.trim_end_matches('/')
+                ));
+            }
+        }
         Self {
             pool,
             jwt_secret: upgraded.jwt_secret.clone(),
@@ -145,10 +189,17 @@ impl DevAuthState {
                 .time_to_idle(std::time::Duration::from_secs(86_400))
                 .build(),
             oidc_signer,
+            jwks_store,
+            strict_oidc: false,
             http,
             #[cfg(test)]
             test_in_memory_users: false,
         }
+    }
+
+    pub fn with_strict_oidc(mut self, strict: bool) -> Self {
+        self.strict_oidc = strict;
+        self
     }
 
     pub fn issue_otp(&self, key: String, code: String) {
@@ -351,7 +402,7 @@ async fn upsert_phone_or_email_otp_user(
     Err("email or phone is required".to_owned())
 }
 
-fn row_to_user_view(row: &tokio_postgres::Row) -> AuthUserView {
+pub(crate) fn row_to_user_view(row: &tokio_postgres::Row) -> AuthUserView {
     AuthUserView {
         id: row.get(0),
         aud: row.get(1),
@@ -437,7 +488,7 @@ fn session_envelope(user: &AuthUserView, jwt_secret: &str) -> Result<Value, Stri
     }))
 }
 
-async fn auth_options() -> Response {
+pub(crate) async fn auth_options() -> Response {
     with_auth_cors(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -478,6 +529,11 @@ async fn auth_settings(State(state): State<Arc<DevAuthState>>, req: Request) -> 
 async fn auth_signup(State(state): State<Arc<DevAuthState>>, req: Request) -> Response {
     if let Some(up) = state.active_upstream_url() {
         return proxy_auth_to_upstream(&state.http, up, &state.secrets, req).await;
+    }
+    if let Some(resp) =
+        crate::oidc_bridge::maybe_strict_oidc_410_guard(&state, "signup", req.uri().query())
+    {
+        return resp;
     }
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), 1024 * 1024).await else {
         return with_auth_cors(StatusCode::PAYLOAD_TOO_LARGE.into_response());
@@ -528,6 +584,11 @@ async fn auth_token(
 ) -> Response {
     if let Some(up) = state.active_upstream_url() {
         return proxy_auth_to_upstream(&state.http, up, &state.secrets, req).await;
+    }
+    if let Some(resp) =
+        crate::oidc_bridge::maybe_strict_oidc_410_guard(&state, "token", req.uri().query())
+    {
+        return resp;
     }
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), 1024 * 1024).await else {
         return with_auth_cors(StatusCode::PAYLOAD_TOO_LARGE.into_response());
@@ -662,6 +723,11 @@ async fn auth_otp(State(state): State<Arc<DevAuthState>>, req: Request) -> Respo
     if let Some(up) = state.active_upstream_url() {
         return proxy_auth_to_upstream(&state.http, up, &state.secrets, req).await;
     }
+    if let Some(resp) =
+        crate::oidc_bridge::maybe_strict_oidc_410_guard(&state, "magiclink", req.uri().query())
+    {
+        return resp;
+    }
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), 256 * 1024).await else {
         return with_auth_cors(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     };
@@ -757,6 +823,13 @@ async fn auth_authorize_or_sso(
 ) -> Response {
     if let Some(up) = state.active_upstream_url() {
         return proxy_auth_to_upstream(&state.http, up, &state.secrets, req).await;
+    }
+    if req.uri().path().trim_end_matches('/').ends_with("/sso") {
+        if let Some(resp) =
+            crate::oidc_bridge::maybe_strict_oidc_410_guard(&state, "sso", req.uri().query())
+        {
+            return resp;
+        }
     }
     let provider = query
         .get("provider")
@@ -1074,7 +1147,7 @@ fn current_unix_secs() -> u64 {
         .unwrap_or(1_700_000_000)
 }
 
-fn request_public_origin(headers: &HeaderMap) -> String {
+pub(crate) fn request_public_origin(headers: &HeaderMap) -> String {
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -1091,7 +1164,7 @@ fn request_public_origin(headers: &HeaderMap) -> String {
     format!("{proto}://{host}")
 }
 
-fn with_no_store(mut resp: Response) -> Response {
+pub(crate) fn with_no_store(mut resp: Response) -> Response {
     resp.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
@@ -1099,7 +1172,7 @@ fn with_no_store(mut resp: Response) -> Response {
     with_auth_cors(resp)
 }
 
-fn validate_oauth_redirect_uri(raw: &str) -> Result<url::Url, &'static str> {
+pub(crate) fn validate_oauth_redirect_uri(raw: &str) -> Result<url::Url, &'static str> {
     let parsed =
         url::Url::parse(raw.trim()).map_err(|_| "redirect_uri must be a valid absolute URL")?;
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
@@ -1119,7 +1192,7 @@ fn validate_oauth_redirect_uri(raw: &str) -> Result<url::Url, &'static str> {
     }
 }
 
-fn verify_pkce_challenge(method: &str, challenge: &str, verifier: &str) -> bool {
+pub(crate) fn verify_pkce_challenge(method: &str, challenge: &str, verifier: &str) -> bool {
     if verifier.len() < 43 || verifier.len() > 128 {
         return false;
     }
@@ -1134,7 +1207,7 @@ fn verify_pkce_challenge(method: &str, challenge: &str, verifier: &str) -> bool 
     }
 }
 
-async fn resolve_oidc_loopback_user(
+pub(crate) async fn resolve_oidc_loopback_user(
     state: &DevAuthState,
     requested_email: Option<&str>,
 ) -> Result<AuthUserView, String> {
@@ -1458,7 +1531,7 @@ async fn oauth_authorize(
     with_no_store(resp)
 }
 
-fn parse_oauth_token_params(
+pub(crate) fn parse_oauth_token_params(
     content_type: &str,
     bytes: &[u8],
 ) -> Result<HashMap<String, String>, &'static str> {
@@ -1753,7 +1826,7 @@ async fn oauth_userinfo(State(state): State<Arc<DevAuthState>>, req: Request) ->
 }
 
 pub fn build_dev_auth_router(state: Arc<DevAuthState>) -> Router {
-    Router::new()
+    let base = Router::new()
         .route(
             "/.well-known/oauth-authorization-server/auth/v1",
             get(oidc_discovery).options(auth_options),
@@ -1809,7 +1882,8 @@ pub fn build_dev_auth_router(state: Arc<DevAuthState>) -> Router {
         .route("/auth/v1/logout", post(auth_logout).options(auth_options))
         .route("/auth/v1/admin/users", any(admin_list_or_create_users))
         .route("/auth/v1/admin/users/{id}", any(admin_single_user))
-        .route("/auth/v1/{*rest}", any(fallback_auth_upstream))
+        .route("/auth/v1/{*rest}", any(fallback_auth_upstream));
+    crate::oidc_bridge::attach_oidc_bridge_routes(base)
         .layer(crate::gotrue_host::auth_cors_layer())
         .with_state(state)
 }

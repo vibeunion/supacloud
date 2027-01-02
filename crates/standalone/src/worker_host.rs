@@ -7,9 +7,7 @@ use crate::bg_tasks::{
     legacy_unauthenticated_slugs, load_project_function_policies, route_pattern_matches,
     BackgroundTaskEngine, FunctionPolicySpec,
 };
-use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
-};
+use crate::project_state::{extract_raw_token_from_headers_or_query, ProjectSecrets};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
@@ -66,6 +64,7 @@ pub struct WorkerHostState {
     pub executable: Option<BunWorkerExecutable>,
     pub bg_engine: Option<Arc<BackgroundTaskEngine>>,
     pub apphost_static_dir: Option<PathBuf>,
+    pub jwks_store: Option<Arc<crate::oidc_bridge::RuntimeJwksStore>>,
     pub http: reqwest::Client,
     running: Mutex<Option<RunningBunWorker>>,
     launch_lock: tokio::sync::Mutex<()>,
@@ -93,6 +92,7 @@ impl WorkerHostState {
             control_token: String::new(),
             publishable_key: String::new(),
             secret_key: String::new(),
+            jwks_store: None,
         }
         .with_derived_opaque_keys();
 
@@ -114,6 +114,7 @@ impl WorkerHostState {
             executable,
             bg_engine: None,
             apphost_static_dir: None,
+            jwks_store: None,
             http: reqwest::Client::builder()
                 .no_proxy()
                 .connect_timeout(Duration::from_secs(15))
@@ -127,6 +128,11 @@ impl WorkerHostState {
     pub fn with_project_secrets(mut self, secrets: ProjectSecrets) -> Self {
         self.secrets = secrets.with_derived_opaque_keys();
         self.jwt_secret = self.secrets.jwt_secret.clone();
+        self
+    }
+
+    pub fn with_jwks_store(mut self, store: Arc<crate::oidc_bridge::RuntimeJwksStore>) -> Self {
+        self.jwks_store = Some(store);
         self
     }
 
@@ -409,7 +415,13 @@ async fn dispatch_function(
             .ok()
             .is_some_and(|s| !s.trim().is_empty());
 
-    let cred = match resolve_standalone_credential(raw_tok.as_deref(), &state.secrets) {
+    let cred = match crate::project_state::resolve_standalone_credential_async(
+        raw_tok.as_deref(),
+        &state.secrets,
+        state.jwks_store.as_deref(),
+    )
+    .await
+    {
         Ok(c) => {
             if policy.verify_jwt && raw_tok.is_none() {
                 return with_fn_cors(
@@ -588,8 +600,12 @@ async fn inspect_background_task(
     let raw = extract_raw_token_from_headers_or_query(&headers, None);
     let authorized = raw.as_deref().is_some_and(|t| {
         !state.secrets.control_token.is_empty() && t == state.secrets.control_token
-    }) || resolve_standalone_credential(raw.as_deref(), &state.secrets)
-        .is_ok_and(|c| c.is_service_role || c.role == "authenticated");
+    }) || crate::project_state::resolve_standalone_credential_with_jwks(
+        raw.as_deref(),
+        &state.secrets,
+        state.jwks_store.as_deref(),
+    )
+    .is_ok_and(|c| c.is_service_role || c.role == "authenticated");
     if !authorized {
         return (
             StatusCode::UNAUTHORIZED,

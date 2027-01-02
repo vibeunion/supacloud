@@ -67,17 +67,17 @@ jobs:
             can_exec_smoke: true
             bundle_full_sidecars: true
           - name: linux-arm64
-            os: ubuntu-24.04
+            os: ubuntu-24.04-arm
             target: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
-            can_exec_smoke: false
+            can_exec_smoke: true
             bundle_full_sidecars: true
           - name: macos-arm64
             os: macos-15
             target: darwin-arm64
             rust_target: aarch64-apple-darwin
             can_exec_smoke: true
-            bundle_full_sidecars: false
+            bundle_full_sidecars: true
           - name: macos-amd64
             os: macos-15
             target: darwin-x64
@@ -94,21 +94,32 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Install Linux build, portable PostgreSQL, pgvector, and cross-compile prerequisites
+      - name: Install Linux build, portable PostgreSQL 19 (18+ floor), pgvector, and cross-compile prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
-          sudo apt-get install -y binutils pkg-config protobuf-compiler cmake clang gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file xz-utils postgresql postgresql-contrib
-          PG_VER="$(ls /usr/lib/postgresql | sort -V | tail -n 1)"
-          sudo apt-get install -y "postgresql-${PG_VER}-pgvector" || true
+          sudo apt-get install -y binutils pkg-config protobuf-compiler cmake clang libssl-dev file xz-utils ca-certificates curl
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 3 --connect-timeout 30 \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-19 postgresql-19-pgvector \
+            || sudo apt-get install -y postgresql-18 postgresql-18-pgvector
+          test -x /usr/lib/postgresql/19/bin/postgres || test -x /usr/lib/postgresql/18/bin/postgres
           bash scripts/ci/install_zigbuild.sh
 
-      - name: Install macOS portable PostgreSQL 18 and pgvector for native Apple Silicon bundle
+      - name: Install macOS portable PostgreSQL 19 (18+ floor) and pgvector for native Apple Silicon bundle
         if: matrix.name == 'macos-arm64'
         run: |
-          brew list postgresql@18 >/dev/null 2>&1 || brew install postgresql@18
+          for pkg in cmake protobuf pkg-config openssl@3; do
+            brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          brew list postgresql@19 >/dev/null 2>&1 || brew install postgresql@19 || brew install postgresql@18
           brew list pgvector >/dev/null 2>&1 || brew install pgvector || true
 
       - name: Install the pinned Rust toolchain
@@ -140,7 +151,7 @@ jobs:
         run: |
           EXTRA_FLAGS=(--auto-stage-postgres)
           if [ "${{ matrix.bundle_full_sidecars }}" = "true" ]; then
-            EXTRA_FLAGS+=(--fetch-sidecars)
+            EXTRA_FLAGS+=(--fetch-sidecars --build-ferriskey-from-source)
           fi
           bun run scripts/build-standalone-single-file.ts \
             --target "${{ matrix.target }}" \
@@ -162,19 +173,24 @@ jobs:
           trap 'rm -rf "$SMOKE_HOME"' EXIT
           ENV_PATH="/usr/bin:/bin"
           HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" --version
-          DOCTOR_JSON="$(HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" doctor --json)"
+          if [ "${{ matrix.bundle_full_sidecars }}" = "true" ]; then
+            DOCTOR_JSON="$(HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" doctor --strict-parity --json)"
+          else
+            DOCTOR_JSON="$(HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" doctor --json)"
+          fi
           printf '%s\n' "$DOCTOR_JSON"
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"embedded_bundle_present": true'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"embedded_postgres_bundled": true'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"postgres_available": true'
+          printf '%s\n' "$DOCTOR_JSON" | grep -Eq '"postgres_major": (18|19)'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"edge_functions_worker": "embedded-bun-compiled"'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"storage_engine": "cap-std-rls-tus-signed-imagetransform"'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"image_transform": "builtin-pure-rust"'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"background_tasks": "builtin-pg-worker-cron"'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"studio": "builtin-bun-ssr"'
-          if [ "${{ matrix.name }}" = "linux-amd64" ]; then
+          if [ "${{ matrix.bundle_full_sidecars }}" = "true" ]; then
             printf '%s\n' "$DOCTOR_JSON" | grep -q '"postrust_available": true'
-            printf '%s\n' "$DOCTOR_JSON" | grep -q '"gotrue_available": true'
+            printf '%s\n' "$DOCTOR_JSON" | grep -q '"ferriskey_available": true'
           fi
 
       - name: Generate SHA-256 checksum

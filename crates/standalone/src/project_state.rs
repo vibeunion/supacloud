@@ -47,6 +47,8 @@ pub struct ProjectSecrets {
     pub publishable_key: String,
     #[serde(default)]
     pub secret_key: String,
+    #[serde(skip, default)]
+    pub jwks_store: Option<std::sync::Arc<crate::oidc_bridge::RuntimeJwksStore>>,
 }
 
 impl ProjectSecrets {
@@ -58,6 +60,14 @@ impl ProjectSecrets {
         if self.secret_key.trim().is_empty() {
             self.secret_key = sec_k;
         }
+        self
+    }
+
+    pub fn with_jwks_store(
+        mut self,
+        store: std::sync::Arc<crate::oidc_bridge::RuntimeJwksStore>,
+    ) -> Self {
+        self.jwks_store = Some(store);
         self
     }
 }
@@ -237,6 +247,7 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
                         .unwrap_or(random_hex(24)?),
                     publishable_key: String::new(),
                     secret_key: String::new(),
+                    jwks_store: None,
                 }
                 .with_derived_opaque_keys();
                 write_private_json(&paths.secrets_file, &secrets)?;
@@ -251,6 +262,7 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
         control_token: random_hex(24)?,
         publishable_key: String::new(),
         secret_key: String::new(),
+        jwks_store: None,
     }
     .with_derived_opaque_keys();
     write_private_json(&paths.secrets_file, &secrets)?;
@@ -429,7 +441,16 @@ pub fn resolve_standalone_credential(
         }
         OpaqueKeyKind::UnknownOpaque => Err("Unrecognized sb_* opaque API key".to_owned()),
         OpaqueKeyKind::Legacy => {
+            if crate::oidc_bridge::is_asymmetric_jwt(token) {
+                if let Some(ref store) = upgraded.jwks_store {
+                    return store.verify_asymmetric_sync(token, &upgraded.jwt_secret);
+                }
+                return Err("asymmetric OIDC JWT requires JWKS verification".to_owned());
+            }
             let claims = verify_project_jwt(token, &upgraded.jwt_secret)?;
+            if crate::oidc_bridge::is_refresh_token_json(&claims) {
+                return Err("refresh tokens cannot authenticate data-plane requests".to_owned());
+            }
             let role = claims
                 .get("role")
                 .and_then(Value::as_str)
@@ -454,6 +475,44 @@ pub fn resolve_standalone_credential(
             })
         }
     }
+}
+
+/// Resolves credentials supporting opaque `sb_*` keys, HS256 JWTs, and cached asymmetric OIDC JWTs.
+pub fn resolve_standalone_credential_with_jwks(
+    raw_token: Option<&str>,
+    secrets: &ProjectSecrets,
+    jwks: Option<&crate::oidc_bridge::RuntimeJwksStore>,
+) -> Result<ResolvedStandaloneCredential, String> {
+    if let (Some(tok), Some(store)) = (raw_token.map(str::trim).filter(|s| !s.is_empty()), jwks) {
+        if !matches!(
+            classify_opaque_key(tok),
+            OpaqueKeyKind::Publishable | OpaqueKeyKind::Secret | OpaqueKeyKind::UnknownOpaque
+        ) && crate::oidc_bridge::is_asymmetric_jwt(tok)
+        {
+            return store.verify_asymmetric_sync(tok, &secrets.jwt_secret);
+        }
+    }
+    resolve_standalone_credential(raw_token, secrets)
+}
+
+/// Async credential resolver supporting on-demand JWKS refresh for asymmetric OIDC tokens.
+pub async fn resolve_standalone_credential_async(
+    raw_token: Option<&str>,
+    secrets: &ProjectSecrets,
+    jwks: Option<&crate::oidc_bridge::RuntimeJwksStore>,
+) -> Result<ResolvedStandaloneCredential, String> {
+    if let (Some(tok), Some(store)) = (raw_token.map(str::trim).filter(|s| !s.is_empty()), jwks) {
+        if !matches!(
+            classify_opaque_key(tok),
+            OpaqueKeyKind::Publishable | OpaqueKeyKind::Secret | OpaqueKeyKind::UnknownOpaque
+        ) && crate::oidc_bridge::is_asymmetric_jwt(tok)
+        {
+            return store
+                .verify_asymmetric_with_refresh(tok, &secrets.jwt_secret)
+                .await;
+        }
+    }
+    resolve_standalone_credential(raw_token, secrets)
 }
 
 pub fn build_agent_handoff(

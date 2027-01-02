@@ -481,6 +481,57 @@ impl BackgroundTaskEngine {
         if fired_any {
             self.notify.notify_one();
         }
+        self.evaluate_pg_cron_jobs(aligned_ms).await;
+    }
+
+    /// Evaluates active `cron.job` rows created via `SELECT cron.schedule(...)` and records
+    /// executions into `cron.job_run_details`.
+    pub async fn evaluate_pg_cron_jobs(&self, aligned_ms: u64) -> usize {
+        let Ok(ms_i64) = i64::try_from(aligned_ms) else {
+            return 0;
+        };
+        let Ok(ts) = Timestamp::from_millisecond(ms_i64) else {
+            return 0;
+        };
+        let zdt = ZonedDateTime::new(ts, TimeZone::UTC);
+        let Ok(db) = self.pool.get().await else {
+            return 0;
+        };
+        let rows = match db
+            .query(
+                "SELECT jobid, schedule, command FROM cron.job WHERE active = true ORDER BY jobid ASC",
+                &[],
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return 0,
+        };
+        let mut ran = 0usize;
+        for row in rows {
+            let jobid: i64 = row.get(0);
+            let schedule: String = row.get(1);
+            let command: String = row.get(2);
+            let Some(cron) = parse_vixie_cron(&schedule) else {
+                continue;
+            };
+            if !cron.is_time_matching(&zdt).unwrap_or(false) {
+                continue;
+            }
+            let (status, msg) = match db.batch_execute(&command).await {
+                Ok(()) => ("succeeded", "ok".to_owned()),
+                Err(e) => ("failed", e.to_string()),
+            };
+            let _ = db
+                .execute(
+                    "INSERT INTO cron.job_run_details (jobid, database, username, command, status, return_message, start_time, end_time)
+                     VALUES ($1, current_database(), current_user, $2, $3, $4, now(), now())",
+                    &[&jobid, &command, &status, &msg],
+                )
+                .await;
+            ran += 1;
+        }
+        ran
     }
 
     pub async fn drain_ready_tasks(&self, worker: &WorkerHostState) -> usize {
