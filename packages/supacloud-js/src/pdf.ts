@@ -1,3 +1,4 @@
+import { decodeBase64, resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 
@@ -81,24 +82,6 @@ function encodeObjectPath(path: string): string {
     .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-}
-
-function decodeBase64(base64: string): Uint8Array {
-  if (typeof globalThis.atob === "function") {
-    const binary = globalThis.atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  }
-  const maybeBuffer = (
-    globalThis as { Buffer?: { from(input: string, encoding: string): Uint8Array } }
-  ).Buffer;
-  if (maybeBuffer) {
-    return new Uint8Array(maybeBuffer.from(base64, "base64"));
-  }
-  throw new Error("Base64 decoding is unavailable in this runtime");
 }
 
 function parsePositiveHeaderInt(raw: string | null): number | null {
@@ -263,8 +246,8 @@ export class SupaCloudPdfClient {
     options: SupaCloudPdfObjectMetaOptions = {},
   ): Promise<SupaCloudPdfMetaResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = access === "public"
       ? this.getPublicMetaUrl(bucket, path)
@@ -289,8 +272,8 @@ export class SupaCloudPdfClient {
     options: SupaCloudPdfObjectRenderOptions = {},
   ): Promise<SupaCloudPdfPageRenderResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = access === "public"
       ? this.getPublicPageUrl(bucket, path, options)
@@ -341,8 +324,8 @@ export class SupaCloudPdfClient {
     options: Omit<SupaCloudPdfObjectRenderOptions, "page" | "ifNoneMatch"> = {},
   ): Promise<SupaCloudPdfBatchResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const access = options.access ?? "authenticated";
     const url = access === "public"
       ? this.getPublicPagesUrl(bucket, path, pages, options)
@@ -390,8 +373,8 @@ export class SupaCloudPdfClient {
     options: SupaCloudPdfRequestOptions = {},
   ): Promise<SupaCloudPdfMetaResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/pdf";
 
@@ -415,8 +398,8 @@ export class SupaCloudPdfClient {
     options: Omit<SupaCloudPdfRenderOptions, "page"> & SupaCloudPdfRequestOptions = {},
   ): Promise<SupaCloudPdfPageRenderResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/pdf";
 
@@ -455,8 +438,8 @@ export class SupaCloudPdfClient {
     options: Omit<SupaCloudPdfRenderOptions, "page"> & SupaCloudPdfRequestOptions = {},
   ): Promise<SupaCloudPdfBatchResult> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/pdf";
 
@@ -509,8 +492,8 @@ export class SupaCloudPdfClient {
     options: SupaCloudPdfRenderOptions & SupaCloudPdfRequestOptions = {},
   ): Promise<{ signedUrl: string; expiresAt: number }> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/json";
     const { signal: _s, transport: _t, ...renderOptions } = options;
@@ -555,8 +538,8 @@ export class SupaCloudPdfClient {
     getMetaUrl: () => string;
   }> {
     const signal = options.signal;
-    signal?.throwIfAborted();
-    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(options.transport ?? this.options.transport);
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/json";
     const { signal: _s, transport: _t, ...renderOptions } = options;

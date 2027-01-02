@@ -102,7 +102,7 @@ test("generated barrel retains real Postrust projections, ZenStack row types and
       "schema.graphql": `type Order { id: ID! title: String } type Query { orders: [Order!]! }`,
       "orders.graphql": `query Orders { orders { id title } }`,
       "consumer.ts": `
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import type { Database, QueryData, ModelSchema, OrdersQuery } from "./generated/database";
 const client = createClient<Database>("https://example.test", "public");
 const query = client.from("orders").select("id");
@@ -129,6 +129,7 @@ void [rows, extra, wrong, row, invalidRow, result, invalidResult];`,
     await using program = (await ts.createProgram([join(root, "consumer.ts")], {
       strict: true, noEmit: true, skipLibCheck: true, types: [],
       target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+      paths: { "@supacloud/js": [join(import.meta.dir, "../../supacloud-js/src/index.ts")] },
     }));
     expect((await ts.getPreEmitDiagnostics(program)).map((item) => ts.flattenDiagnosticMessageText(item.messageText, "\n"))).toEqual([]);
   } finally { await rm(root, { recursive: true, force: true }); }

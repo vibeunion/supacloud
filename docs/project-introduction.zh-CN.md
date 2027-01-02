@@ -24,7 +24,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 | --- | --- | --- |
 | **Full Platform** | 主产品：多项目控制面、数据网关、Pingap 边缘路由、原子发布、可观测性、升级与灾备恢复 | 必需 |
 | **Web Console / `supacloud` / `supacloud-admin`** | 标准人类与自动化操作入口，日常研发与平台治理无需 SSH 登录宿主机或访问平台源码 | 必需 |
-| **应用工程栈（`@supacloud/app` / `compiler` / `host` / `db*`）** | 可选的 TypeScript + ZModel 编译期治理层，输出零反射静态 AOT 代码与强类型客户端 | 非必需（标准 `@supabase/supabase-js` 项目可直接运行在平台上） |
+| **应用工程栈（`@supacloud/app` / `compiler` / `host` / `db*`）** | 可选的 TypeScript + ZModel 编译期治理层，输出零反射静态 AOT 代码与强类型客户端 | 非必需（标准 `@supacloud/js` 项目可直接运行在平台上） |
 | **SupaCloud Standalone（`crates/standalone`）** | 独立的纯 Rust 单文件单项目运行时 | 独立产品，不作为多项目平台的生产验收证据 |
 
 ## 3. 总体架构与进程拓扑
@@ -126,7 +126,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 
 ### 4.4 单一 Database Contract 与双命令账本隔离
 
-业务数据访问围绕同一份 PostgreSQL Database Contract 与唯一正向迁移账本展开，按风险划分为四条通道：常规查询与低风险 CRUD 直接走 `@supabase/supabase-js` + Postrust REST + PostgreSQL RLS；编译器车道上的有状态写入、幂等、事务与审计统一进入 `@Command`（使用 `transaction.db`）；复杂 SQL 投影走纳入目录对账的 `governed-sql`；存量函数通过 `legacy-rpc` 渐进收敛。
+业务数据访问围绕同一份 PostgreSQL Database Contract 与唯一正向迁移账本展开，按风险划分为四条通道：常规查询与低风险 CRUD 直接走 `@supacloud/js` + Postrust REST + PostgreSQL RLS；编译器车道上的有状态写入、幂等、事务与审计统一进入 `@Command`（使用 `transaction.db`）；复杂 SQL 投影走纳入目录对账的 `governed-sql`；存量函数通过 `legacy-rpc` 渐进收敛。
 
 平台控制面的租户引导账本 `supacloud_commands.receipts`（位于 `crates/meta-db`）与应用业务持久化账本 `supacloud_commands.execution_receipts` / `execution_audit`（位于 `packages/db`）严格物理隔离，互不混用。
 

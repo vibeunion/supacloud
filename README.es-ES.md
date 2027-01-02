@@ -138,7 +138,7 @@ bun run check
 
 El `app init` predeterminado (`minimal`) instala `@supacloud/app`,
 `@supacloud/compiler`, `@supacloud/host` (host nativo `Bun.serve` sin Elysia) y
-Effect, manteniendo `@supabase/supabase-js` como cliente del plano de datos.
+Effect, manteniendo `@supacloud/js` como cliente del plano de datos.
 Para un directorio solo de cliente usa `supacloud app init --template client`.
 El aprovisionamiento del plano de control no compila ni importa código de la
 aplicación.
@@ -159,7 +159,7 @@ En otra terminal, desde el mismo directorio:
 ./dist/supacloud keys --project-dir .
 ```
 
-Usa la clave anónima con `@supabase/supabase-js` y nunca incluyas la clave
+Usa la clave anónima con `@supacloud/js` y nunca incluyas la clave
 `service_role` en el navegador. El estado vive por defecto en `.supacloud/`:
 PostgreSQL nativo escucha por un Unix Domain Socket privado `0700`
 (`listen_addresses=''`), Realtime corre en Rust sin FFI, `/_studio` ofrece
@@ -187,7 +187,7 @@ La precedencia de credenciales y los modos MCP se detallan en la
 
 ![El flujo de la aplicación pasa de declaraciones TypeScript por compilación estática hasta contratos AOT generados y el host nativo Bun.serve sin Elysia (@supacloud/host), manteniendo los servicios de dominio en la aplicación.](docs/assets/readme/build-runtime.es-ES.svg)
 
-Las lecturas ordinarias y el CRUD de bajo riesgo usan `@supabase/supabase-js`
+Las lecturas ordinarias y el CRUD de bajo riesgo usan `@supacloud/js`
 contra Postrust y PostgreSQL RLS. En el carril compilado de aplicación,
 `@supacloud/app` declara módulos, controladores, comandos durables, jobs y
 aspectos estáticos; `@supacloud/compiler` aplica Fabrics Metalama de 8 niveles con `260` diagnósticos activos

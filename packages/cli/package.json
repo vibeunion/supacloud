@@ -77,7 +77,6 @@
     "prisma": "6.19.3"
   },
   "devDependencies": {
-    "@supabase/supabase-js": "2.118.0",
     "@supacloud/host": "file:../host",
     "@types/bun": "^1.5.0",
     "@types/pngjs": "^6.0.5",

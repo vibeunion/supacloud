@@ -413,7 +413,7 @@ pub fn scaffold_minimal_app_native(root: &Path, name: &str) -> Result<Value, Str
                     "@supacloud/commands": "latest",
                     "@supacloud/contracts": "latest",
                     "@supacloud/host": "latest",
-                    "@supabase/supabase-js": "^2.118.0",
+                    "@supacloud/js": "latest",
                     "effect": "4.2.1",
                     "typebox": "1.4.9"
                 },

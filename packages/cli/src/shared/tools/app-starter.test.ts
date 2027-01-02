@@ -21,7 +21,6 @@ test("official starters emit the enhanced strict TypeScript baseline", () => {
         appStarterFiles("strict-command"),
         appTemplateFiles("strict-app", "minimal", {
             "@supacloud/js": "^0.0.0",
-            "@supabase/supabase-js": "^0.0.0",
         }),
     ];
     for (const files of starters) {
@@ -101,7 +100,7 @@ test("the database starter registers live Catalog governance while default check
     expect(appStarterFiles("governed")["scripts/dev.ts"])
         .toContain('const governanceMode = profile === "integration" ? "enforce" as const : "check" as const;');
     const files = appTemplateFiles("plain", "minimal", {
-        "@supacloud/js": "^0.40.0", "@supabase/supabase-js": "^2.118.0",
+        "@supacloud/js": "^0.40.0",
     });
     expect(files["supacloud.config.ts"]).not.toContain("databaseGovernance");
     expect(files["database.sources.json"]).toBeUndefined();
@@ -124,7 +123,7 @@ test("starter route schemas live in contract-only files", () => {
     expect(framework["src/review/uploads.ts"]).toContain('from "./contracts"');
 
     const app = appTemplateFiles("example", "minimal", {
-        "@supacloud/js": "^0.40.0", "@supabase/supabase-js": "^2.118.0",
+        "@supacloud/js": "^0.40.0",
     });
     expect(app["src/features/health/health.ts"]).toContain('from "./contracts"');
     expect(app["src/features/health/contracts.ts"]).toContain("export const HealthResult");
@@ -226,7 +225,7 @@ test("attachment adapters ship separately from test fault injection and provisio
     expect(schema).not.toContain("INSERT INTO");
     const manifest = JSON.parse(requireValue(files["package.json"]));
     expect(manifest.dependencies["@supacloud/js"]).toMatch(/^\^\d+\.\d+\.\d+/);
-    expect(manifest.dependencies["@supabase/supabase-js"]).toMatch(/^\^\d+\.\d+\.\d+/);
+    expect(manifest.dependencies["@supabase/supabase-js"]).toBeUndefined();
 });
 
 test("attachment worker uses explicit queue ownership and a fatal delivery signal", () => {
@@ -376,7 +375,6 @@ test("official starters emit the enhanced strict TypeScript baseline", () => {
         appStarterFiles("strict-app"),
         appTemplateFiles("strict-app", "minimal", {
             "@supacloud/js": "^0.0.0",
-            "@supabase/supabase-js": "^0.0.0",
         }),
         appStarterFiles("strict-command"),
     ];

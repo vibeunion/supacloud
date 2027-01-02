@@ -2,14 +2,14 @@
 
 [English](supacloud-js.md) | [简体中文](supacloud-js.zh-CN.md)
 
-SupaCloud layers official client libraries cleanly on top of `@supabase/supabase-js` so web, mobile, and Svelte 5 admin consoles share **one authenticated session** across Postrust/Auth/Storage/Realtime, platform async primitives, and compiler-generated business procedure clients—without requiring a frontend DI framework.
+SupaCloud ships `@supacloud/js` as a unified, zero-`@supabase/supabase-js` client SDK so web, Mini-Programs, mobile, and Svelte 5 admin consoles share **one authenticated FerrisKey OIDC session** across built-in typed Postrust/Auth/Storage/Functions/Realtime, platform async primitives, and compiler-generated business procedure clients—without requiring a third-party Supabase SDK or a frontend DI framework.
 
 ## 1. Subpath Exports & Package Roles
 
 | Package / Subpath | Responsibility |
 | --- | --- |
-| `@supabase/supabase-js` | Canonical browser & server client for Supabase / FerrisKey OIDC sessions, Postrust REST, Storage uploads, and Realtime sockets |
-| `@supacloud/js` (root) | `createSupaCloudClient({ supabase })` & `SupaCloudFerrisKeyOidcClient`: multi-realm FerrisKey OIDC PKCE/RFC 8693 client, background tasks (`tasks`), PGMQ queues (`queues`), lifecycle webhooks, China/OAuth helpers, `pgvector` codecs, and signed image/PDF render URL builders (`storage.pdf`) |
+| `@supacloud/js` (root) | `createClient<Database>` (built-in typed Postrust REST/RPC, Zero-Fork FerrisKey OIDC `auth`, `storage`, `functions`, multiplexed `realtime`), `createSupaCloudClient({ supabase })`, `SupaCloudFerrisKeyOidcClient`, background tasks (`tasks`), PGMQ queues (`queues`), lifecycle webhooks, `pgvector` codecs, and signed image/PDF render URL builders (`storage.pdf`) |
+| `@supacloud/js/miniprogram` | Standalone zero-`rxjs`, zero-`node:*`, zero-`@tanstack/query-core` out-of-the-box suite for WeChat (`wx`), Mpx, UniApp (`uni`), Taro (`Taro`), Alipay (`my`), and Douyin (`tt`) Mini-Programs (no separate npm package needed) |
 | `@supacloud/js/task-events` | WebSocket `/ws/tasks` progress event stream client with bounded reconnects |
 | `@supacloud/js/contracts` & `./query` | Shared procedure-client envelope types, `Idempotency-Key` helpers, and cache-tag descriptors |
 | `@supacloud/js/realtime` & `./reactive` | Typed Realtime topic helpers and RxJS/signal stream adapters |
@@ -20,8 +20,7 @@ SupaCloud layers official client libraries cleanly on top of `@supabase/supabase
 ## 2. Single-Session Initialization (`withApp`)
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudClient } from "@supacloud/js";
+import { createClient, createSupaCloudClient } from "@supacloud/js";
 import { createOrdersApiClient } from "./generated/client";
 
 const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
@@ -95,4 +94,48 @@ const { data } = await supacloud.supabase.rpc("search_similar", {
 
 // Postrust returns pgvector columns as text literals ("[0.1,0.2,0.3]")
 const vector = parsePgVectorFloat32(data[0].embedding, 3);
+```
+
+## 6. Mini-Program Out-of-the-Box Integration (`@supacloud/js/miniprogram`)
+
+Mini-Program apps (WeChat `wx`, Mpx, UniApp `uni`, Taro `Taro`, Alipay `my`, Douyin `tt`) do **not** need a separate npm package. Importing from `@supacloud/js/miniprogram` loads an isolated, tree-shakeable bundle (`"sideEffects": false`, zero `rxjs`, zero `@tanstack/query-core`, zero `node:*`) that non-destructively polyfills missing JSCore Web primitives (`Headers`, `AbortController`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`), enforces WeChat's 5-WebSocket ceiling via single-socket channel multiplexing, tracks causal `x-supacloud-min-lsn`, and speaks Zero-Fork FerrisKey OIDC natively:
+
+```ts
+import { createMiniProgramSupaCloudClient } from "@supacloud/js/miniprogram";
+import { createCanteenApiClient } from "./generated/client";
+import type { Database } from "./generated/database";
+
+export const mp = createMiniProgramSupaCloudClient<Database>({
+  projectUrl: import.meta.env.VITE_SUPABASE_URL,
+  projectRef: import.meta.env.VITE_SUPACLOUD_PROJECT_REF,
+  publishableKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+  apiClient: createCanteenApiClient({
+    baseUrl: `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/canteen-api`,
+  }),
+});
+
+// Built-in typed Postrust queries share the single FerrisKey OIDC session automatically:
+// const { data } = await mp.from("orders").select("id,status,total_cents");
+
+// 1. Singleflight wx.login() -> FerrisKey RFC 8693 ES256 JWT + automatic OIDC refresh
+await mp.miniAuth.ensureSession();
+
+// 2. WeChat <button open-type="getPhoneNumber"> binding & re-binding
+async function onGetPhoneNumber(e: { detail: { code?: string; errMsg?: string } }) {
+  await mp.miniAuth.bindPhoneNumber(e.detail);
+}
+
+// 3. Direct wx.uploadFile / wx.downloadFile with progress & Bearer token
+await mp.miniStorage.upload({
+  bucket: "receipts",
+  path: "2027/01/order-01.jpg",
+  filePath: tempFilePath,
+  upsert: true,
+  onProgress: ({ progress }) => console.log(progress),
+});
+
+// 4. Single-socket multiplexed Realtime + offline Shapes & Outbox over wx storage (zero IndexedDB)
+mp.channel("orders").onTableInvalidated({ schema: "public", table: "orders" }, (tick) => {
+  console.log("Updated LSN:", tick.lsn);
+}).subscribe();
 ```

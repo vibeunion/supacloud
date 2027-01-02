@@ -1,6 +1,6 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { createSupaCloudClient } from "./index";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { artifactTimestampMicros, decodeArtifactRead } from "./artifact-read";
 import { captureArtifactRegister, decodeArtifactRegister } from "./artifact-register";
 import { captureArtifactLink, decodeArtifactLink } from "./artifact-link";

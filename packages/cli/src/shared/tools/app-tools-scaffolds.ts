@@ -292,7 +292,7 @@ export async function initProject(args: AppToolArguments): Promise<ToolResult> {
             "bun run dev",
         ];
     const note = template === "client"
-        ? "Data-plane client only (@supabase/supabase-js). The forced default is app init (minimal compiler/Effect stack)."
+        ? "Data-plane client only (@supacloud/js). The forced default is app init (minimal compiler/Effect stack)."
         : template === "fullstack"
         ? `Full-stack ${resolvedFrontend} + Vite + Tailwind + AuthShell + PostgreSQL RLS + Lite AppHost starter; see AGENTS.md.`
         : template === "enterprise-vibecoding"

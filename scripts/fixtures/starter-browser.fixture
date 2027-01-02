@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { generateKeyPair, SignJWT } from "jose";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { compileProject, compileOptionsFromConfig, loadSupacloudConfig } from "@supacloud/compiler";
 import { COMMAND_PERSISTENCE_SQL } from "@supacloud/db";
 import { SupaCloudWorkflowsClient } from "@supacloud/js";

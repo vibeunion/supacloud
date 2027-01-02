@@ -4,7 +4,7 @@ import { join } from 'node:path';
 export const SDK_NODE_RANGE = '>=24.0.0';
 export const SDK_ENTRYPOINTS = Object.freeze({
   '.': 'index', './task-events': 'task-events', './contracts': 'contracts', './reactive': 'reactive', './realtime': 'realtime',
-  './query': 'query', './office': 'office',
+  './query': 'query', './miniprogram': 'miniprogram', './office': 'office',
 });
 export const CONTRACTS_ENTRYPOINTS = Object.freeze({ '.': 'index', './client': 'client', './browser': 'browser' });
 export const COMMANDS_ENTRYPOINTS = Object.freeze({ '.': 'index', './typebox': 'typebox' });
@@ -169,6 +169,7 @@ for (const [index, spec] of specs.entries()) {
 }
 for (const modules of [required, imported]) {
   assert.equal(typeof modules[${at('@supacloud/js')}].createSupaCloudClient, 'function');
+  assert.equal(typeof modules[${at('@supacloud/js/miniprogram')}].createMiniProgramSupaCloudClient, 'function');
   const error = new modules[${at('@supacloud/js/task-events')}].TaskEventError(400, 'COMPATIBILITY_TEST');
   assert.ok(error instanceof modules[${at('@supacloud/js/task-events')}].TaskEventError);
   assert.equal(error.status, 400);
@@ -186,14 +187,14 @@ console.log('SDK synchronous require/import compatibility passed: ${order}');
 /** @param {boolean} commonjs */
 export function sdkTypeConsumer(commonjs) {
   const imports = commonjs
-    ? `import sdk = require('@supacloud/js');\nimport events = require('@supacloud/js/task-events');\nimport contracts = require('@supacloud/js/contracts');\nimport upstream = require('@supabase/supabase-js');\nimport reactive = require('@supacloud/js/reactive');`
-    : `import * as sdk from '@supacloud/js';\nimport * as events from '@supacloud/js/task-events';\nimport * as contracts from '@supacloud/js/contracts';\nimport * as upstream from '@supabase/supabase-js';\nimport * as reactive from '@supacloud/js/reactive';`;
+    ? `import sdk = require('@supacloud/js');\nimport events = require('@supacloud/js/task-events');\nimport contracts = require('@supacloud/js/contracts');\nimport reactive = require('@supacloud/js/reactive');\nimport miniprogram = require('@supacloud/js/miniprogram');`
+    : `import * as sdk from '@supacloud/js';\nimport * as events from '@supacloud/js/task-events';\nimport * as contracts from '@supacloud/js/contracts';\nimport * as reactive from '@supacloud/js/reactive';\nimport * as miniprogram from '@supacloud/js/miniprogram';`;
   const oppositeImport = `
-import type { SupabaseClient as OppositeClient } from '@supabase/supabase-js' with { "resolution-mode": "${commonjs ? 'import' : 'require'}" };
+import type { SupabaseClient as OppositeClient } from '@supacloud/js' with { "resolution-mode": "${commonjs ? 'import' : 'require'}" };
 `;
   return imports + oppositeImport + `
 // The normal integration must type-check too, not just reject invalid calls.
-const upstreamClient = upstream.createClient('https://sdk-compat.example.invalid', 'test-anon-key', {
+const upstreamClient = sdk.createClient('https://sdk-compat.example.invalid', 'test-anon-key', {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
 });
 export const integratedClient = sdk.createSupaCloudClient({
@@ -212,7 +213,7 @@ type Database = { public: {
     Update: { title?: string }; Relationships: [] } };
   Views: {}; Functions: {}; Enums: {}; CompositeTypes: {};
 } };
-const typedUpstream = upstream.createClient<Database>('https://sdk-compat.example.invalid', 'test-anon-key');
+const typedUpstream = sdk.createClient<Database>('https://sdk-compat.example.invalid', 'test-anon-key');
 const typedSdk = sdk.createSupaCloudClient({ supabase: typedUpstream,
   projectRef: 'abcd1234', managementApiUrl: 'https://management.example.invalid' });
 export const sameDatabaseType: typeof typedUpstream = typedSdk.supabase;
@@ -230,6 +231,7 @@ reactive.observeQuery(Promise.resolve({ error: null }));
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 export const reactiveHasTypes: IsAny<typeof reactive.observeQuery> = false;
 export const factoryHasTypes: IsAny<typeof sdk.createSupaCloudClient> = false;
+export const miniprogramFactoryHasTypes: IsAny<typeof miniprogram.createMiniProgramSupaCloudClient> = false;
 export const contractHasTypes: IsAny<typeof contracts.createAuthoritativeCommandClient> = false;
 export const scopeHasTypes: IsAny<typeof contracts.createCommandScope> = false;
 export const clientHasTypes: IsAny<ReturnType<typeof sdk.createSupaCloudClient>> = false;

@@ -1,6 +1,14 @@
 import { SupaCloudApiError } from "./api-error.js";
+import {
+  encodeBase64Url,
+  encodeUtf8String,
+  fillRandomBytes,
+  resolveFetchTransport,
+  sha256Bytes,
+  type FetchTransportLike,
+} from "./runtime-compat.js";
 
-type FetchTransport = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+type FetchTransport = FetchTransportLike;
 
 export type FerrisKeyDomesticIdpAlias =
   | "wechat_open"
@@ -25,7 +33,7 @@ export interface SupaCloudFerrisKeyOidcOptions {
   routeStyle?: "realm" | "gateway";
   /** Project publishable key (`sb_publishable_*`) or legacy anon key for `/auth/v1/*` domestic endpoints. */
   apikey?: string;
-  /** Custom fetch transport for deterministic testing or SSR runtimes. */
+  /** Custom fetch transport for deterministic testing, SSR, or Mini-Program runtimes (`createMiniProgramFetch`). */
   fetch?: FetchTransport;
 }
 
@@ -52,6 +60,15 @@ export interface ExchangeAuthorizationCodeInput {
   codeVerifier: string;
 }
 
+export interface WechatMiniProgramSessionMeta {
+  provider: string;
+  openid: string;
+  unionid?: string | null;
+  phone_bound?: boolean;
+  legacy_user_matched?: boolean;
+  engine?: string;
+}
+
 export interface FerrisKeyOidcTokenResponse {
   access_token: string;
   token_type: string;
@@ -60,6 +77,14 @@ export interface FerrisKeyOidcTokenResponse {
   id_token?: string;
   scope?: string;
   user?: Record<string, unknown>;
+  wechat?: WechatMiniProgramSessionMeta;
+}
+
+export interface WechatMiniProgramUserInfoInput {
+  nickname?: string;
+  nickName?: string;
+  avatarUrl?: string;
+  avatar_url?: string;
 }
 
 export interface WechatMiniProgramLoginInput {
@@ -69,6 +94,29 @@ export interface WechatMiniProgramLoginInput {
   iv?: string;
   nickname?: string;
   avatarUrl?: string;
+  userInfo?: WechatMiniProgramUserInfoInput;
+}
+
+export interface WechatMiniProgramPhoneBindInput {
+  /** Fresh `wx.login()` JS code identifying the Mini-Program session. */
+  code: string;
+  /** WeChat `<button open-type="getPhoneNumber">` `detail.code`. */
+  phoneCode?: string;
+  /** Legacy encrypted phone payload (`detail.encryptedData`). */
+  encryptedData?: string;
+  /** Legacy AES-128-CBC IV (`detail.iv`). */
+  iv?: string;
+}
+
+export interface WechatAuthChannelCapability {
+  enabled: boolean;
+  endpoint: string;
+}
+
+export interface WechatAuthCapabilitiesResponse {
+  miniprogram: WechatAuthChannelCapability;
+  mp: WechatAuthChannelCapability;
+  open: WechatAuthChannelCapability;
 }
 
 export interface SmsOtpSendInput {
@@ -82,27 +130,19 @@ export interface SmsOtpVerifyInput {
   token: string;
 }
 
-function base64UrlEncodeBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i] ?? 0);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 /**
- * Generates an RFC 7636 PKCE `S256` verifier & challenge pair using Web Crypto CSPRNG + SHA-256.
+ * Generates an RFC 7636 PKCE `S256` verifier & challenge pair using Web Crypto CSPRNG + SHA-256,
+ * with a pure-JS FIPS 180-4 SHA-256 fallback for Mini-Program JSCore sandboxes lacking `crypto.subtle`.
  */
 export async function createPkceChallenge(byteLength = 32): Promise<PkceChallengePair> {
   if (!Number.isInteger(byteLength) || byteLength < 32 || byteLength > 96) {
     throw new RangeError("PKCE verifier entropy byteLength must be between 32 and 96");
   }
-  const randomBytes = new Uint8Array(byteLength);
-  crypto.getRandomValues(randomBytes);
-  const codeVerifier = base64UrlEncodeBytes(randomBytes);
-  const encoded = new TextEncoder().encode(codeVerifier);
-  const digest = await crypto.subtle.digest("SHA-256", encoded);
-  const codeChallenge = base64UrlEncodeBytes(new Uint8Array(digest));
+  const randomBytes = fillRandomBytes(new Uint8Array(byteLength));
+  const codeVerifier = encodeBase64Url(randomBytes);
+  const encoded = encodeUtf8String(codeVerifier);
+  const digest = await sha256Bytes(encoded);
+  const codeChallenge = encodeBase64Url(digest);
   return {
     codeVerifier,
     codeChallenge,
@@ -143,6 +183,25 @@ async function parseJsonOrThrow(response: Response, label: string): Promise<Reco
   return parsed;
 }
 
+function decodeWechatMeta(raw: unknown): WechatMiniProgramSessionMeta | undefined {
+  if (!isObjectRecord(raw)) return undefined;
+  const provider = typeof raw["provider"] === "string" ? raw["provider"] : "wechat_miniprogram";
+  const openid = typeof raw["openid"] === "string" ? raw["openid"] : "";
+  if (!openid) return undefined;
+  return {
+    provider,
+    openid,
+    ...(typeof raw["unionid"] === "string" || raw["unionid"] === null
+      ? { unionid: raw["unionid"] as string | null }
+      : {}),
+    ...(typeof raw["phone_bound"] === "boolean" ? { phone_bound: raw["phone_bound"] } : {}),
+    ...(typeof raw["legacy_user_matched"] === "boolean"
+      ? { legacy_user_matched: raw["legacy_user_matched"] }
+      : {}),
+    ...(typeof raw["engine"] === "string" ? { engine: raw["engine"] } : {}),
+  };
+}
+
 function decodeOidcTokenResponse(record: Record<string, unknown>): FerrisKeyOidcTokenResponse {
   const accessToken = record["access_token"];
   if (typeof accessToken !== "string" || !accessToken.trim()) {
@@ -150,6 +209,7 @@ function decodeOidcTokenResponse(record: Record<string, unknown>): FerrisKeyOidc
   }
   const tokenType = typeof record["token_type"] === "string" ? record["token_type"] : "Bearer";
   const expiresIn = typeof record["expires_in"] === "number" ? record["expires_in"] : 3600;
+  const wechat = decodeWechatMeta(record["wechat"]);
   return {
     access_token: accessToken,
     token_type: tokenType,
@@ -158,7 +218,26 @@ function decodeOidcTokenResponse(record: Record<string, unknown>): FerrisKeyOidc
     ...(typeof record["id_token"] === "string" ? { id_token: record["id_token"] } : {}),
     ...(typeof record["scope"] === "string" ? { scope: record["scope"] } : {}),
     ...(isObjectRecord(record["user"]) ? { user: record["user"] } : {}),
+    ...(wechat ? { wechat } : {}),
   };
+}
+
+interface OidcClientState {
+  apikey: string | undefined;
+  fetch: FetchTransport;
+}
+
+const oidcClientStates = new WeakMap<object, OidcClientState>();
+
+function oidcClientState(client: SupaCloudFerrisKeyOidcClient): OidcClientState {
+  const state = oidcClientStates.get(client);
+  if (!state) throw new TypeError("SupaCloudFerrisKeyOidcClient is not initialized");
+  return state;
+}
+
+function withApiKey(state: OidcClientState, headers: Record<string, string>): Record<string, string> {
+  if (!state.apikey) return headers;
+  return { ...headers, apikey: state.apikey };
 }
 
 /**
@@ -169,8 +248,6 @@ export class SupaCloudFerrisKeyOidcClient {
   readonly realm: string;
   readonly clientId: string;
   readonly routeStyle: "realm" | "gateway";
-  readonly #apikey: string | undefined;
-  readonly #fetch: FetchTransport;
 
   constructor(options: SupaCloudFerrisKeyOidcOptions) {
     const cleanBase = trimTrailingSlashes(options.baseUrl);
@@ -182,8 +259,10 @@ export class SupaCloudFerrisKeyOidcClient {
     this.realm = cleanRealm;
     this.clientId = options.clientId?.trim() || `${cleanRealm}-web`;
     this.routeStyle = options.routeStyle ?? "realm";
-    this.#apikey = options.apikey?.trim() || undefined;
-    this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    oidcClientStates.set(this, {
+      apikey: options.apikey?.trim() || undefined,
+      fetch: resolveFetchTransport(options.fetch),
+    });
   }
 
   get issuer(): string {
@@ -271,13 +350,13 @@ export class SupaCloudFerrisKeyOidcClient {
     form.set("redirect_uri", input.redirectUri);
     form.set("code_verifier", input.codeVerifier);
 
-    const resp = await this.#fetch(this.tokenEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.tokenEndpoint, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
       }),
-      body: form,
+      body: form.toString(),
     });
     return decodeOidcTokenResponse(await parseJsonOrThrow(resp, "OIDC authorization_code exchange"));
   }
@@ -288,21 +367,21 @@ export class SupaCloudFerrisKeyOidcClient {
     form.set("client_id", this.clientId);
     form.set("refresh_token", refreshToken);
 
-    const resp = await this.#fetch(this.tokenEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.tokenEndpoint, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
       }),
-      body: form,
+      body: form.toString(),
     });
     return decodeOidcTokenResponse(await parseJsonOrThrow(resp, "OIDC refresh_token exchange"));
   }
 
   async getUserInfo(accessToken: string): Promise<Record<string, unknown>> {
-    const resp = await this.#fetch(this.userinfoEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.userinfoEndpoint, {
       method: "GET",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         authorization: `Bearer ${accessToken}`,
         accept: "application/json",
       }),
@@ -310,12 +389,45 @@ export class SupaCloudFerrisKeyOidcClient {
     return parseJsonOrThrow(resp, "OIDC userinfo");
   }
 
+  async getWechatCapabilities(): Promise<WechatAuthCapabilitiesResponse> {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/wechat`, {
+      method: "GET",
+      headers: withApiKey(oidcClientState(this), {
+        accept: "application/json",
+      }),
+    });
+    const raw = await parseJsonOrThrow(resp, "WeChat capability discovery");
+    const parseChannel = (val: unknown, fallbackEndpoint: string): WechatAuthChannelCapability => {
+      if (!isObjectRecord(val)) return { enabled: false, endpoint: fallbackEndpoint };
+      return {
+        enabled: val["enabled"] === true,
+        endpoint: typeof val["endpoint"] === "string" ? val["endpoint"] : fallbackEndpoint,
+      };
+    };
+    return {
+      miniprogram: parseChannel(raw["miniprogram"], "/auth/v1/wechat/miniprogram"),
+      mp: parseChannel(raw["mp"], "/auth/v1/wechat/mp"),
+      open: parseChannel(raw["open"], "/auth/v1/wechat/open"),
+    };
+  }
+
   async signInWithWechatMiniProgram(
     input: WechatMiniProgramLoginInput,
   ): Promise<FerrisKeyOidcTokenResponse> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/wechat/miniprogram`, {
+    const resolvedNickname =
+      input.nickname?.trim() ||
+      input.userInfo?.nickname?.trim() ||
+      input.userInfo?.nickName?.trim() ||
+      undefined;
+    const resolvedAvatarUrl =
+      input.avatarUrl?.trim() ||
+      input.userInfo?.avatarUrl?.trim() ||
+      input.userInfo?.avatar_url?.trim() ||
+      undefined;
+
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/wechat/miniprogram`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -324,17 +436,41 @@ export class SupaCloudFerrisKeyOidcClient {
         ...(input.phoneCode ? { phone_code: input.phoneCode } : {}),
         ...(input.encryptedData ? { encrypted_data: input.encryptedData } : {}),
         ...(input.iv ? { iv: input.iv } : {}),
-        ...(input.nickname ? { nickname: input.nickname } : {}),
-        ...(input.avatarUrl ? { avatar_url: input.avatarUrl } : {}),
+        ...(resolvedNickname ? { nickname: resolvedNickname } : {}),
+        ...(resolvedAvatarUrl ? { avatar_url: resolvedAvatarUrl } : {}),
+        ...(resolvedNickname || resolvedAvatarUrl
+          ? {
+              user_info: {
+                ...(resolvedNickname ? { nickname: resolvedNickname } : {}),
+                ...(resolvedAvatarUrl ? { avatar_url: resolvedAvatarUrl } : {}),
+              },
+            }
+          : {}),
       }),
     });
     return decodeOidcTokenResponse(await parseJsonOrThrow(resp, "WeChat Mini-Program RFC 8693 login"));
   }
 
+  async bindWechatMiniProgramPhone(
+    input: WechatMiniProgramPhoneBindInput,
+  ): Promise<FerrisKeyOidcTokenResponse> {
+    if (!input.phoneCode?.trim() && !(input.encryptedData?.trim() && input.iv?.trim())) {
+      throw new TypeError(
+        "bindWechatMiniProgramPhone requires either phoneCode or encryptedData + iv",
+      );
+    }
+    return this.signInWithWechatMiniProgram({
+      code: input.code,
+      ...(input.phoneCode ? { phoneCode: input.phoneCode } : {}),
+      ...(input.encryptedData ? { encryptedData: input.encryptedData } : {}),
+      ...(input.iv ? { iv: input.iv } : {}),
+    });
+  }
+
   async sendSmsOtp(input: SmsOtpSendInput): Promise<{ message_id: string; phone?: string }> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/otp`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/otp`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -352,9 +488,9 @@ export class SupaCloudFerrisKeyOidcClient {
   }
 
   async verifySmsOtp(input: SmsOtpVerifyInput): Promise<FerrisKeyOidcTokenResponse> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/verify`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/verify`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -367,13 +503,6 @@ export class SupaCloudFerrisKeyOidcClient {
     return decodeOidcTokenResponse(await parseJsonOrThrow(resp, "SMS OTP verify"));
   }
 
-  #withApiKey(headers: Record<string, string>): Record<string, string> {
-    if (!this.#apikey) return headers;
-    return {
-      ...headers,
-      apikey: this.#apikey,
-    };
-  }
 }
 
 export function createFerrisKeyOidcClient(

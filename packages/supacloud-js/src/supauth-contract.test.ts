@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient, createSupaCloudOAuthFetch } from "./index";
 
 test("the public SDK does not expose unsupported SupAuth orchestration or access credentials at construction", () => {

@@ -133,7 +133,7 @@ export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetry
 }
 `;
 
-export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type SupabaseClient } from "@supacloud/js";
 
 function readRuntimeOverlay(key: string): string | undefined {
   const host = globalThis as unknown as { __SUPACLOUD_RUNTIME_CONFIG__?: Readonly<Record<string, string>> };
@@ -493,7 +493,7 @@ export function webDirectoryFiles(
         typecheck: typecheckCmd,
       },
       dependencies: {
-        "@supabase/supabase-js": sdkDependencies["@supabase/supabase-js"],
+        "@supacloud/js": sdkDependencies["@supacloud/js"],
         "@supacloud/query": "^0.8.0",
         "@tanstack/query-core": "^5.104.2",
         ...frameworkDeps,
@@ -601,7 +601,7 @@ createRoot(rootEl).render(
 );
 `,
       "web/src/components/AuthShell.tsx": `import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import {
   getConfiguredOAuthProviders,
   loadDevPersonas,
@@ -767,7 +767,7 @@ export function AuthShell({ children }: { children: (session: Session) => ReactN
 }
 `,
       "web/src/App.tsx": `import { useEffect, useState } from "react";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import { AuthShell } from "./components/AuthShell";
 import { SLICE_PANELS } from "./features/registry";
 import { apiClient } from "./lib/api";
@@ -879,7 +879,7 @@ createApp(App).mount("#root");
 `,
       "web/src/components/AuthShell.vue": `<script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import {
   getConfiguredOAuthProviders,
   loadDevPersonas,
@@ -1141,7 +1141,7 @@ mount(App, { target });
 `,
     "web/src/components/AuthShell.svelte": `<script lang="ts">
 import { onMount, type Snippet } from "svelte";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import {
   getConfiguredOAuthProviders,
   loadDevPersonas,

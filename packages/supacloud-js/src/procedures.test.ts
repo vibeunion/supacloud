@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient, createProcedureClient } from "./index.js";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends

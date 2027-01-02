@@ -1,5 +1,6 @@
 import { decodeHttpContract, type ContractDecoder } from "./http_contract.js";
 import { decodeErrorMetadata } from "./app_error.js";
+import { createCompatAbortController, throwIfSignalAborted } from "./abort_signal.js";
 
 export { createAuthoritativeCommandClient } from "./authoritative_command.js";
 export type {
@@ -43,11 +44,11 @@ export function createContractCommandClient<Input, Result>(
   const timeoutMs = options.timeoutMs;
   return async (value: Input): Promise<CommandOutcome<Result>> => {
     const input = decodeHttpContract(contract.input, value, "request");
-    const controller = new AbortController();
+    const controller = createCompatAbortController();
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
     const signal = controller.signal;
     const bounded = async (operation: () => Promise<unknown>): Promise<unknown> => {
-      signal.throwIfAborted();
+      throwIfSignalAborted(signal);
       let onAbort: () => void = () => {};
       const cancelled = new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(new Error("Command deadline elapsed"));

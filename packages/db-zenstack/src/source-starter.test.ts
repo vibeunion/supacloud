@@ -57,7 +57,6 @@ test("default checks run before regeneration and ZenStack candidate paths never 
   expect(files["AGENTS.md"]).toContain("Do not introduce any/@ts-ignore");
   const plain = appTemplateFiles("example", "minimal", {
     "@supacloud/js": "^0.40.0",
-    "@supabase/supabase-js": "^2.118.0",
   });
   expect(plain["package.json"]).not.toContain("@zenstackhq");
   expect(plain["database.sources.json"]).toBeUndefined();

@@ -30,7 +30,6 @@ export type StarterTemplateInput = StarterTemplate;
 
 export interface StarterSdkDependencies {
   "@supacloud/js": string;
-  "@supabase/supabase-js": string;
 }
 
 export function isStarterTemplate(value: string): value is StarterTemplate {
@@ -400,7 +399,7 @@ jobs:
   };
 }
 
-const DATA_CLIENT = `import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+const DATA_CLIENT = `import { createClient, type SupabaseClient } from "@supacloud/js";
 
 /** Official data-plane client. Provisioned projects are reached with this client. */
 export function createDataClient(input: { url: string; anonKey: string }): SupabaseClient {
@@ -444,7 +443,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
         check: "bun run typecheck && bun run test",
       },
       dependencies: {
-        "@supabase/supabase-js": sdkDependencies["@supabase/supabase-js"],
+        "@supacloud/js": sdkDependencies["@supacloud/js"],
       },
       devDependencies: {
         "@types/bun": "^1.5.0",
@@ -479,7 +478,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
     "AGENTS.md": `# ${name}
 
 This project talks to a provisioned Supabase-compatible API with
-\`@supabase/supabase-js\`. It is the explicit \`--template client\` scaffold.
+\`@supacloud/js\`. It is the explicit \`--template client\` scaffold.
 
 - Do not add \`@supacloud/app\`, \`@supacloud/compiler\`, \`@supacloud/host\`, or \`effect\` here.
 - The forced default application stack is \`supacloud app init\` (\`minimal\`).
@@ -490,7 +489,7 @@ This project talks to a provisioned Supabase-compatible API with
     "README.md": `# ${name}
 
 Explicit data-plane client (\`supacloud app init --template client\`) for a
-provisioned project. This scaffold depends on \`@supabase/supabase-js\` only. It
+provisioned project. This scaffold depends on \`@supacloud/js\` only. It
 does not install \`@supacloud/app\`, the compiler, @supacloud/host, or Effect.
 
 ## Local check
@@ -684,7 +683,7 @@ model Item {
 
 Default application stack from \`supacloud app init\` (template \`minimal\`).
 It installs \`@supacloud/app\`, the compiler, @supacloud/host, and Effect. The data-plane
-client remains \`@supabase/supabase-js\` inside this project. Use
+client is \`@supacloud/js\` inside this project. Use
 \`--template client\` only when you need a client-only directory.
 
 ## Local development
@@ -713,7 +712,7 @@ Both fail closed until the application supplies its data or command adapter.
 
 ## Frontend and database
 
-@supacloud/js wraps your existing @supabase/supabase-js client. Reuse its session,
+@supacloud/js provides your single-session Postrust + FerrisKey OIDC data-plane client. Reuse its session,
 Storage and RLS-protected Postrust reads. Generated business clients can use
 createAuthenticatedFetch from @supacloud/js/contracts with that same session.
 Use fixed trusted HTTPS endpoints and never retry an uncertain write.

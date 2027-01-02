@@ -5,7 +5,7 @@
  * committed with the business mutation; it never performs a business write
  * before the outbox row exists.
  */
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import type { OutboxMessage, OutboxStore } from "@supacloud/commands";
 import { createOutboxDispatcher } from "@supacloud/commands";
 

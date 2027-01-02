@@ -88,7 +88,7 @@ export function verifySupaCloudWebhook(rawBody: string, timestamp: string, signa
 <a id="realtime-gateway-model"></a>
 ## 4. 纯 Rust Realtime 网关模型（`crates/realtime-gateway`）
 
-- `@supabase/supabase-js` 客户端统一连接 `wss://<project-api-host>/realtime/v1/websocket`。
+- `@supacloud/js` 客户端统一连接 `wss://<project-api-host>/realtime/v1/websocket`。
 - `:4000` 唯一 Realtime 引擎为纯 Rust **`supacloud-realtime-gateway`**（`crates/realtime-gateway` + `crates/realtime-core`），直接消费 PostgreSQL 内置 **`pgoutput`（PGv3 `CopyBoth`）** 逻辑复制流（空闲 0 SQL QPS、零 `wal2json` C 插件依赖），提供无行级数据的 `table_invalidated` 表失效广播（配合 `x-supacloud-min-lsn` 因果一致 GraphQL/REST 回源）、Local-First `Shapes`（`/realtime/v1/shapes`）、`yrs` `CRDT`（`/realtime/v1/crdt`）、私有频道 RLS、Broadcast 与 Presence。
 - 历史 `SUPACLOUD_REALTIME_ENGINE=container`（Elixir OTP 回退通道）及 `postgres_changes`（`realtime.subscription` / `realtime.apply_rls`）已退役；上游连接断开时直接干净关闭客户端 WebSocket，不存在任何向 Bun `LISTEN/NOTIFY` 静默降级的回退路径。
 - 私有 Broadcast 与 Presence 频道统一通过租户库 `supa_<ref>` 中的 `realtime.messages` RLS 策略鉴权：

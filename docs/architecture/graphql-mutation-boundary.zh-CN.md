@@ -13,7 +13,7 @@ SupaCloud 完整平台（Postrust Hasura GraphQL 方言）与单文件版（`cra
 2. **订阅（Subscriptions）**：实时失效通知（`table_invalidated` 广播配合 `x-supacloud-min-lsn` 只读 GraphQL/REST 回源）、Shapes、在线状态与广播统一走 `/realtime/v1/*`。`data-gateway` 与 `standalone` 网关层直接以 HTTP `400`（`GRAPHQL_SUBSCRIPTION_USE_REALTIME`）拦截发往 `/graphql/v1*` 的 `Upgrade: websocket` 升级请求。
 3. **变更写入（Mutations）**：业务写操作归属两条受治理通道：
    - **`@supacloud/commands`**（编译器应用车道）：承载需要幂等回执（`supacloud_commands.execution_receipts`）、事务一致性与审计轨迹（`supacloud_commands.execution_audit`）的领域状态变更；
-   - **Postrust `/rest/v1`**（及 `@supabase/supabase-js`）：承载受角色契约与 PostgreSQL RLS 保护的常规低风险 CRUD。
+   - **Postrust `/rest/v1`**（及 `@supacloud/js`）：承载受角色契约与 PostgreSQL RLS 保护的常规低风险 CRUD。
 
 当开启 GraphQL 治理（`config.graphql_governance.enabled = true`）时，发往 `POST /graphql/v1` 的任何 Mutation 文档均会在进入 Postrust 前被 `data-gateway` 以 HTTP `400`（错误码 `GRAPHQL_MUTATION_DISABLED`）直接拦截；`GET`/`HEAD` Mutation 请求返回 `GRAPHQL_GET_MUTATION_DENIED`。
 

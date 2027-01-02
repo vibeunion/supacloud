@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { createSupaCloudClient } from "@supacloud/js";
 
 type WorkflowClaim = {

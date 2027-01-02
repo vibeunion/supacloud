@@ -1,3 +1,6 @@
+import type { FetchTransport } from "./bounded-rpc-fetch.js";
+import { resolveFetchTransport } from "./runtime-compat.js";
+
 export type RateLimitAlgorithm = "fixed_window" | "sliding_window" | "token_bucket";
 
 export type SupaCloudRateLimitCheckInput = {
@@ -66,14 +69,16 @@ export type RateLimitClientOptions = {
   managementApiUrl: string;
   projectRef: string;
   getAccessToken: () => Promise<string | null> | string | null;
+  transport?: FetchTransport;
 };
 
 export class SupaCloudRateLimitClient {
   constructor(private readonly options: RateLimitClientOptions) {}
 
   private async postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+    const transport = resolveFetchTransport(this.options.transport);
     const token = await this.options.getAccessToken();
-    const response = await fetch(
+    const response = await transport(
       `${this.options.managementApiUrl}/v1/projects/${this.options.projectRef}${path}`,
       {
         method: "POST",
@@ -87,7 +92,7 @@ export class SupaCloudRateLimitClient {
     if (!response.ok) {
       throw new Error(`SupaCloud rateLimit request failed (${response.status})`);
     }
-    return await response.json() as T;
+    return (await response.json()) as T;
   }
 
   async check(input: SupaCloudRateLimitCheckInput): Promise<SupaCloudRateLimitResult> {

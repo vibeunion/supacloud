@@ -12,7 +12,7 @@
 
 团队在自有基础设施上，通过纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`）、Web Console、运维 CLI（`supacloud-admin`）、项目 CLI（`supacloud`）、Release Saga 原子交付、VictoriaLogs/Prometheus 可观测性、受控升级事务和灾备恢复流程，统一运营多个相互隔离的 Supabase 兼容项目。
 
-TypeScript 应用工程框架（`@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`）、ZModel/ZenStack 数据库治理与 AI Vibecoding 工具链属于可选的应用开发加速层；仅使用 `@supabase/supabase-js` 的标准项目无需引入 `@supacloud/app` 即可在平台上完整运行。
+TypeScript 应用工程框架（`@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`）、ZModel/ZenStack 数据库治理与 AI Vibecoding 工具链属于可选的应用开发加速层；仅使用 `@supacloud/js` 的标准项目无需引入 `@supacloud/app` 即可在平台上完整运行。
 
 ## 产品层级
 
@@ -87,7 +87,7 @@ Pingap 将已认证 REST 与只读 GraphQL 直接路由至每项目 Postrust（`
 ## 四道发布验收门
 
 1. **第一门（产品与支持边界）**：根 README 与文档中心清晰界定完整平台、单文件版与应用工程层边界，明确首要 OS、架构、Pigsty/PG 锁定版本及单机非 HA 限制。
-2. **第二门（洁净安装与双项目隔离）**：在干净的 Ubuntu 24.04 `amd64` 主机以正式发布制品同时运行纯 `@supabase/supabase-js` 项目与 `@supacloud/app` 项目，验证数据库/Auth/REST/Storage/Functions 跨租户访问被拒绝、不可变激活可回读，且整机重启后自动收敛。
+2. **第二门（洁净安装与双项目隔离）**：在干净的 Ubuntu 24.04 `amd64` 主机以正式发布制品同时运行纯 `@supacloud/js` 项目与 `@supacloud/app` 项目，验证数据库/Auth/REST/Storage/Functions 跨租户访问被拒绝、不可变激活可回读，且整机重启后自动收敛。
 3. **第三门（有状态平台升级）**：携带真实租户数据从上一受支持版本升级，完整记录源/目标清单、制品摘要、迁移兼容性、各组件健康回读、观察超时处置与回滚路径。
 4. **第四门（独立环境完整恢复）**：使用脱离源主机存放的快照恢复至全新环境，逐项核验数据库、对象存储、加密密钥、Auth 边界、路由、函数、队列、跨项目隔离及实测 RPO/RTO。
 
@@ -112,7 +112,7 @@ Pingap 将已认证 REST 与只读 GraphQL 直接路由至每项目 Postrust（`
 | CONNECT | 新建项目库与分支库对 `PUBLIC` 和 `supabase_realtime_admin` 执行 `REVOKE CONNECT`；`role_<ref>` 与 `authenticator_<ref>` 仅在各自的 `supa_<ref>` 上获得 `CONNECT`。 |
 | HBA 配对 | Pigsty `pg_hba.conf` 仅当 `authenticator_<ref>` / `role_<ref>` 属于与数据库同名的 `NOLOGIN` 角色成员（`db: samerole`）时才从 `127.0.0.1/32` 放行，随后显式拒绝未配对的本机登录。 |
 | 集群 LOGIN 审计 | `supabase_auth_admin`（Auth 投影与存量迁移兼容）与 `supabase_admin`（`pgoutput` Realtime CDC）保留上游要求的集群级角色名。管理员通过 `GET /v1/system/cluster-login-audit` 审计活跃会话（不含密码与 SQL 文本）。集群密码一旦泄漏仍可访问各租户库；审计不是隔离。 |
-| 默认 app init | 不带参数的 `supacloud app init` 是模板 `minimal`。它安装 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host` 和 Effect。数据面客户端仍是 `@supabase/supabase-js`。`--template client` 是仅含 supabase-js 的脚手架。`command`、`model-command`、`fullstack` 和 `enterprise-vibecoding` 仍是显式配方。 |
+| 默认 app init | 不带参数的 `supacloud app init` 是模板 `minimal`。它安装 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host` 和 Effect。数据面客户端仍是 `@supacloud/js`。`--template client` 是仅含 `@supacloud/js` 的脚手架。`command`、`model-command`、`fullstack` 和 `enterprise-vibecoding` 仍是显式配方。 |
 | ZenStack 与 DB 拆分 | ZenStack 与 Kysely 位于 `@supacloud/db-zenstack`。`@supacloud/db` 拆分零 `eval` 运行期入口与离线治理入口（按需延迟加载 `libpg-query`），不依赖 ZenStack；Rust 控制面不引入 ZenStack。 |
 | Angular 边界 | 调用 `inject()` 的注入器与 `HttpClient` 仅位于 `@supacloud/app/runtime`；`@supacloud/app`、`@supacloud/app/core`、`@supacloud/app/http` 与 `@supacloud/app/pending-work` 保持零 Angular 依赖。 |
 | Compose 与 Pigsty | 不得将 `docker/self-host` 容器启动记为第二道验收门的多项目 Pigsty 通过记录。 |

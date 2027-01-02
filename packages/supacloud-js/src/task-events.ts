@@ -1,3 +1,13 @@
+import {
+  createAbortError,
+  createRuntimeAbortController,
+  decodeUtf8Bytes,
+  encodeUtf8String,
+  readBoundedResponseBytes,
+  resolveFetchTransport,
+  throwIfAborted,
+} from "./runtime-compat.js";
+
 /** Opt-in SupaCloud task output extension. Does not wrap or modify supabase-js. */
 export interface TaskOutputEvent {
   schema_version: 1;
@@ -108,7 +118,7 @@ function page(value: unknown, ref: string, id: string, after: string, limit: num
     attempt: value.attempt, events, next_cursor: next, last_sequence: last, retained_after: retained,
     has_more: value.has_more, replay_available: true };
 }
-function abortError(signal: AbortSignal): unknown { return signal.reason ?? new DOMException("Aborted", "AbortError"); }
+function abortError(signal: AbortSignal): unknown { return signal.reason ?? createAbortError("Aborted"); }
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     // The operation may already have started synchronously before it aborted.
@@ -122,26 +132,48 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     work.then((value) => { cleanup(); resolve(value); }, (error) => { cleanup(); reject(error); });
   });
 }
-async function jsonBody(response: Response, signal: AbortSignal): Promise<unknown> {
-  if (!response.body) invalid();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const { value, done } = await abortable(reader.read(), signal);
-      if (done) break;
-      length += value.byteLength;
-      if (length > MAX_RESPONSE_BYTES || chunks.length >= 32768) throw new TaskEventError(0, "TASK_OUTPUT_RESPONSE_TOO_LARGE");
-      chunks.push(value);
+
+function normalizeHeaderInit(raw: HeadersInit, extraAcceptJson: boolean, extraContentTypeJson: boolean): HeadersInit {
+  if (typeof Headers === "function") {
+    const headers = new Headers(raw);
+    if (extraAcceptJson) headers.set("accept", "application/json");
+    if (extraContentTypeJson) headers.set("content-type", "application/json");
+    return headers;
+  }
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Invalid HeadersInit");
+  }
+  const map: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || pair.length !== 2) throw new Error("Invalid HeadersInit");
+      map[String(pair[0])] = String(pair[1]);
     }
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { invalid(); }
-  } finally {
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+  } else {
+    for (const [k, v] of Object.entries(raw)) {
+      if (v !== undefined) map[k] = String(v);
+    }
+  }
+  if (extraAcceptJson) map["accept"] = "application/json";
+  if (extraContentTypeJson) map["content-type"] = "application/json";
+  return map;
+}
+
+async function jsonBody(response: Response, signal: AbortSignal): Promise<unknown> {
+  const bytes = await abortable(
+    readBoundedResponseBytes(response, {
+      maxBytes: MAX_RESPONSE_BYTES,
+      maxChunks: 32768,
+      signal,
+      onTooLarge: () => new TaskEventError(0, "TASK_OUTPUT_RESPONSE_TOO_LARGE"),
+      onInvalid: () => new TaskEventError(0, "TASK_OUTPUT_INVALID_RESPONSE"),
+    }),
+    signal,
+  );
+  try {
+    return JSON.parse(decodeUtf8Bytes(bytes, { fatal: true }));
+  } catch {
+    invalid();
   }
 }
 
@@ -151,23 +183,23 @@ export function createTaskEventClient(options: TaskEventClientOptions) {
     || !/^[a-zA-Z0-9_-]{1,20}$/.test(options.projectRef)) throw new TaskEventError(400, "TASK_OUTPUT_INVALID_CLIENT");
   const ref = options.projectRef;
   const basePath = base.pathname.replace(/\/$/, "");
-  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const fetchImpl = resolveFetchTransport(options.fetch);
 
   async function request(id: string, query: string, input: TaskOutputAppend | undefined, signal?: AbortSignal): Promise<unknown> {
-    signal?.throwIfAborted();
-    const controller = new AbortController();
+    throwIfAborted(signal);
+    const controller = createRuntimeAbortController();
     const stop = () => controller.abort(signal?.reason);
     signal?.addEventListener("abort", stop, { once: true });
     const timeout = setTimeout(() => controller.abort(new TaskEventError(408, "TASK_OUTPUT_REQUEST_TIMEOUT")), 30_000);
     try {
-      let headers: Headers;
-      try { headers = new Headers(await abortable(Promise.resolve().then(options.getHeaders), controller.signal)); }
-      catch (error) {
+      let headers: HeadersInit;
+      try {
+        const resolved = await abortable(Promise.resolve().then(options.getHeaders), controller.signal);
+        headers = normalizeHeaderInit(resolved, true, Boolean(input));
+      } catch (error) {
         if (controller.signal.aborted) throw error;
         throw new TaskEventError(0, "TASK_OUTPUT_HEADERS_ERROR");
       }
-      headers.set("accept", "application/json");
-      if (input) headers.set("content-type", "application/json");
       const url = new URL(`${basePath}/v1/projects/${encodeURIComponent(ref)}/tasks/${id}/events${query}`, base.origin);
       const response = await abortable(fetchImpl(url, { method: input ? "POST" : "GET", headers,
         body: input ? JSON.stringify(input) : undefined, signal: controller.signal, redirect: "error", credentials: "omit", cache: "no-store" }), controller.signal);
@@ -208,7 +240,7 @@ export function createTaskEventClient(options: TaskEventClientOptions) {
       || !OUTPUTS.has(input.type) || !record(input.payload)) throw new TaskEventError(400, "TASK_OUTPUT_INVALID_INPUT");
     let encoded: string;
     try { encoded = JSON.stringify({ attempt: input.attempt, event_id: input.event_id, type: input.type, payload: input.payload }); } catch { throw new TaskEventError(400, "TASK_OUTPUT_INVALID_INPUT"); }
-    if (new TextEncoder().encode(encoded).byteLength > 20 * 1024) throw new TaskEventError(413, "TASK_OUTPUT_LIMIT");
+    if (encodeUtf8String(encoded).byteLength > 20 * 1024) throw new TaskEventError(413, "TASK_OUTPUT_LIMIT");
     const snapshot = JSON.parse(encoded) as TaskOutputAppend;
     if (!record(snapshot.payload)) throw new TaskEventError(400, "TASK_OUTPUT_INVALID_INPUT");
     const output = event(await request(id, "", snapshot, settings.signal), ref, id);
@@ -221,14 +253,14 @@ export function createTaskEventClient(options: TaskEventClientOptions) {
     let after = cursor(settings.after ?? "0");
     const interval = settings.pollIntervalMs ?? 1000, maxRetries = settings.maxRetries ?? 5;
     if (!integer(interval, 10, 60_000) || !integer(maxRetries, 0, 20)) throw new TaskEventError(400, "TASK_OUTPUT_INVALID_INPUT");
-    settings.signal?.throwIfAborted();
+    throwIfAborted(settings.signal);
     let pending = false;
     let wakeWaiter: (() => void) | undefined;
     let unsubscribe: (() => void | Promise<void>) | undefined;
     let retries = 0;
     const wake = () => { pending = true; wakeWaiter?.(); };
     async function wait(ms: number, notifications: boolean): Promise<void> {
-      settings.signal?.throwIfAborted();
+      throwIfAborted(settings.signal);
       if (notifications && pending) { pending = false; return; }
       await new Promise<void>((resolve, reject) => {
         const finish = () => { cleanup(); resolve(); };
@@ -243,11 +275,11 @@ export function createTaskEventClient(options: TaskEventClientOptions) {
     try {
       unsubscribe = settings.subscribe?.(wake);
       for (;;) {
-        settings.signal?.throwIfAborted();
+        throwIfAborted(settings.signal);
         let current: TaskOutputPage;
         try { current = await list(id, { after, limit: settings.limit, signal: settings.signal }); retries = 0; }
         catch (error) {
-          settings.signal?.throwIfAborted();
+          throwIfAborted(settings.signal);
           const retryable = error instanceof TaskEventError &&
             ([408, 429, 502, 503, 504].includes(error.status) || error.code === "TASK_OUTPUT_NETWORK_ERROR");
           if (!retryable || retries++ >= maxRetries) throw error;
@@ -255,7 +287,7 @@ export function createTaskEventClient(options: TaskEventClientOptions) {
           continue;
         }
         for (const item of current.events) {
-          settings.signal?.throwIfAborted();
+          throwIfAborted(settings.signal);
           yield item;
           // Consumers finish handling a yielded event before requesting the next.
           // A thrown handler or generator.return() leaves this cursor unadvanced.

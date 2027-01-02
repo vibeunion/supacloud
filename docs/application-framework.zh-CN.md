@@ -33,8 +33,8 @@ supacloud app init --root ./orders-api --name orders-api
 
 | 模板（`--template`） | 生成技术栈与适用场景 |
 | --- | --- |
-| `minimal`（默认） | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supabase/supabase-js` + `@supacloud/js` + `.mcp.json` |
-| `client` | 纯 `@supabase/supabase-js` 前端/客户端目录，不引入编译器或服务端框架 |
+| `minimal`（默认） | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supacloud/js` + `.mcp.json` |
+| `client` | 纯 `@supacloud/js` 前端/客户端目录，不引入编译器或服务端框架 |
 | `command` | 基于 `@supacloud/commands` 与 PostgreSQL 持久化回执账本的 `@Command` HTTP & Worker 工程模板 |
 | `model-command` | 完整 ZModel + `@supacloud/db-zenstack` + 持久化 `@Command` + `FORCE ROW LEVEL SECURITY` 领域模板 |
 | `fullstack` | 后端编译器应用栈 + `web/` 前端工作区（支持 `--frontend react\|vue\|svelte`）与 `supacloud dev` 一键全栈联调 |

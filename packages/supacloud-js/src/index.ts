@@ -1,6 +1,5 @@
-import type { RealtimeChannel } from "@supabase/supabase-js";
-import type { SupabaseClient } from "./supabase-types.js";
-import { FunctionsHttpError } from "@supabase/supabase-js";
+import type { RealtimeChannelLike, SupabaseClient } from "./supabase-types.js";
+import { FunctionsHttpError } from "./functions-client.js";
 import { SupaCloudWorkflowsClient } from "./workflows.js";
 import { SupaCloudCommandsClient } from "./commands.js";
 import { SupaCloudArtifactsClient } from "./artifacts.js";
@@ -32,6 +31,7 @@ export {
 } from "./captcha.js";
 import { SupaCloudApiError } from "./api-error.js";
 import { createBoundedRpcFetch, type FetchTransport } from "./bounded-rpc-fetch.js";
+import { createAbortError, resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudOAuthClientsClient } from "./oauth-clients.js";
 import { SupaCloudOAuthServerClient } from "./oauth-server.js";
 import { SupaCloudNotificationsClient } from "./notifications.js";
@@ -79,6 +79,7 @@ export {
   type BindRealtimeInvalidationOptions, type RealtimeInvalidationBridge, type RealtimeTableInvalidationBinding,
 } from "@supacloud/query";
 import { queueJsonSnapshot } from "./queue-rpc.js";
+import { createRuntimeAbortController } from "./runtime-compat.js";
 import {
   SupaCloudManagementClient,
   SupaCloudQueueClient,
@@ -87,6 +88,7 @@ import {
   responseString,
   type HttpMethod,
   type ResponseDecoder,
+  type NormalizedSupaCloudClientOptions,
   type SupaCloudClientOptions,
 } from "./queues-client.js";
 export {
@@ -108,6 +110,73 @@ export {
 } from "./queue-rpc.js";
 export * from "./oauth-clients.js";
 export * from "./oauth-server.js";
+export {
+  createClient,
+  SupaCloudDataClient,
+  type SupaCloudDataClientOptions,
+} from "./data-client.js";
+export type {
+  SupabaseClient,
+  SupabaseClientLike,
+  SupabaseClientOptions,
+} from "./supabase-types.js";
+export {
+  createPostrustClient,
+  SupaCloudPostrustClient,
+  PostrustError,
+  PostrustQueryBuilder,
+  PostrustFilterBuilder,
+  PostrustTransformBuilder,
+  type CreatePostrustClientOptions,
+  type GenericDatabase,
+  type GenericFunction,
+  type GenericSchema,
+  type GenericTable,
+  type GenericView,
+  type PostrustCountOption,
+  type PostrustInsertOptions,
+  type PostrustMaybeSingleResponse,
+  type PostrustMutationOptions,
+  type PostrustResponse,
+  type PostrustRpcOptions,
+  type PostrustSelectOptions,
+  type PostrustSingleResponse,
+  type PostrustUpsertOptions,
+  type QueryData,
+  type QueryError,
+  type QueryResult,
+} from "./postrust-client.js";
+export {
+  AuthError,
+  SupaCloudSessionAuthClient,
+  type AuthChangeEvent,
+  type AuthStateChangeSubscription,
+  type Session,
+  type SupaCloudAuthLockFunc,
+  type SupaCloudAuthStorage,
+  type SupaCloudSessionAuthOptions,
+  type User,
+} from "./session-auth.js";
+export {
+  FunctionsError,
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+  SupaCloudFunctionsInvokeClient,
+  type FunctionInvokeMethod,
+  type FunctionInvokeOptions,
+  type FunctionsResponse,
+} from "./functions-client.js";
+export {
+  StorageError,
+  SupaCloudStorageBucketApi,
+  SupaCloudStorageClient,
+  type StorageBucket,
+  type StorageFileObject,
+  type StorageFileUploadOptions,
+  type StorageListOptions,
+  type StorageResult,
+} from "./storage-client.js";
 
 export {
   createSupaCloudOAuthFetch,
@@ -125,7 +194,12 @@ export {
   type SmsOtpSendInput,
   type SmsOtpVerifyInput,
   type SupaCloudFerrisKeyOidcOptions,
+  type WechatAuthCapabilitiesResponse,
+  type WechatAuthChannelCapability,
   type WechatMiniProgramLoginInput,
+  type WechatMiniProgramPhoneBindInput,
+  type WechatMiniProgramSessionMeta,
+  type WechatMiniProgramUserInfoInput,
 } from "./oidc-client.js";
 import { SupaCloudFerrisKeyOidcClient } from "./oidc-client.js";
 export * from "./workflows.js";
@@ -390,12 +464,12 @@ export function createSupaCloudTaskFetch(options: SupaCloudTaskFetchOptions): Fe
     }
     return url.origin + url.pathname;
   }));
-  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const fetchImpl = resolveFetchTransport(options.fetch);
   const bounded = createBoundedRpcFetch(/./, () => new SupaCloudTaskSubmitError(
     "Background task submission could not be confirmed", undefined,
   ), fetchImpl);
   return async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : input.toString());
+    const url = new URL(typeof Request === "function" && input instanceof Request ? input.url : input.toString());
     if (!urls.has(url.origin + url.pathname)) return fetchImpl(input, init);
     const response = await bounded(input, init);
     if (response.status >= 400 && response.status < 500
@@ -429,7 +503,7 @@ function waitForPollingInterval(
       settle();
     };
     const onAbort = () => finish(() => {
-      reject(signal ? signal.reason : new DOMException("Aborted", "AbortError"));
+      reject(signal ? signal.reason : createAbortError("Aborted"));
     });
     const timer = setTimeout(() => finish(resolve), intervalMs);
 
@@ -815,7 +889,7 @@ function normalizeTaskSnapshot<TResult = unknown>(
 
 class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> extends SupaCloudManagementClient<TClient> {
   protected override async resolveAccessToken(signal?: AbortSignal): Promise<string> {
-    signal?.throwIfAborted();
+    throwIfAborted(signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: () => void = () => {};
     const aborted = new Promise<never>((_, reject) => {
@@ -828,13 +902,13 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
     });
     try {
       const token = await Promise.race([super.resolveAccessToken(), deadline, aborted]);
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
         throw new SupaCloudTaskAuthenticationError();
       }
       return token;
     } catch (error) {
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       if (error === timeoutError) throw timeoutError;
       throw new SupaCloudTaskAuthenticationError();
     } finally {
@@ -850,7 +924,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
     const operation = method === "POST" ? (path.endsWith("/cancel") ? "cancel" : "retry") : "get";
     const projectRef = this.options.projectRef;
     const failure = () => new SupaCloudTaskResponseError(operation);
-    const bounded = createBoundedRpcFetch(/./, failure);
+    const bounded = createBoundedRpcFetch(/./, failure, this.options.transport ?? this.options.fetch);
     const transport: FetchTransport = async (input, init) => {
       const response = await bounded(input, init);
       if (response.status >= 500 || (response.ok && response.status !== 200)) throw failure();
@@ -870,10 +944,10 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
         throw failure();
       }
     }, transport, signal).then(value => {
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       return value;
     }, error => {
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       throw error;
     });
   }
@@ -925,7 +999,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
       ...(options.businessTaskId ? { "x-supacloud-business-task-id": options.businessTaskId } : {}),
       ...(options.metadata ? { "x-supacloud-task-metadata": JSON.stringify(options.metadata) } : {}),
     };
-    const controller = new AbortController();
+    const controller = createRuntimeAbortController();
     const failure = () => new SupaCloudTaskSubmitError(
       "Background task submission could not be confirmed", undefined,
     );
@@ -1288,7 +1362,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
     const realtime = captureTaskRealtimeSource(options.realtime);
     const projectRef = this.options.projectRef;
     let closed: boolean = false;
-    let channel: RealtimeChannel | null = null;
+    let channel: RealtimeChannelLike | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let realtimeTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let realtimeRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1305,7 +1379,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
       ? Math.min(MAX_TASK_TIMER_MS, Math.max(30000, pollingIntervalMs * 10))
       : options.reconcileIntervalMs, true);
     const stopOnTerminal = options.stopOnTerminal ?? true;
-    const readController = new AbortController();
+    const readController = createRuntimeAbortController();
     const readTask = async (signal: AbortSignal): Promise<SupaCloudTaskDetail<TResult>> =>
       decoder === undefined
         ? await this.get(taskId, signal) as SupaCloudTaskDetail<TResult>
@@ -1368,7 +1442,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
       if (channel) {
         const current = channel;
         channel = null;
-        try { await this.options.supabase.removeChannel(current); }
+        try { await this.options.supabase.removeChannel(current as unknown as SupaCloudRealtimeChannel); }
         catch (error) { reportError(error); }
       }
     };
@@ -1672,7 +1746,8 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
   options: SupaCloudClientOptions<TClient> & { apiClient?: ProcedureSource },
 ): unknown {
   const supabaseConn = extractSupabaseStorageConnection(options.supabase);
-  const normalized: Required<SupaCloudClientOptions<TClient>> = {
+  const customTransport = options.transport ?? options.fetch;
+  const normalized: NormalizedSupaCloudClientOptions<TClient> = {
     ...options,
     managementApiUrl: normalizeBaseUrl(options.managementApiUrl),
     storageBaseUrl: normalizeBaseUrl(
@@ -1683,6 +1758,7 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     getAccessToken:
       options.getAccessToken ??
       (() => defaultAccessTokenResolver(options.supabase)),
+    ...(customTransport ? { fetch: customTransport, transport: customTransport } : {}),
   };
 
   const tasks = new SupaCloudTasksClient(normalized);
@@ -1692,6 +1768,9 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     baseUrl: normalized.storageBaseUrl,
     realm: normalized.projectRef,
     apikey: supabaseConn.apikey,
+    ...(options.oidcClientId ? { clientId: options.oidcClientId } : {}),
+    ...(options.oidcRouteStyle ? { routeStyle: options.oidcRouteStyle } : {}),
+    ...(customTransport ? { fetch: customTransport } : {}),
   });
   const queues = new SupaCloudQueuesClient(normalized);
   const notifications = new SupaCloudNotificationsClient(normalized);
@@ -1704,6 +1783,7 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     storageBaseUrl: normalized.storageBaseUrl,
     apikey: supabaseConn.apikey,
     getAccessToken: normalized.getAccessToken,
+    ...(customTransport ? { transport: customTransport } : {}),
   };
   const images = new SupaCloudImagesClient(mediaClientOptions);
   const pdf = new SupaCloudPdfClient(mediaClientOptions);
@@ -1735,11 +1815,13 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     managementApiUrl: normalized.managementApiUrl,
     projectRef: normalized.projectRef,
     getAccessToken: normalized.getAccessToken,
+    ...(customTransport ? { transport: customTransport } : {}),
   });
   const captcha = new SupaCloudCaptchaClient({
     managementApiUrl: normalized.managementApiUrl,
     projectRef: normalized.projectRef,
     getAccessToken: normalized.getAccessToken,
+    ...(customTransport ? { transport: customTransport } : {}),
   });
   const realtime = createRealtimeAdapter({
     transport: options.realtimeTransport ?? undefined,

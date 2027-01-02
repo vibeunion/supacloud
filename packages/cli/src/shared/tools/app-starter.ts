@@ -77,7 +77,6 @@ export function appStarterFiles(name: string): Record<string, string> {
                 ...dbMetadata.dependencies,
                 ...dbZenstackMetadata.dependencies,
                 "@supacloud/js": `^${sdkMetadata.version}`,
-                "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
                 effect: "4.2.1",
                 typebox: "1.4.9",
                 rxjs: appMetadata.dependencies.rxjs,
@@ -661,7 +660,7 @@ Use one active mutation owner per identity/application: localStorage is not a
 cross-tab atomic lock. Do not clear unresolved records to enable another write.
 
 Use @supacloud/js as the platform SDK around your existing user-scoped
-@supabase/supabase-js client. Pass that same client to existing UI providers;
+@supacloud/js data client (createClient). Pass that same client to existing UI providers;
 supacloud.supabase exposes it unchanged. Keep UI routing, forms and query
 caches in your frontend framework or svadmin, not in a new DI container.
 
@@ -682,12 +681,12 @@ Management API tokens and service-role keys remain on trusted servers.
 ## Reads
 
 Ordinary reads use Postrust through the existing user-scoped
-@supabase/supabase-js client: client.from("starter_reviews").select("id,state,version").
+@supacloud/js client: client.from("starter_reviews").select("id,state,version").
 Use the caller's session, RLS and grants; never introduce a second session store.
 Command is the write boundary of this compiler application lane only.
 Cross-table change, idempotency, and audit stay on the governed Command/RPC
 boundary. Ordinary reads and low-risk CRUD stay on Postrust and
-@supabase/supabase-js.
+@supacloud/js.
 
 Use listReviews from src/review/list-reviews.ts for the paginated review list.
 Type the existing client with ReviewReadDatabase (a read-only projection derived
@@ -1038,7 +1037,6 @@ export async function initializeAppProject(options: {
     }
     const sdk = {
         "@supacloud/js": `^${sdkMetadata.version}`,
-        "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
     };
     const files = (() => {
         switch (template) {

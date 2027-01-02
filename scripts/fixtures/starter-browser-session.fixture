@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { createAuthenticatedFetch } from "@supacloud/js/contracts";
 import { createReviewClient, createReviewPendingStore } from "../src/client/reviews";
 import { createReviewTransport } from "../src/client/review-transport";

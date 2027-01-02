@@ -1,5 +1,5 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient, SupaCloudWorkflowClaimError } from "./index";
 import { decodeWorkflowClaim } from "./workflow-claim";
 import { decodeWorkflowRun, SupaCloudWorkflowReadError } from "./workflow-run";

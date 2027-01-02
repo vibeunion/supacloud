@@ -1,3 +1,4 @@
+import { resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 import type {
@@ -727,11 +728,9 @@ export class SupaCloudSyncClient {
     preferBearer = false,
   ): Promise<T> {
     const signal = requestOptions?.signal;
-    signal?.throwIfAborted();
+    throwIfAborted(signal);
     const transport =
-      requestOptions?.transport ??
-      this.options.transport ??
-      globalThis.fetch.bind(globalThis);
+      resolveFetchTransport(requestOptions?.transport ?? this.options.transport);
 
     const headers: Record<string, string> = {};
     if (!preferBearer && this.options.capabilityToken) {
@@ -950,7 +949,7 @@ export class SupaCloudSyncClient {
     let chunkIndex = 0;
 
     while (chunkIndex < maxPages) {
-      options.signal?.throwIfAborted();
+      throwIfAborted(options.signal);
       const page: RealtimeShapePullResponse<TRecord> = await this.pullSnapshot<TRecord>(
         shapeKey,
         {
@@ -1022,7 +1021,7 @@ export class SupaCloudSyncClient {
     let latchedRefetch = false;
 
     for (let step = 0; step < maxPages; step += 1) {
-      options.signal?.throwIfAborted();
+      throwIfAborted(options.signal);
       const page: RealtimeShapePullResponse<TRecord> = await this.pullRealtime<TRecord>(
         shapeKey,
         {

@@ -46,10 +46,7 @@
       }
     },
     "sdk": {
-      "version": "0.60.0",
-      "peerDependencies": {
-        "@supabase/supabase-js": "^2.118.0"
-      }
+      "version": "0.60.0"
     }
   }
 }

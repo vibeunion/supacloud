@@ -53,8 +53,8 @@ bun run check
 
 The initializer needs no platform credentials and never overwrites existing
 projects. The default minimal template is the compiler/Effect stack with a
-health feature, Elysia host, and `@supabase/supabase-js` data-plane client.
-Select `--template client` for a supabase-js-only directory. Select
+health feature, Elysia host, and `@supacloud/js` data-plane client.
+Select `--template client` for a `@supacloud/js`-only directory. Select
 `--template command` for the persistent governed-command reference. Add HTTP
 routes and background jobs with `app generate` inside those projects; there are
 no separate `http` or `edge` starter templates. The compiler is a development

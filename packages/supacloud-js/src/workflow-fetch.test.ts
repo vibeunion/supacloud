@@ -1,5 +1,5 @@
 import { expect, mock, spyOn, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient, createSupaCloudWorkflowFetch, createSupaCloudCommandFetch, createSupaCloudArtifactFetch } from "./index";
 
 const url = "http://local/rest/v1/rpc/supacloud_workflow_get";

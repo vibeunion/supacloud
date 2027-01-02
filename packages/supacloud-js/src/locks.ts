@@ -1,3 +1,4 @@
+import { resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
 
@@ -27,8 +28,8 @@ export class SupaCloudLocksClient {
     requestOptions?: SupaCloudLocksRequestOptions,
   ): Promise<T> {
     const signal = requestOptions?.signal;
-    signal?.throwIfAborted();
-    const transport = requestOptions?.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    throwIfAborted(signal);
+    const transport = resolveFetchTransport(requestOptions?.transport ?? this.options.transport);
 
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.options.capabilityToken) {

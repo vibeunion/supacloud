@@ -19,7 +19,7 @@ export async function checkStarterSvadmin(root: string): Promise<void> {
       skipLibCheck: true, noEmit: true, types: [], allowJs: true,
       paths: {
         "@supacloud/js/contracts": [join(repo, "packages/contracts/src/authenticated_fetch.ts")],
-        "@supabase/supabase-js": [join(repo, "packages/cli/node_modules/@supabase/supabase-js")],
+        "@supacloud/js": [join(repo, "packages/supacloud-js/src/index.ts")],
         "svelte": [join(web, "node_modules/svelte")],
         "svelte/*": [join(web, "node_modules/svelte/*")],
         "@svadmin/ui/*": [join(web, "node_modules/@svadmin/ui/dist/*")],

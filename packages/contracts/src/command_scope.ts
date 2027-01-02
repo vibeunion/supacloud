@@ -1,3 +1,5 @@
+import { createCompatAbortController } from "./abort_signal.js";
+
 export interface CommandAttempt {
   readonly operationId: string;
   readonly signal: AbortSignal;
@@ -23,7 +25,7 @@ export function createCommandScope(): CommandScope {
       if (destroyed) throw new Error("Command scope is destroyed");
       if (typeof operationId !== "string" || !operationId.trim()) throw new TypeError("Invalid operation ID");
       current?.abort();
-      const controller = new AbortController();
+      const controller = createCompatAbortController();
       current = controller;
       const isCurrent = () => !destroyed && current === controller && !controller.signal.aborted;
       return {

@@ -46,8 +46,10 @@ export {
   createIndexedDbOutboxStorage,
   createMemoryOutboxStorage,
   createOfflineCommandOutbox,
+  createStorageOutboxStorage,
 } from "./offline-outbox.js";
 export type {
+  KeyValueOutboxStorageDriver,
   OfflineCommandEntry,
   OfflineCommandOutbox,
   OfflineCommandOutboxOptions,

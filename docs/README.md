@@ -60,7 +60,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [FerrisKey Multi-Realm OIDC 2.1 + PKCE Migration Runbook](./ferriskey-oidc-migration.md) — Staged cutover from per-tenant GoTrue to shared Zero-Fork FerrisKey `v0.10.2` (`supacloud_iam`), dual-DB SHA-256 disaster-recovery preflight, and offline 100k+ user `ferris-ctl` batch import ([简体中文](./ferriskey-oidc-migration.zh-CN.md))
 - [Private Cache & Rate-Limit Data Plane (`pgredis`)](./pgredis-runtime.md) — Consolidated `supacloud-data-gateway` zero-copy L1 cache, PostgreSQL `LISTEN/NOTIFY` coherency, named `CachingProfile` two-tier `L1+L2` fail-open stores, `clusterHashTag` slot co-location, and 4 rate-limit algorithms ([简体中文](./pgredis-runtime.zh-CN.md))
 - [Storage, Project-Scoped S3 & Pure-Rust Candle Media Service](./image-service-imgproxy-compatibility.md) — Project-scoped S3 bindings, TUS resumable uploads, vector buckets, imgproxy URL protocol, pure-Rust `candle` safetensors vision models, and optional `pdfium` / Office document conversion ([简体中文](./image-service-imgproxy-compatibility.zh-CN.md))
-- [Client & Frontend SDKs (`@supacloud/js`, `@supacloud/query`, `@supacloud/app-svelte`)](./supacloud-js.md) — Platform SDK over `@supabase/supabase-js`, generated typed procedure clients, TanStack Query tag & Realtime invalidation, Svelte 5 integration, and SVAdmin wiring ([简体中文](./supacloud-js.zh-CN.md))
+- [Client & Frontend SDKs (`@supacloud/js`, `@supacloud/query`, `@supacloud/app-svelte`)](./supacloud-js.md) — Platform SDK over `@supacloud/js`, generated typed procedure clients, TanStack Query tag & Realtime invalidation, Svelte 5 integration, and SVAdmin wiring ([简体中文](./supacloud-js.zh-CN.md))
 
 ## 7. Benchmarks & Documentation Maintenance
 

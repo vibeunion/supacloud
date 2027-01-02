@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import type { SupabaseClient } from "./supabase-types.js";
 import { createSupaCloudApiFetch } from "./api-fetch.js";
 

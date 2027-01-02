@@ -35,6 +35,10 @@ struct MiniProgramLoginRequest {
     encrypted_data: Option<String>,
     #[serde(default)]
     iv: Option<String>,
+    #[serde(default, alias = "nickName")]
+    nickname: Option<String>,
+    #[serde(default, alias = "avatarUrl")]
+    avatar_url: Option<String>,
     #[serde(default, alias = "userInfo")]
     user_info: Option<MiniProgramLoginUserInfo>,
 }
@@ -1160,12 +1164,14 @@ pub async fn handle_data_plane_wechat_request<S: WechatAuthBrokerState>(
             .user_info
             .as_ref()
             .and_then(|u| u.nickname.as_deref())
+            .or(payload.nickname.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let avatar_url = payload
             .user_info
             .as_ref()
             .and_then(|u| u.avatar_url.as_deref())
+            .or(payload.avatar_url.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty());
 

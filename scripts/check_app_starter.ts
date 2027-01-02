@@ -27,8 +27,8 @@ export function addStarterTestDependencies(manifest: {
 }): void {
   manifest.devDependencies["jose"] = "^6.2.11";
   // The generated command starter already declares this runtime dependency.
-  manifest.dependencies["@supabase/supabase-js"] = "^2.118.0";
-  delete manifest.devDependencies["@supabase/supabase-js"];
+  manifest.dependencies["@supacloud/js"] ??= "^0.60.0";
+  delete manifest.devDependencies["@supacloud/js"];
 }
 
 export async function runStarterCommand(

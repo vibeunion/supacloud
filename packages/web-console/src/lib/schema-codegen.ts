@@ -496,7 +496,7 @@ export function generateDurableCommandSnippet(spec: CodegenTableSpec): string {
 }
 
 /**
- * Generates a typed `@supabase/supabase-js` client helper with Realtime
+ * Generates a typed `@supacloud/js` client helper with Realtime
  * `table_invalidated` broadcast subscription for the target table.
  */
 export function generateTypedSdkSnippet(spec: CodegenTableSpec, apiUrl: string): string {
@@ -508,7 +508,7 @@ export function generateTypedSdkSnippet(spec: CodegenTableSpec, apiUrl: string):
     .map((col) => `  ${col.name}: ${mapPgTypeToTypeBox(col.type).sample},`);
 
   return [
-    'import { createClient } from "@supabase/supabase-js";',
+    'import { createClient } from "@supacloud/js";',
     `import type { ${pascal}Row, Create${pascal}Input } from "./${spec.table}.contract";`,
     "",
     `const supabase = createClient("${apiUrl}", process.env.PUBLIC_SUPABASE_ANON_KEY ?? "");`,

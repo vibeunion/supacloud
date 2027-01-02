@@ -114,7 +114,7 @@ ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;`;
   }
 
   function generateJsExample(ep: TableEndpoint): string {
-    return `import { createClient } from '@supabase/supabase-js'
+    return `import { createClient } from '@supacloud/js'
 
 const supabase = createClient('${apiUrl}', 'YOUR_ANON_KEY')
 
@@ -269,9 +269,9 @@ const { error: delErr } = await supabase
         <div class="rounded-xl border bg-card p-5 space-y-3">
           <h2 class="text-sm font-semibold flex items-center gap-2"><Code2 size={14} /> {$t("ApiDocs.quickstart_title")}</h2>
           <p class="text-xs text-muted-foreground">{$t("ApiDocs.install_client")}</p>
-          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>npm install @supabase/supabase-js</code></pre>
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>npm install @supacloud/js</code></pre>
           <p class="text-xs text-muted-foreground">{$t("ApiDocs.init_client")}</p>
-          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>{`import { createClient } from '@supabase/supabase-js'
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>{`import { createClient } from '@supacloud/js'
 
 const supabase = createClient(
   '${apiUrl}',

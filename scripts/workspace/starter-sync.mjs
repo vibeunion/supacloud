@@ -64,7 +64,6 @@ export function starterMetadata(cwd = root) {
       const toolingPackages = ['@supacloud/db-zenstack'];
       entry.dependencies = Object.fromEntries(toolingPackages.map(name => [name, dependency(manifest, 'dependencies', name)]));
     }
-    if (alias === 'sdk') entry.peerDependencies = { '@supabase/supabase-js': dependency(manifest, 'peerDependencies', '@supabase/supabase-js') };
     packages[alias] = entry;
   }
   return { schemaVersion: 1, generatedBy: generator, packages };

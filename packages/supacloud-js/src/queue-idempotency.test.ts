@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient } from "./index.js";
 
 function fixture(response: unknown, status = 200) {

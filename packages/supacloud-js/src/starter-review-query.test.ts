@@ -2,7 +2,7 @@ import { compileModel } from "../../db-zenstack/src/model";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "./index";
 import { appStarterFiles } from "../../cli/src/shared/tools/app-starter";
 import { startStarterPostgres, type StarterPostgres } from "../../../scripts/lib/starter-postgres";
 
@@ -23,8 +23,9 @@ beforeAll(async () => {
     await mkdir(join(root, path, ".."), { recursive: true });
     await writeFile(join(root, path), files[path]!);
   }
-  await mkdir(join(root, "node_modules"));
+  await mkdir(join(root, "node_modules/@supacloud"), { recursive: true });
   await compileModel(join(root, "zenstack/schema.zmodel"), join(root, "zenstack/generated"));
+  await symlink(sdk, join(root, "node_modules/@supacloud/js"));
   await symlink(resolve(sdk, "../db-zenstack/node_modules/@zenstackhq"), join(root, "node_modules/@zenstackhq"));
   const loaded: { listReviews: typeof listReviews } = await import(join(root, "src/review/list-reviews.ts"));
   listReviews = loaded.listReviews;
@@ -124,7 +125,7 @@ test("database errors and malformed page envelopes never become successful pages
 });
 
 test("generated response types follow the database source and flag stale business consumers", async () => {
-  await writeFile(join(root, "consumer.ts"), `import { createClient } from "@supabase/supabase-js";
+  await writeFile(join(root, "consumer.ts"), `import { createClient } from "@supacloud/js";
 import { listReviews, type ReviewReadDatabase } from "./src/review/list-reviews";
 const result = await listReviews(createClient<ReviewReadDatabase>("https://test.invalid", "public-key"));
 const version: number | undefined = result.data[0]?.version;

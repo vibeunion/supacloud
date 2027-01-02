@@ -2,6 +2,8 @@ import type { SupabaseClient, SupabaseRpcResult, SupabaseScopedRpcClient } from 
 import type { RealtimeTransport } from "./realtime.js";
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
+import type { ShapeWebSocketFactory } from "./sync.js";
+import { resolveFetchTransport, throwIfAborted } from "./runtime-compat.js";
 import {
   SupaCloudQueueError,
   queueJsonSnapshot,
@@ -31,6 +33,31 @@ export type SupaCloudClientOptions<TClient extends SupabaseClient = SupabaseClie
   getAccessToken?: () => Promise<string | null> | string | null;
   pollingIntervalMs?: number;
   realtimeTransport?: RealtimeTransport | null;
+  /** Custom HTTP transport (for example `createMiniProgramFetch()` in WeChat / Mpx / UniApp / Taro). */
+  fetch?: FetchTransport;
+  /** Alias of `fetch` forwarded across management, sync, media, and OIDC sub-clients. */
+  transport?: FetchTransport;
+  /** Public FerrisKey OIDC client ID (defaults to `${projectRef}-web`). */
+  oidcClientId?: string;
+  /** FerrisKey OIDC endpoint routing mode (`"realm"` or `"gateway"`). */
+  oidcRouteStyle?: "realm" | "gateway";
+  /** Custom WebSocket factory for `/realtime/v1/shapes/*` streams in non-DOM runtimes. */
+  webSocketFactory?: ShapeWebSocketFactory;
+};
+
+export type NormalizedSupaCloudClientOptions<TClient extends SupabaseClient = SupabaseClient> = {
+  supabase: TClient;
+  managementApiUrl: string;
+  projectRef: string;
+  storageBaseUrl: string;
+  getAccessToken: () => Promise<string | null> | string | null;
+  pollingIntervalMs: number;
+  realtimeTransport: RealtimeTransport | null;
+  fetch?: FetchTransport;
+  transport?: FetchTransport;
+  oidcClientId?: string;
+  oidcRouteStyle?: "realm" | "gateway";
+  webSocketFactory?: ShapeWebSocketFactory;
 };
 
 export type SupaCloudQueueSendOptions = {
@@ -230,7 +257,7 @@ async function readResponseBody(response: Response): Promise<unknown> {
 }
 
 export class SupaCloudManagementClient<TClient extends SupabaseClient = SupabaseClient> {
-  constructor(protected readonly options: Required<SupaCloudClientOptions<TClient>>) {}
+  constructor(protected readonly options: NormalizedSupaCloudClientOptions<TClient>) {}
 
   protected async resolveAccessToken(_signal?: AbortSignal): Promise<string> {
     const token = await this.options.getAccessToken();
@@ -247,13 +274,14 @@ export class SupaCloudManagementClient<TClient extends SupabaseClient = Supabase
     method: HttpMethod,
     body: unknown,
     decode: ResponseDecoder<T>,
-    transport: FetchTransport = globalThis.fetch.bind(globalThis),
+    transport?: FetchTransport,
     signal?: AbortSignal,
   ): Promise<T> {
-    signal?.throwIfAborted();
+    const send = resolveFetchTransport(transport ?? this.options.transport ?? this.options.fetch);
+    throwIfAborted(signal);
     const accessToken = await this.resolveAccessToken(signal);
-    signal?.throwIfAborted();
-    const response = await transport(`${this.options.managementApiUrl}${path}`, {
+    throwIfAborted(signal);
+    const response = await send(`${this.options.managementApiUrl}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${accessToken}`,
@@ -281,7 +309,7 @@ export class SupaCloudManagementClient<TClient extends SupabaseClient = Supabase
 
 export class SupaCloudQueueClient<TClient extends SupabaseClient = SupabaseClient> extends SupaCloudManagementClient<TClient> {
   constructor(
-    options: Required<SupaCloudClientOptions<TClient>>,
+    options: NormalizedSupaCloudClientOptions<TClient>,
     private readonly name: string,
   ) {
     super(options);

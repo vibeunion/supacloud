@@ -39,7 +39,13 @@ export function replayHeaders(
 ): Record<string, string> {
   const result = { ...headers };
   if (policy?.mode !== "idempotent") return result;
-  const existing = new Headers(result).get("idempotency-key");
+  let existing: string | null = null;
+  for (const [name, val] of Object.entries(result)) {
+    if (name.toLowerCase() === "idempotency-key") {
+      existing = val;
+      break;
+    }
+  }
   if (existing !== null && existing !== policy.idempotencyKey) throw new HttpReplayError();
   for (const name of Object.keys(result)) {
     if (name.toLowerCase() === "idempotency-key") delete result[name];

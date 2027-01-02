@@ -101,7 +101,7 @@ bun install
 bun run check
 ```
 
-默认 `app init`（`minimal`）生成 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve` 宿主）与 Effect 应用栈，并以 `@supabase/supabase-js` 作为数据面客户端。纯前端或仅需客户端 SDK 的目录请使用 `supacloud app init --template client`。控制面开通项目时不会编译或加载应用层代码。
+默认 `app init`（`minimal`）生成 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve` 宿主）与 Effect 应用栈，并以 `@supacloud/js` 作为数据面客户端。纯前端或仅需客户端 SDK 的目录请使用 `supacloud app init --template client`。控制面开通项目时不会编译或加载应用层代码。
 
 <a id="supacloud-lite"></a>
 ### 运行 SupaCloud 单文件版（Standalone）
@@ -119,7 +119,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 ./dist/supacloud keys --project-dir .
 ```
 
-浏览器端 `@supabase/supabase-js` 只使用匿名 key，严禁打入 `service_role` key。运行状态默认存放在 `.supacloud/`：原生 PostgreSQL 通过私有 `0700` Unix Domain Socket（`listen_addresses=''`）通信，Realtime 在 Rust 进程内零 FFI 运行，`/_studio` 提供本地管理界面，TypeScript/JS Edge Functions 由内嵌 `SCR1` BunJS + `@supacloud/host` Worker 执行，宿主机无需预装 `bun`。
+浏览器端 `@supacloud/js` 只使用匿名 key，严禁打入 `service_role` key。运行状态默认存放在 `.supacloud/`：原生 PostgreSQL 通过私有 `0700` Unix Domain Socket（`listen_addresses=''`）通信，Realtime 在 Rust 进程内零 FFI 运行，`/_studio` 提供本地管理界面，TypeScript/JS Edge Functions 由内嵌 `SCR1` BunJS + `@supacloud/host` Worker 执行，宿主机无需预装 `bun`。
 
 <a id="人类入口"></a>
 ### 选择正确的命令行工具
@@ -139,7 +139,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行 8 层 Metalama Fabric 编译期架构约束与 `260` 项诊断（`SC1xxx`–`SC8xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，采用对齐 `.NET PublishAot` 的双模式契约（默认 `publishAot: false` 运行 JSC FTL JIT `js-bundle`，`publishAot: true` 基于已核验 `bundle/index.aot.ts` 产出 100% 静态 `native-aot`，托管控制面支持 `"auto"` 配置态自动晋升，本地 CLI 另提供可选 `publishAot: "compatible"` / `explain-aot` 迁移诊断桥接）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[双模式 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
+常规查询与简单 CRUD 直接通过 `@supacloud/js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行 8 层 Metalama Fabric 编译期架构约束与 `260` 项诊断（`SC1xxx`–`SC8xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，采用对齐 `.NET PublishAot` 的双模式契约（默认 `publishAot: false` 运行 JSC FTL JIT `js-bundle`，`publishAot: true` 基于已核验 `bundle/index.aot.ts` 产出 100% 静态 `native-aot`，托管控制面支持 `"auto"` 配置态自动晋升，本地 CLI 另提供可选 `publishAot: "compatible"` / `explain-aot` 迁移诊断桥接）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[双模式 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
 
 ### 从请求到项目级隔离存储
 

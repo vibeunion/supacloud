@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import {
   SupaCloudOAuthClientError, SupaCloudOAuthClientsClient, SupaCloudApiError, createSupaCloudClient,
   type SupaCloudOAuthClientCreate, type SupaCloudOAuthRequest,

@@ -22,7 +22,6 @@
     "typecheck": "bun check --no-script -i"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.120.0",
     "@supacloud/delivery": "file:../delivery",
     "@supacloud/host": "file:../host",
     "acorn": "^8.19.2",

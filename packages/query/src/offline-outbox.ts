@@ -20,6 +20,45 @@ export interface OfflineOutboxStorage {
   clear(): Promise<void>;
 }
 
+/**
+ * Synchronous or asynchronous key-value storage driver compatible with
+ * WeChat Mini-Program `createMiniProgramStorage()`, `AsyncStorage`, and Web `Storage`.
+ */
+export interface KeyValueOutboxStorageDriver {
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
+  removeItem(key: string): void | Promise<void>;
+}
+
+function generateUuidV4(): string {
+  const cryptoObj = (
+    globalThis as {
+      crypto?: {
+        randomUUID?: () => string;
+        getRandomValues?: (buf: Uint8Array) => Uint8Array;
+      };
+    }
+  ).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  let hex = "";
+  for (let i = 0; i < 16; i += 1) {
+    hex += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+  }
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function createMemoryOutboxStorage(): OfflineOutboxStorage {
   const entries = new Map<string, OfflineCommandEntry>();
   return {
@@ -34,6 +73,91 @@ export function createMemoryOutboxStorage(): OfflineOutboxStorage {
     },
     async clear() {
       entries.clear();
+    },
+  };
+}
+
+/**
+ * Key-value storage-backed offline mutation queue for Mini-Programs (`wx.getStorageSync` /
+ * `createMiniProgramStorage`), React Native, and non-IndexedDB runtimes.
+ * Serializes reads and writes per outbox instance to prevent concurrent overwrite races.
+ */
+export function createStorageOutboxStorage(options: {
+  readonly storage: KeyValueOutboxStorageDriver;
+  readonly storageKey?: string;
+}): OfflineOutboxStorage {
+  const key = options.storageKey?.trim() || "supacloud:offline_outbox:v1";
+  let tail: Promise<void> = Promise.resolve();
+
+  const runSerialized = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = tail.then(work, work);
+    tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const readMap = async (): Promise<Map<string, OfflineCommandEntry>> => {
+    const raw = await options.storage.getItem(key);
+    const map = new Map<string, OfflineCommandEntry>();
+    if (typeof raw !== "string" || !raw.trim()) return map;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === "object" &&
+            typeof (item as { id?: unknown }).id === "string" &&
+            typeof (item as { command?: unknown }).command === "string"
+          ) {
+            const entry = item as OfflineCommandEntry;
+            map.set(entry.id, { ...entry });
+          }
+        }
+      }
+    } catch {
+      // Corrupt entry falls back cleanly to empty queue
+    }
+    return map;
+  };
+
+  const writeMap = async (map: Map<string, OfflineCommandEntry>): Promise<void> => {
+    if (map.size === 0) {
+      await options.storage.removeItem(key);
+      return;
+    }
+    const ordered = [...map.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    await options.storage.setItem(key, JSON.stringify(ordered));
+  };
+
+  return {
+    list() {
+      return runSerialized(async () => {
+        const map = await readMap();
+        return [...map.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      });
+    },
+    put(entry) {
+      return runSerialized(async () => {
+        const map = await readMap();
+        map.set(entry.id, { ...entry });
+        await writeMap(map);
+      });
+    },
+    delete(id) {
+      return runSerialized(async () => {
+        const map = await readMap();
+        if (map.delete(id)) {
+          await writeMap(map);
+        }
+      });
+    },
+    clear() {
+      return runSerialized(async () => {
+        await options.storage.removeItem(key);
+      });
     },
   };
 }
@@ -144,6 +268,11 @@ export interface OfflineCommandOutboxOptions {
   readonly isRetryableError?: (error: unknown) => boolean;
   readonly defaultMaxAttempts?: number;
   readonly onFlushedEntry?: (entry: OfflineCommandEntry, result: unknown) => void | Promise<void>;
+  /**
+   * Custom connectivity recovery subscription hook for non-DOM runtimes
+   * (for example WeChat Mini-Program `wx.onNetworkStatusChange` + `wx.onAppShow`).
+   */
+  readonly subscribeOnline?: (onOnline: () => void) => () => void;
 }
 
 export interface OfflineCommandOutbox {
@@ -221,7 +350,7 @@ export function createOfflineCommandOutbox(options: OfflineCommandOutboxOptions)
 
   return {
     async enqueue(input) {
-      const idempotencyKey = input.idempotencyKey?.trim() || crypto.randomUUID();
+      const idempotencyKey = input.idempotencyKey?.trim() || generateUuidV4();
       const existing = (await storage.list()).find(
         (item) => item.idempotencyKey === idempotencyKey && item.status !== "failed",
       );
@@ -230,7 +359,7 @@ export function createOfflineCommandOutbox(options: OfflineCommandOutboxOptions)
       }
       const now = new Date().toISOString();
       const entry: OfflineCommandEntry<typeof input.payload> = {
-        id: crypto.randomUUID(),
+        id: generateUuidV4(),
         command: input.command,
         payload: input.payload,
         idempotencyKey,
@@ -257,6 +386,12 @@ export function createOfflineCommandOutbox(options: OfflineCommandOutboxOptions)
     },
 
     startOnlineSync() {
+      const onOnline = () => {
+        void this.flush();
+      };
+      if (typeof options.subscribeOnline === "function") {
+        return options.subscribeOnline(onOnline);
+      }
       const target = globalThis as {
         addEventListener?: (type: string, listener: () => void) => void;
         removeEventListener?: (type: string, listener: () => void) => void;
@@ -264,9 +399,6 @@ export function createOfflineCommandOutbox(options: OfflineCommandOutboxOptions)
       if (typeof target.addEventListener !== "function") {
         return () => {};
       }
-      const onOnline = () => {
-        void this.flush();
-      };
       target.addEventListener("online", onOnline);
       return () => {
         target.removeEventListener?.("online", onOnline);

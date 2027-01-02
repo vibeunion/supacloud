@@ -24,7 +24,7 @@ These surfaces serve distinct operational boundaries rather than interchangeable
 | --- | --- | --- |
 | **Full Platform** | Primary product: multi-project control plane, data gateway, Pingap edge routing, Release Sagas, observability, upgrades, and PITR recovery | Required |
 | **Web Console / `supacloud` / `supacloud-admin`** | Standard human and automation entrypoints without SSH into platform hosts or platform repository checkout | Required |
-| **Application Engineering Stack (`@supacloud/app` / `compiler` / `host` / `db*`)** | Optional TypeScript + ZModel compile-time governance emitting zero-reflection static AOT code and typed clients | Optional (standard `@supabase/supabase-js` apps run directly on the platform) |
+| **Application Engineering Stack (`@supacloud/app` / `compiler` / `host` / `db*`)** | Optional TypeScript + ZModel compile-time governance emitting zero-reflection static AOT code and typed clients | Optional (standard `@supacloud/js` apps run directly on the platform) |
 | **SupaCloud Standalone (`crates/standalone`)** | Independent pure-Rust single-file single-project runtime | Separate product; not Gate 2–4 multi-project platform evidence |
 
 ## 3. Architecture & Process Topology
@@ -124,7 +124,7 @@ To power both Bun Standalone bytecode (`--compile --bytecode --trim`) and Native
 
 ### 4.4 Single PostgreSQL Database Contract & Two-Ledger Separation
 
-Application data access converges on one PostgreSQL Database Contract and one forward-only SQL migration ledger across four lanes: standard queries and simple CRUD via `@supabase/supabase-js` + Postrust REST + PostgreSQL RLS; stateful writes, idempotency, transactions, and audit on the compiler lane via `@Command` (`transaction.db`); catalog-reconciled projections via `governed-sql`; and transitional stored procedures via `legacy-rpc`.
+Application data access converges on one PostgreSQL Database Contract and one forward-only SQL migration ledger across four lanes: standard queries and simple CRUD via `@supacloud/js` + Postrust REST + PostgreSQL RLS; stateful writes, idempotency, transactions, and audit on the compiler lane via `@Command` (`transaction.db`); catalog-reconciled projections via `governed-sql`; and transitional stored procedures via `legacy-rpc`.
 
 Platform provisioning receipts (`supacloud_commands.receipts` in `crates/meta-db`) and application `@Command` durable ledgers (`supacloud_commands.execution_receipts` / `execution_audit` in `packages/db`) remain physically separate databases and schemas.
 

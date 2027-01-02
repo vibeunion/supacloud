@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { SupaCloudArtifactsClient, SupaCloudWorkflowsClient } from "@supacloud/js";
 import { executeJob, type ExecutionEvent, type SupAuthRequestContext } from "@supacloud/host";
 import type { CommandTransaction } from "@supacloud/db";

@@ -13,7 +13,7 @@ SupaCloud's public `/graphql/v1` endpoint across both the Full Platform (Postrus
 2. **Subscriptions**: Real-time invalidations (`table_invalidated` Broadcast ticks paired with `x-supacloud-min-lsn` read-only GraphQL/REST refetch), Shapes, presence, and broadcasts run exclusively over `/realtime/v1/*`. Both `data-gateway` and `standalone` block `Upgrade: websocket` requests on `/graphql/v1*` with HTTP `400` (`GRAPHQL_SUBSCRIPTION_USE_REALTIME`).
 3. **Mutations**: Application writes belong to:
    - **`@supacloud/commands`** (the compiler application lane) for transactional domain mutations with idempotency receipts (`supacloud_commands.execution_receipts`) and audit trails (`supacloud_commands.execution_audit`);
-   - **Postrust `/rest/v1`** (and `@supabase/supabase-js`) for standard role-scoped CRUD protected by PostgreSQL RLS.
+   - **Postrust `/rest/v1`** (and `@supacloud/js`) for standard role-scoped CRUD protected by PostgreSQL RLS.
 
 When GraphQL governance is active (`config.graphql_governance.enabled = true`), HTTP `POST /graphql/v1` mutation documents are rejected at the data gateway with HTTP `400` and error code `GRAPHQL_MUTATION_DISABLED` before reaching Postrust. HTTP `GET`/`HEAD` mutations fail with `GRAPHQL_GET_MUTATION_DENIED`.
 

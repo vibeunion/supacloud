@@ -33,8 +33,8 @@ supacloud app init --root ./orders-api --name orders-api
 
 | Template (`--template`) | Generated Stack & Use Case |
 | --- | --- |
-| `minimal` (default) | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supabase/supabase-js` + `@supacloud/js` + `.mcp.json` |
-| `client` | `@supabase/supabase-js`-only frontend/client scaffold without the compiler or server framework |
+| `minimal` (default) | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supacloud/js` + `.mcp.json` |
+| `client` | `@supacloud/js`-only frontend/client scaffold without the compiler or server framework |
 | `command` | Durable `@Command` HTTP & worker execution scaffold backed by `@supacloud/commands` and PostgreSQL receipts |
 | `model-command` | Full ZModel + `@supacloud/db-zenstack` + durable `@Command` + `FORCE ROW LEVEL SECURITY` domain recipe |
 | `fullstack` | Compiler application backend + `web/` frontend workspace (`--frontend react\|vue\|svelte`) wired for single-command `supacloud dev` |

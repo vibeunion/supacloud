@@ -47,7 +47,7 @@ test("real database receipts and compiled GET route enforce current identity wit
     const identity = { issuer, audience: "starter-test", clientId: "starter-client", projectId: "starter-test",
       jwksUrl: issuer + "/jwks", keyResolver: async () => keys.publicKey };
     // Any accidental storage or platform call during lookup is a test failure.
-    const { createClient } = await import("@supabase/supabase-js");
+    const { createClient } = await import("@supacloud/js");
     let platformCalls = 0;
     const service = createClient("http://127.0.0.1:1", "synthetic-service-key", {
       auth: { persistSession: false, autoRefreshToken: false },
