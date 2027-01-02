@@ -74,12 +74,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function addIssue(issues: MigrationImportIssue[], issue: MigrationImportIssue): void {
   if (issues.length < MAX_ISSUES) {
     issues.push(issue);
-  } else if (issues.length === MAX_ISSUES) {
-    issues.push({
-      severity: "warning",
-      code: "issues_truncated",
-      message: "Additional import validation issues were truncated.",
-    });
+  } else {
+    // Keep the bounded report, but never let earlier warnings hide the first error.
+    if (issue.severity === "error" && !issues.some((entry) => entry.severity === "error")) {
+      issues[MAX_ISSUES - 1] = issue;
+    }
+    if (issues.length === MAX_ISSUES) {
+      issues.push({
+        severity: "warning",
+        code: "issues_truncated",
+        message: "Additional import validation issues were truncated.",
+      });
+    }
   }
 }
 
