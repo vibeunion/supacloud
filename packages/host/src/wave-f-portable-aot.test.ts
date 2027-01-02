@@ -729,7 +729,7 @@ export class BadModule {}
       policies: [{ table: "docs", usingExpr: "tenant_id = (SELECT auth.uid())" }],
       indexes: [],
     });
-    expect(legacyRlsDiags[0]?.errorCode).toBe("SC4101");
+    expect(legacyRlsDiags[0]?.errorCode).toBe("SC4109");
 
     const cache = createDependencyGraphCache();
     expect(cache.compilerEnvDigest).toBe(computeCompilerEnvDigest());

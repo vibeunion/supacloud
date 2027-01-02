@@ -417,8 +417,11 @@ describe("@supacloud/app-svelte Vibecoding zero-glue bindings", () => {
             error: null,
           });
         },
-        then(onfulfilled?: ((value: typeof result) => unknown) | null) {
-          return Promise.resolve(result).then(onfulfilled ?? undefined);
+        then<TResult1 = typeof result, TResult2 = never>(
+          onfulfilled?: ((value: typeof result) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) {
+          return Promise.resolve(result).then(onfulfilled, onrejected);
         },
       };
       return builder;

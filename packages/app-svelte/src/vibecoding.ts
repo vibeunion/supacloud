@@ -894,7 +894,12 @@ export interface VibecodingSvadminListParams {
   }>;
 }
 
-export interface VibecodingSvadminQueryBuilderLike {
+export interface VibecodingSvadminQueryBuilderLike
+  extends PromiseLike<{
+    readonly data: unknown;
+    readonly count?: number | null;
+    readonly error: { readonly message: string } | null;
+  }> {
   select(
     columns?: string,
     options?: { readonly count?: "exact" | "planned" | "estimated" },
@@ -912,9 +917,6 @@ export interface VibecodingSvadminQueryBuilderLike {
   update?(values: Record<string, unknown>): VibecodingSvadminQueryBuilderLike;
   delete?(): VibecodingSvadminQueryBuilderLike;
   single?(): PromiseLike<{ readonly data: unknown; readonly error: { readonly message: string } | null }>;
-  then<TResult1 = { readonly data: unknown; readonly count?: number | null; readonly error: { readonly message: string } | null }>(
-    onfulfilled?: ((value: { readonly data: unknown; readonly count?: number | null; readonly error: { readonly message: string } | null }) => TResult1 | PromiseLike<TResult1>) | null,
-  ): PromiseLike<TResult1>;
 }
 
 export interface VibecodingSvadminDataClientLike {

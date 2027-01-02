@@ -1,10 +1,11 @@
 <script lang="ts">
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Drawer from "@svadmin/ui/components/Drawer.svelte";
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
   import { readDatabaseSqlResponse } from "$lib/database-sql-response";
   import { t } from "svelte-i18n";
-  import { Loader2, Plus, Save, Trash2, X } from "lucide-svelte";
+  import { Loader2, Plus, Save, Trash2 } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import {
     buildDeleteRowSql,
@@ -104,20 +105,15 @@
   }
 </script>
 
-{#if open}
-  <div class="fixed inset-0 z-50 flex justify-end bg-background/60 backdrop-blur-xs">
-    <div class="flex h-full w-full max-w-md flex-col border-l bg-card shadow-xl">
-      <div class="flex items-center justify-between border-b px-5 py-4">
-        <div class="flex items-center gap-2">
-          <h2 class="text-sm font-semibold">
-            {mode === "insert" ? $t("TableViewer.insert_row") : $t("TableViewer.edit_or_delete_row")}
-          </h2>
-          <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{schema}.{tableName}</span>
-        </div>
-        <button type="button" onclick={() => { open = false; }} class="text-muted-foreground hover:text-foreground">
-          <X size={16} />
-        </button>
-      </div>
+<Drawer bind:open placement="right" width="28rem" footer={false}>
+  {#snippet title()}
+    <div class="flex items-center gap-2">
+      <h2 class="text-sm font-semibold">
+        {mode === "insert" ? $t("TableViewer.insert_row") : $t("TableViewer.edit_or_delete_row")}
+      </h2>
+      <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{schema}.{tableName}</span>
+    </div>
+  {/snippet}
 
       <div class="flex gap-2 border-b px-5 py-2">
         <Button type="button" size="sm" variant={mode === "insert" ? "default" : "ghost"} onclick={() => { mode = "insert"; }}>
@@ -178,6 +174,4 @@
           </Button>
         </div>
       </div>
-    </div>
-  </div>
-{/if}
+</Drawer>

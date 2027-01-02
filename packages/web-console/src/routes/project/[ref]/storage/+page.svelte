@@ -1,6 +1,7 @@
 <script lang="ts">
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Modal from "@svadmin/ui/components/Modal.svelte";
   import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { resolve } from "$app/paths";
@@ -517,12 +518,14 @@
   </div>
 
   {#if editingBucket}
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-xs">
-      <div class="w-full max-w-sm rounded-xl border bg-card p-5 shadow-xl space-y-4 text-xs">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-semibold">{$t("Storage.edit_bucket")}: {editingBucket.name}</h3>
-          <button type="button" onclick={() => { editingBucket = null; }}><X size={16} /></button>
-        </div>
+    <Modal
+      open={true}
+      title={`${$t("Storage.edit_bucket")}: ${editingBucket.name}`}
+      width="min(24rem, 95vw)"
+      footer={false}
+      onCancel={() => { editingBucket = null; }}
+    >
+      <div class="space-y-4 text-xs">
         <label class="flex items-center gap-2">
           <input type="checkbox" bind:checked={editBucketPublic} class="rounded" />
           <span>{$t("Storage.public_access")}</span>
@@ -536,16 +539,18 @@
           <Button type="button" size="sm" disabled={updateBucketMutation.isPending} onclick={() => updateBucketMutation.mutate()}>{$t("Storage.save_bucket")}</Button>
         </div>
       </div>
-    </div>
+    </Modal>
   {/if}
 
   {#if signedModalFile}
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-xs">
-      <div class="w-full max-w-md rounded-xl border bg-card p-5 shadow-xl space-y-4 text-xs">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-semibold">{$t("Storage.signed_url_title")}</h3>
-          <button type="button" onclick={() => { signedModalFile = null; }}><X size={16} /></button>
-        </div>
+    <Modal
+      open={true}
+      title={$t("Storage.signed_url_title")}
+      width="min(28rem, 95vw)"
+      footer={false}
+      onCancel={() => { signedModalFile = null; }}
+    >
+      <div class="space-y-4 text-xs">
         <p class="font-mono text-muted-foreground break-all">{signedModalFile}</p>
         <label class="block space-y-1">
           <span class="text-muted-foreground">{$t("Storage.signed_url_ttl")}</span>
@@ -559,7 +564,7 @@
           <Button type="button" size="sm" onclick={() => void generateSignedUrl()}>{$t("Storage.generate_signed_url")}</Button>
         </div>
       </div>
-    </div>
+    </Modal>
   {/if}
 
   <FilePreviewModal
