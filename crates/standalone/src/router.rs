@@ -1,23 +1,26 @@
-//! Unified Single-Port (`:54321`) Axum Router combining REST/GraphQL (`postrust` + SQL fallback),
-//! Auth (`gotrue` + built-in Rust GoTrue-compatible surface), Full-Parity Storage (RLS + TUS +
-//! Signed URLs + Pure-Rust Image Transform), Native Rust Realtime Gateway (with live PostgreSQL
-//! CDC endpoint wiring), Embedded BunJS Edge Worker + Background Tasks/Cron, and Authenticated
-//! Loopback Control RPC (`/_supacloud/control/rpc`).
+//! Unified Single-Port (`:54321`) Axum Router combining REST/GraphQL (`data-gateway::sdk_proxy` -> `postrust v6`),
+//! Auth (Mainline Zero-Fork FerrisKey `v0.10.2` OIDC `/realms/{realm}/*` + `auth-broker` + `data-gateway::sdk_proxy` `/auth/v1/*`),
+//! Full-Parity Storage (RLS + TUS + Signed URLs + Vector Buckets + Pure-Rust Image Transform),
+//! Native Rust Realtime Gateway (with live PostgreSQL CDC endpoint & OIDC `jwt_jwks` wiring),
+//! Embedded BunJS Edge Worker + Background Tasks/Cron/Outbox, Two-Mode `PublishAot` `--app-bundle` Host,
+//! and Authenticated Loopback Control RPC.
 
 use crate::app_bundle::{build_app_bundle_proxy_router, AppProxyState};
-use crate::dataplane_ext::{build_dataplane_ext_router, DataplaneExtState};
-use crate::dev_auth::{build_dev_auth_router, upsert_local_user, DevAuthState};
-use crate::mqtt_plane::{build_mqtt_plane_router, MqttPlaneState};
+use crate::auth_broker_host::{
+    build_auth_broker_router, create_or_upsert_ferriskey_project_user, StandaloneAuthBrokerState,
+};
+use crate::data_gateway_host::{build_standalone_data_gateway_router, StandaloneDataGatewayBridge};
+use crate::mqtt_host::{build_mqtt_management_router, StandaloneMqttHost};
 use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion_with_options,
     generate_typescript_database_types, parse_pg_dsn_endpoint,
 };
 use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential_async, ProjectPaths,
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectPaths,
     ProjectSecrets,
 };
-use crate::rest_plane::{build_rest_plane_router, reload_rest_catalog, RestPlaneState};
-use crate::storage_local::{build_local_storage_router, LocalStorageState};
+use crate::rest_plane::{reload_rest_catalog, RestPlaneState};
+use crate::storage_local::LocalStorageState;
 use crate::worker_host::{build_worker_host_router, WorkerHostState};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -42,18 +45,14 @@ pub struct StandaloneControlState {
     pub pool: Pool,
     pub rest: Arc<RestPlaneState>,
     pub worker: Arc<WorkerHostState>,
+    pub auth_broker: Arc<StandaloneAuthBrokerState>,
     pub auth_mode: &'static str,
     pub realtime_hub: Arc<ChannelHub>,
     pub embedded_pg: bool,
     pub has_embedded_bundle: bool,
     pub strict_parity: bool,
     pub app_route_prefix: Option<String>,
-    pub engine_policy: &'static str,
-    pub postrust_source: &'static str,
-    pub ferriskey_source: &'static str,
-    pub app_delivery_tier: Option<&'static str>,
-    pub mqtt_port: Option<u16>,
-    pub mqtt_mode: &'static str,
+    pub app_delivery_tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,20 +89,26 @@ async fn standalone_health(State(ctrl): State<Arc<StandaloneControlState>>) -> i
         "embedded_runtime_bundle": ctrl.has_embedded_bundle,
         "strict_parity": ctrl.strict_parity,
         "postrust_active": ctrl.rest.postrust.is_some(),
+        "ferriskey_active": true,
         "auth_mode": ctrl.auth_mode,
-        "storage_engine": "cap-std-rls-tus-signed-imagetransform",
+        "oidc_jwks_active": ctrl
+            .secrets
+            .runtime_jwks
+            .as_ref()
+            .and_then(|s| s.snapshot_jwk_set())
+            .is_some(),
+        "storage_engine": "cap-std-rls-tus-signed-s3sigv4-imagecore",
+        "s3_sigv4_storage": true,
+        "data_gateway_embedded": true,
+        "ai_gateway_embedded": true,
+        "auth_broker_embedded": true,
+        "image_core_avif_icc_c2pa_pdf": true,
+        "mqtt_5_pgmq_bridge": true,
         "background_tasks": ctrl.worker.bg_engine.is_some(),
         "edge_worker_mode": ctrl.worker.worker_mode_label(),
         "verify_zero_eval": ctrl.worker.verify_zero_eval,
         "app_route_prefix": ctrl.app_route_prefix,
-        "engine_policy": ctrl.engine_policy,
-        "postrust_source": ctrl.postrust_source,
-        "ferriskey_source": ctrl.ferriskey_source,
         "app_delivery_tier": ctrl.app_delivery_tier,
-        "mqtt_mode": ctrl.mqtt_mode,
-        "mqtt_port": ctrl.mqtt_port,
-        "s3_protocol": true,
-        "image_core": supacloud_image_core::capabilities(),
         "cached_tables": tables,
     }))
 }
@@ -134,18 +139,12 @@ async fn control_rpc_handler(
                     "cached_tables": tables,
                     "strict_parity": ctrl.strict_parity,
                     "postrust_active": ctrl.rest.postrust.is_some(),
+                    "ferriskey_active": true,
                     "auth_mode": ctrl.auth_mode,
                     "worker_mode": ctrl.worker.worker_mode_label(),
                     "verify_zero_eval": ctrl.worker.verify_zero_eval,
                     "app_route_prefix": ctrl.app_route_prefix,
-                    "engine_policy": ctrl.engine_policy,
-                    "postrust_source": ctrl.postrust_source,
-                    "ferriskey_source": ctrl.ferriskey_source,
                     "app_delivery_tier": ctrl.app_delivery_tier,
-                    "mqtt_mode": ctrl.mqtt_mode,
-                    "mqtt_port": ctrl.mqtt_port,
-                    "s3_protocol": true,
-                    "image_core": supacloud_image_core::capabilities(),
                 }
             }))
             .into_response()
@@ -267,12 +266,10 @@ async fn control_rpc_handler(
                 .get("email_confirm")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            match upsert_local_user(
-                &ctrl.pool,
+            match create_or_upsert_ferriskey_project_user(
+                &ctrl.auth_broker,
                 email,
                 password,
-                json!({}),
-                json!({ "provider": "email" }),
                 confirm,
             )
             .await
@@ -299,13 +296,7 @@ async fn realtime_http_broadcast(
     Json(body): Json<PublicBroadcastRequest>,
 ) -> Response {
     let raw_tok = extract_raw_token_from_headers_or_query(&headers, None);
-    if let Err(msg) = resolve_standalone_credential_async(
-        raw_tok.as_deref(),
-        &ctrl.secrets,
-        ctrl.rest.jwks_store.as_deref(),
-    )
-    .await
-    {
+    if let Err(msg) = resolve_standalone_credential(raw_tok.as_deref(), &ctrl.secrets) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized", "message": msg })),
@@ -343,37 +334,38 @@ async fn realtime_http_broadcast(
 
 pub fn build_unified_standalone_router(
     ctrl: Arc<StandaloneControlState>,
-    auth: Arc<DevAuthState>,
+    auth_broker: Arc<StandaloneAuthBrokerState>,
     storage: Arc<LocalStorageState>,
 ) -> Router {
-    build_unified_standalone_router_full(ctrl, auth, storage, None, None, None)
+    build_unified_standalone_router_with_app(ctrl, auth_broker, storage, None)
 }
 
 pub fn build_unified_standalone_router_with_app(
     ctrl: Arc<StandaloneControlState>,
-    auth: Arc<DevAuthState>,
+    auth_broker: Arc<StandaloneAuthBrokerState>,
     storage: Arc<LocalStorageState>,
     app_proxy: Option<Arc<AppProxyState>>,
 ) -> Router {
-    build_unified_standalone_router_full(ctrl, auth, storage, app_proxy, None, None)
+    build_unified_standalone_router_full(ctrl, auth_broker, storage, app_proxy, None)
 }
 
 pub fn build_unified_standalone_router_full(
     ctrl: Arc<StandaloneControlState>,
-    auth: Arc<DevAuthState>,
+    auth_broker: Arc<StandaloneAuthBrokerState>,
     storage: Arc<LocalStorageState>,
     app_proxy: Option<Arc<AppProxyState>>,
-    dataplane_ext: Option<Arc<DataplaneExtState>>,
-    mqtt_plane: Option<Arc<MqttPlaneState>>,
+    mqtt_host: Option<Arc<StandaloneMqttHost>>,
 ) -> Router {
     let hub = ctrl.realtime_hub.clone();
     let registry = TenantRegistry::new(Some(ctrl.secrets.jwt_secret.clone()));
     let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
-    let combined_jwks = auth.jwks_store.combined_jwks_json();
 
-    // Register canonical aliases ("local", "default", "localhost", "127") WITH live PostgreSQL
-    // CDC endpoint fields (`db_host`, `db_port`, `db_name`, `db_user`, `db_password`) plus
-    // unified asymmetric JWKS + publishable key so Realtime accepts ES256/RS256 OIDC tokens.
+    let active_jwks = ctrl
+        .secrets
+        .runtime_jwks
+        .as_ref()
+        .and_then(|s| s.snapshot_json());
+
     for alias in [
         ctrl.secrets.project_ref.as_str(),
         "default",
@@ -381,17 +373,19 @@ pub fn build_unified_standalone_router_full(
         "localhost",
         "127",
     ] {
-        if let Ok(t) = TenantConfig::from_registration(json!({
+        let mut reg = json!({
             "id": alias,
             "jwt_secret": ctrl.secrets.jwt_secret,
-            "jwt_jwks": combined_jwks,
-            "publishable_key": ctrl.secrets.publishable_key,
             "db_host": pg_ep.host,
             "db_port": pg_ep.port,
             "db_name": pg_ep.dbname,
             "db_user": pg_ep.user,
             "db_password": pg_ep.password,
-        })) {
+        });
+        if let Some(ref jwks_doc) = active_jwks {
+            reg["jwt_jwks"] = jwks_doc.clone();
+        }
+        if let Ok(t) = TenantConfig::from_registration(reg) {
             registry.register(t);
         }
     }
@@ -408,6 +402,18 @@ pub fn build_unified_standalone_router_full(
         control_token: ctrl.secrets.control_token.clone(),
     };
 
+    let dg_bridge = StandaloneDataGatewayBridge::new(
+        &ctrl.paths,
+        &ctrl.secrets,
+        ctrl.pool.clone(),
+        storage,
+        ctrl.rest.http.clone(),
+        ctrl.rest.postrust.as_ref().map(|p| p.port),
+        Some(&auth_broker.ferriskey),
+    );
+    let mqtt = mqtt_host
+        .unwrap_or_else(|| StandaloneMqttHost::new(ctrl.pool.clone(), ctrl.secrets.clone()));
+
     let control_routes = Router::new()
         .route("/health", get(standalone_health))
         .route("/_supacloud/control/rpc", post(control_rpc_handler))
@@ -416,16 +422,10 @@ pub fn build_unified_standalone_router_full(
 
     let mut router = Router::new()
         .merge(control_routes)
-        .merge(build_rest_plane_router(ctrl.rest.clone()))
-        .merge(build_dev_auth_router(auth))
-        .merge(build_local_storage_router(storage))
+        .merge(build_auth_broker_router(auth_broker))
+        .merge(build_standalone_data_gateway_router(dg_bridge))
+        .merge(build_mqtt_management_router(mqtt))
         .merge(create_realtime_router(rt_state));
-    if let Some(ext_state) = dataplane_ext {
-        router = router.merge(build_dataplane_ext_router(ext_state));
-    }
-    if let Some(mqtt_state) = mqtt_plane {
-        router = router.merge(build_mqtt_plane_router(mqtt_state));
-    }
     if let Some(app_state) = app_proxy {
         router = router.merge(build_app_bundle_proxy_router(app_state));
     }

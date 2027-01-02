@@ -78,19 +78,18 @@ impl TenantPostgresBackend {
         Ok(backend)
     }
 
-    pub async fn from_pool(
+    pub fn from_pool(
         pool: Pool,
         l1_opts: TenantL1Options,
-        budget: Option<Arc<DatabaseBudget>>,
         metrics: Arc<PgredisMetricsCollector>,
-    ) -> Result<Arc<Self>, PgredisError> {
+    ) -> Arc<Self> {
         let l1 = Arc::new(TenantL1Cache::new(l1_opts, false));
         let lifecycle = DaemonLifecycle::new();
-        let backend = Arc::new(Self {
+        Arc::new(Self {
             pool,
             l1,
             cross_instance: false,
-            budget,
+            budget: None,
             metrics,
             kv_ready: tokio::sync::OnceCell::new(),
             counter_ready: tokio::sync::OnceCell::new(),
@@ -100,10 +99,7 @@ impl TenantPostgresBackend {
             locks_ready: tokio::sync::OnceCell::new(),
             lifecycle,
             cluster_hook: parking_lot::RwLock::new(None),
-        });
-
-        backend.ensure_kv_schema().await?;
-        Ok(backend)
+        })
     }
 
     pub fn raw_pool(&self) -> Pool {
@@ -456,7 +452,8 @@ impl TenantBackendPort for TenantPostgresBackend {
             }
             self.l1
                 .coalesce_l2_read(key, |generation| async move {
-                    let _permit = self.acquire_budget().await?;
+                    self.ensure_kv_schema().await?;
+            let _permit = self.acquire_budget().await?;
                     let client = self.get_client().await?;
                     let rows = client
                         .query(
@@ -516,7 +513,8 @@ impl TenantBackendPort for TenantPostgresBackend {
                 }
             }
             if !missing.is_empty() {
-                let _permit = self.acquire_budget().await?;
+                self.ensure_kv_schema().await?;
+            let _permit = self.acquire_budget().await?;
                 let client = self.get_client().await?;
                 let rows = client
                     .query(
@@ -567,6 +565,7 @@ impl TenantBackendPort for TenantPostgresBackend {
         ttl_ms: Option<u64>,
     ) -> BoxFuture<'a, Result<bool, PgredisError>> {
         Box::pin(async move {
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let mut client = self.get_client().await?;
             let tx = client
@@ -628,6 +627,7 @@ impl TenantBackendPort for TenantPostgresBackend {
             if entries.is_empty() {
                 return Ok(0);
             }
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let mut client = self.get_client().await?;
             let tx = client
@@ -681,6 +681,7 @@ impl TenantBackendPort for TenantPostgresBackend {
 
     fn kv_delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool, PgredisError>> {
         Box::pin(async move {
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let client = self.get_client().await?;
             let rows = client
@@ -710,6 +711,7 @@ impl TenantBackendPort for TenantPostgresBackend {
 
     fn kv_ttl<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<i64>, PgredisError>> {
         Box::pin(async move {
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let client = self.get_client().await?;
             let rows = client
@@ -740,6 +742,7 @@ impl TenantBackendPort for TenantPostgresBackend {
         Box::pin(async move {
             let raw_str = std::str::from_utf8(&raw_json)
                 .map_err(|_| PgredisError::BadRequest("Invalid UTF-8 JSON".to_owned()))?;
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             for attempt in 0..3 {
                 let mut client = self.get_client().await?;
@@ -814,6 +817,7 @@ impl TenantBackendPort for TenantPostgresBackend {
 
     fn kv_getdel<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Bytes>, PgredisError>> {
         Box::pin(async move {
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let client = self.get_client().await?;
             let rows = client
@@ -857,6 +861,7 @@ impl TenantBackendPort for TenantPostgresBackend {
 
     fn kv_flush(&self) -> BoxFuture<'_, Result<usize, PgredisError>> {
         Box::pin(async move {
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let client = self.get_client().await?;
             let rows = client
@@ -884,6 +889,7 @@ impl TenantBackendPort for TenantPostgresBackend {
     fn cleanup_expired(&self, limit: i64) -> BoxFuture<'_, Result<usize, PgredisError>> {
         Box::pin(async move {
             let bounded = limit.clamp(1, 10_000);
+            self.ensure_kv_schema().await?;
             let _permit = self.acquire_budget().await?;
             let client = self.get_client().await?;
             let rows = client
@@ -1049,6 +1055,10 @@ impl TenantBackendPort for TenantPostgresBackend {
     ) -> BoxFuture<'a, Option<Result<IdempotencyFailResult, LockError>>> {
         self.impl_idempotency_fail(project_ref, key)
     }
+    fn raw_pg_pool(&self) -> Option<deadpool_postgres::Pool> {
+        Some(self.pool.clone())
+    }
+
     fn apply_invalidation_payload(&self, payload: &str) -> bool {
         self.l1.handle_notification(payload)
     }

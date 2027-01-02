@@ -442,8 +442,8 @@ pub async fn apply_webhook_projection_pg(
                             WHEN $5 THEN COALESCE(auth.users.phone_confirmed_at, NOW())
                             ELSE auth.users.phone_confirmed_at
                         END,
-                        raw_app_meta_data = EXCLUDED.raw_app_meta_data,
-                        raw_user_meta_data = EXCLUDED.raw_user_meta_data,
+                        raw_app_meta_data = COALESCE(auth.users.raw_app_meta_data, '{}'::jsonb) || EXCLUDED.raw_app_meta_data,
+                        raw_user_meta_data = COALESCE(auth.users.raw_user_meta_data, '{}'::jsonb) || EXCLUDED.raw_user_meta_data,
                         banned_until = EXCLUDED.banned_until,
                         updated_at = NOW()",
                     &[

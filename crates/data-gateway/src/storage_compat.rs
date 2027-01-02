@@ -88,6 +88,10 @@ pub struct SignedUploadRecord {
     pub expires_at: u64,
 }
 
+pub type InProcessImageTransformHook = Arc<
+    dyn Fn(&[u8], &str, Option<&str>) -> Result<(Vec<u8>, &'static str), String> + Send + Sync,
+>;
+
 pub struct StorageCompatState {
     pub secret: Vec<u8>,
     token_codec: StorageTokenCodec,
@@ -99,6 +103,7 @@ pub struct StorageCompatState {
     pub signed_urls: DashMap<String, SignedTokenRecord>,
     pub signed_uploads: DashMap<String, SignedUploadRecord>,
     cluster_tus: parking_lot::RwLock<Option<Arc<dyn crate::tus_cluster_store::ClusterTusStore>>>,
+    in_process_transform: parking_lot::RwLock<Option<InProcessImageTransformHook>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +136,16 @@ impl StorageCompatState {
             signed_urls: DashMap::new(),
             signed_uploads: DashMap::new(),
             cluster_tus: parking_lot::RwLock::new(None),
+            in_process_transform: parking_lot::RwLock::new(None),
         }
+    }
+
+    pub fn set_in_process_image_transform(&self, hook: InProcessImageTransformHook) {
+        *self.in_process_transform.write() = Some(hook);
+    }
+
+    pub fn in_process_image_transform(&self) -> Option<InProcessImageTransformHook> {
+        self.in_process_transform.read().clone()
     }
 
     pub fn set_cluster_tus_store(&self, store: Arc<dyn crate::tus_cluster_store::ClusterTusStore>) {

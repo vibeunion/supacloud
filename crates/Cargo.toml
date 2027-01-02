@@ -112,8 +112,6 @@ semver = "1"
 toml = "1.1"
 jsonc-parser = { version = "0.26", features = ["serde"] }
 dotenvy = "0.15"
-bcrypt = "0.19"
-argon2 = "0.6"
 serde_json_canonicalizer = "0.3"
 instant-acme = "0.8"
 tokio = { version = "1", features = ["full"] }

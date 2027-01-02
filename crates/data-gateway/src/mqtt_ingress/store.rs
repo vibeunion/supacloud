@@ -1,10 +1,9 @@
-use super::{Job, WRITERS};
-use deadpool_postgres::{Object, Pool};
+use super::Job;
+use deadpool_postgres::Pool;
 use serde::Deserialize;
-use std::{collections::BTreeSet, time::Duration};
+use std::collections::BTreeSet;
 use supacloud_contracts::is_operational_project_ref;
 use supacloud_runtime_core::pg_pool::{build_pg_pool, validate_tenant_role_dsn};
-use tokio::time::timeout;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,69 +106,19 @@ pub fn projects(bindings: Vec<Binding>) -> Result<Vec<Project>, &'static str> {
     Ok(out)
 }
 
-// One implicit transaction per cell batch. Preserve input order even when
-// duplicate keys return the same previously committed message ID.
-const INSERT: &str = "
-    SELECT r.msg_id
-    FROM unnest($1::text[], $2::jsonb[], $3::text[]) WITH ORDINALITY AS i(q, body, k, n)
-    CROSS JOIN LATERAL pgmq_public.send_idempotent(i.q, i.body, i.k, 0) AS r
-    ORDER BY i.n";
-
 pub async fn enqueue(cell: &Cell, jobs: &[Job]) -> Result<Vec<Option<String>>, &'static str> {
-    let _permit = WRITERS.acquire().await.map_err(|_| "writer stopped")?;
-    let client = cell
-        .pool
-        .get()
-        .await
-        .map_err(|_| "tenant database unavailable")?;
-    let statement = timeout(Duration::from_secs(5), client.prepare_cached(INSERT))
-        .await
-        .map_err(|_| "tenant prepare timeout")?
-        .map_err(|_| "tenant queue module unavailable")?;
-    let queues: Vec<_> = jobs.iter().map(|j| j.queue.as_str()).collect();
-    let bodies: Vec<_> = jobs.iter().map(|j| &j.body).collect();
-    let keys: Vec<_> = jobs.iter().map(|j| j.key.as_str()).collect();
-    let mut results = vec![None; jobs.len()];
-    let mut ranges = Vec::new();
-    ranges.push(0..jobs.len());
-    while let Some(range) = ranges.pop() {
-        let result = timeout(
-            Duration::from_secs(5),
-            client.query(
-                &statement,
-                &[
-                    &&queues[range.clone()],
-                    &&bodies[range.clone()],
-                    &&keys[range.clone()],
-                ],
-            ),
-        )
-        .await;
-        match result {
-            Ok(Ok(rows)) if rows.len() == range.len() => {
-                for (i, row) in range.zip(rows) {
-                    let id: String = row.try_get(0).map_err(|_| "missing receipt")?;
-                    if !id.parse::<i64>().is_ok_and(|id| id > 0) {
-                        return Err("invalid receipt");
-                    }
-                    results[i] = Some(id);
-                }
-            }
-            Ok(Err(e)) if e.code().is_some_and(|code| code.code().starts_with("22")) => {
-                // Only deterministic data exceptions (including key conflicts)
-                // are safe to bisect. A singleton receives a negative receipt.
-                if range.len() > 1 {
-                    let mid = range.start + range.len() / 2;
-                    ranges.push(mid..range.end);
-                    ranges.push(range.start..mid);
-                }
-            }
-            Err(_) => {
-                drop(Object::take(client));
-                return Err("tenant write timeout");
-            }
-            _ => return Err("tenant write unconfirmed"),
-        }
-    }
-    Ok(results)
+    let core_jobs: Vec<supacloud_data_gateway::mqtt_ingress_core::MqttIngressJob> = jobs
+        .iter()
+        .map(|j| supacloud_data_gateway::mqtt_ingress_core::MqttIngressJob {
+            queue: j.queue.clone(),
+            key: j.key.clone(),
+            body: j.body.clone(),
+        })
+        .collect();
+    supacloud_data_gateway::mqtt_ingress_core::enqueue_mqtt_jobs_on_pool(
+        &cell.pool,
+        false,
+        &core_jobs,
+    )
+    .await
 }

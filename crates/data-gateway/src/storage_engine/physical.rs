@@ -192,7 +192,10 @@ pub(super) async fn apply_tx_rls(
         tx.query(
             "SELECT CASE
                       WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role') THEN ''
-                      WHEN pg_has_role(current_user, 'service_role', 'SET') THEN set_config('role', 'service_role', true)
+                      WHEN (CASE WHEN current_setting('server_version_num')::int >= 160000
+                                 THEN pg_has_role(current_user, 'service_role', 'SET')
+                                 ELSE pg_has_role(current_user, 'service_role', 'MEMBER')
+                            END) THEN set_config('role', 'service_role', true)
                       ELSE ''
                     END,
                     set_config('request.jwt.claims', $1, true),
@@ -202,7 +205,7 @@ pub(super) async fn apply_tx_rls(
         )
         .await
         .map(|_| ())
-        .map_err(|e| storage_err(StatusCode::FORBIDDEN, "Unauthorized", e.to_string()))
+        .map_err(|e| storage_err(StatusCode::FORBIDDEN, "Unauthorized", pg_error_detail(&e)))
     } else {
         tx.query(
             "SELECT set_config('role', $1, true),
@@ -213,7 +216,7 @@ pub(super) async fn apply_tx_rls(
         )
         .await
         .map(|_| ())
-        .map_err(|e| storage_err(StatusCode::FORBIDDEN, "Unauthorized", e.to_string()))
+        .map_err(|e| storage_err(StatusCode::FORBIDDEN, "Unauthorized", pg_error_detail(&e)))
     }
 }
 

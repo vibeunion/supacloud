@@ -1091,6 +1091,7 @@ pub(super) async fn handle_render_routes(
         &clean_key,
         mime,
         &endpoint_path,
+        query,
         vis == "public",
     )
     .await

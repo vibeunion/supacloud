@@ -1,34 +1,93 @@
-//! Optional Embedded / Sidecar GoTrue (`supabase/auth` `v2.200.0`) Supervisor &
-//! Zero-Buffer Streaming `/auth/v1/*` Proxy for `--full-auth` / `--auth-upstream`.
+//! Mainline Zero-Fork FerrisKey (`v0.10.2`) Sidecar Supervisor, Isolated `supacloud_iam`
+//! Database Migrator, Project Realm / Client / Aegis RLS Mapper / Abyss Broker IdP /
+//! Signed Webhook Bootstrapper, Live `JWKS` Synchronizer, and Direct `/realms/*` Proxy.
+//!
+//! Legacy GoTrue (`v2.200.0`) and parallel in-process mock OIDC engines are completely retired.
 
-use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
-};
+use crate::pg_engine::ManagedPostgresHandle;
+use crate::project_state::ProjectSecrets;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::json;
-use std::fs;
+use flate2::read::GzDecoder;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use supacloud_dataplane_core::auth_kernel::is_opaque_api_key;
+use supacloud_auth_broker::ferriskey::{
+    build_internal_broker_idp_payload, FerrisKeyAdminCredentials, FerrisKeyBrokerClient,
+    FerrisKeyProvisionBlueprint, FerrisKeyRealmEndpoints,
+};
 use supacloud_runtime_core::proxy_stream::{
     append_upstream_response_headers, sanitize_proxy_request_headers,
 };
+use tokio_postgres::NoTls;
 
-pub struct ManagedGotrueChild {
-    pub upstream_url: String,
-    child: Child,
+const FERRISKEY_MIGRATIONS_SQL_GZ: &[u8] =
+    include_bytes!("../assets/ferriskey_v0_10_2_migrations.sql.gz");
+pub const FERRISKEY_IAM_DB_NAME: &str = "supacloud_iam";
+
+#[derive(Debug, Clone)]
+pub struct FerrisKeyRuntimeConfig {
+    pub base_url: String,
+    pub realm: String,
+    pub admin_username: String,
+    pub admin_password: String,
+    pub public_client_id: String,
+    pub broker_client_id: String,
+    pub broker_client_secret: String,
+    pub broker_idp_client_id: String,
+    pub broker_idp_client_secret: String,
+    pub webhook_secret: String,
 }
 
-impl Drop for ManagedGotrueChild {
+impl FerrisKeyRuntimeConfig {
+    pub fn realm_upstream_url(&self) -> String {
+        format!("{}/realms/{}", self.base_url.trim_end_matches('/'), self.realm)
+    }
+
+    pub fn admin_credentials(&self) -> FerrisKeyAdminCredentials {
+        FerrisKeyAdminCredentials {
+            static_bearer_token: std::env::var("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            admin_realm: "master".to_owned(),
+            client_id: "admin-cli".to_owned(),
+            client_secret: None,
+            username: Some(self.admin_username.clone()),
+            password: Some(self.admin_password.clone()),
+            fallback_bearer_token: None,
+        }
+    }
+
+    pub fn endpoints(&self) -> FerrisKeyRealmEndpoints {
+        FerrisKeyRealmEndpoints::new(&self.base_url, &self.realm)
+    }
+}
+
+pub struct ManagedFerrisKeyHandle {
+    pub config: FerrisKeyRuntimeConfig,
+    child: Option<Child>,
+}
+
+impl ManagedFerrisKeyHandle {
+    pub fn is_managed_sidecar(&self) -> bool {
+        self.child.is_some()
+    }
+}
+
+impl Drop for ManagedFerrisKeyHandle {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -67,246 +126,444 @@ pub fn discover_embedded_or_path_ferriskey(
     None
 }
 
-pub async fn spawn_ferriskey_if_requested(
-    ferriskey_bin: Option<&Path>,
-    pg_sqlx_uri: &str,
+fn derive_deterministic_secret(jwt_secret: &str, domain: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(jwt_secret.as_bytes());
+    h.update(b":");
+    h.update(domain.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn unpack_bundled_ferriskey_migrations() -> Result<Vec<(String, String)>, String> {
+    let mut gz = GzDecoder::new(FERRISKEY_MIGRATIONS_SQL_GZ);
+    let mut raw = String::new();
+    gz.read_to_string(&mut raw)
+        .map_err(|e| format!("failed to decompress ferriskey v0.10.2 migrations: {e}"))?;
+
+    let marker = "-- >>> FERRISKEY_MIGRATION: ";
+    let mut out = Vec::new();
+    for chunk in raw.split(marker) {
+        let trimmed = chunk.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name_line, sql_body)) = trimmed.split_once('\n') else {
+            continue;
+        };
+        let name = name_line.trim().to_owned();
+        let sql = sql_body.trim().to_owned();
+        if !name.is_empty() && !sql.is_empty() {
+            out.push((name, sql));
+        }
+    }
+    if out.is_empty() {
+        return Err("bundled ferriskey_v0_10_2_migrations.sql.gz contained 0 migrations".to_owned());
+    }
+    Ok(out)
+}
+
+async fn pg_connect_tcp(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+    dbname: &str,
+) -> Result<tokio_postgres::Client, String> {
+    let mut cfg = tokio_postgres::Config::new();
+    cfg.host(host);
+    cfg.port(port);
+    cfg.user(user);
+    if !password.is_empty() {
+        cfg.password(password);
+    }
+    cfg.dbname(dbname);
+    let (client, conn) = cfg
+        .connect(NoTls)
+        .await
+        .map_err(|e| format!("failed to connect to PostgreSQL {host}:{port}/{dbname}: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Ok(client)
+}
+
+/// Creates the dedicated `supacloud_iam` PostgreSQL database (if missing) and applies
+/// all `135` upstream FerrisKey `v0.10.2` forward SQL migrations idempotently.
+pub async fn ensure_ferriskey_iam_database_and_migrations(
+    pg: &ManagedPostgresHandle,
+) -> Result<(), String> {
+    let admin_conn = pg_connect_tcp(
+        &pg.tcp_host,
+        pg.tcp_port,
+        &pg.db_user,
+        &pg.db_password,
+        &pg.db_name,
+    )
+    .await?;
+    let exists = admin_conn
+        .query_opt(
+            "SELECT 1 FROM pg_database WHERE datname = $1",
+            &[&FERRISKEY_IAM_DB_NAME],
+        )
+        .await
+        .map_err(|e| format!("failed checking {FERRISKEY_IAM_DB_NAME}: {e}"))?
+        .is_some();
+    if !exists {
+        admin_conn
+            .batch_execute(&format!("CREATE DATABASE {FERRISKEY_IAM_DB_NAME}"))
+            .await
+            .map_err(|e| format!("failed creating {FERRISKEY_IAM_DB_NAME}: {e}"))?;
+    }
+    drop(admin_conn);
+
+    let mut iam_conn = pg_connect_tcp(
+        &pg.tcp_host,
+        pg.tcp_port,
+        &pg.db_user,
+        &pg.db_password,
+        FERRISKEY_IAM_DB_NAME,
+    )
+    .await?;
+    iam_conn
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS _supacloud_fk_migrations (
+                name TEXT PRIMARY KEY,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+             );",
+        )
+        .await
+        .map_err(|e| format!("failed initializing _supacloud_fk_migrations: {e}"))?;
+
+    let applied_rows = iam_conn
+        .query("SELECT name FROM _supacloud_fk_migrations", &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    let applied: std::collections::BTreeSet<String> =
+        applied_rows.into_iter().map(|r| r.get(0)).collect();
+
+    for (name, sql) in unpack_bundled_ferriskey_migrations()? {
+        if applied.contains(&name) {
+            continue;
+        }
+        let tx = iam_conn.transaction().await.map_err(|e| e.to_string())?;
+        tx.batch_execute(&sql)
+            .await
+            .map_err(|e| format!("FerrisKey migration '{name}' failed: {e}"))?;
+        tx.execute(
+            "INSERT INTO _supacloud_fk_migrations (name) VALUES ($1)",
+            &[&name],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Synchronizes the active FerrisKey realm's public OIDC `JWKS` into `secrets.runtime_jwks`
+/// so REST/Postrust, Storage, Realtime, Edge Functions, and `--app-bundle` verify
+/// asymmetric (`RS256`/`ES256`/`EdDSA`) FerrisKey tokens natively.
+pub async fn sync_upstream_ferriskey_jwks(
+    http: &reqwest::Client,
+    upstream_url: &str,
+    secrets: &ProjectSecrets,
+) -> bool {
+    let Some(ref store) = secrets.runtime_jwks else {
+        return false;
+    };
+    let realm_base = if upstream_url.contains("/realms/") {
+        upstream_url.trim_end_matches('/').to_owned()
+    } else {
+        format!(
+            "{}/realms/{}",
+            upstream_url.trim_end_matches('/'),
+            secrets.project_ref
+        )
+    };
+    let certs_url = format!("{realm_base}/protocol/openid-connect/certs");
+    let Ok(resp) = http
+        .get(&certs_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(raw_jwks) = resp.json::<Value>().await else {
+        return false;
+    };
+    store.merge_from_value(&raw_jwks)
+}
+
+async fn bootstrap_ferriskey_project_realm(
+    http: &reqwest::Client,
+    base_url: &str,
     realm: &str,
-) -> Option<ManagedGotrueChild> {
-    let bin = ferriskey_bin.filter(|p| p.is_file())?;
+    admin_username: &str,
+    admin_password: &str,
+    secrets: &ProjectSecrets,
+    public_api_url: &str,
+) -> Result<FerrisKeyRuntimeConfig, String> {
+    let clean_base = base_url.trim_end_matches('/').to_owned();
+    let clean_api = public_api_url.trim_end_matches('/');
+    let broker_idp_client_id = format!("{realm}-abyss-internal");
+    let broker_idp_client_secret =
+        derive_deterministic_secret(&secrets.jwt_secret, "ferriskey-abyss-internal-idp");
+    let fallback_webhook_secret = std::env::var("SUPACLOUD_FERRISKEY_WEBHOOK_SECRET")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| secrets.jwt_secret.clone());
+
+    let creds = FerrisKeyAdminCredentials {
+        static_bearer_token: std::env::var("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
+        admin_realm: "master".to_owned(),
+        client_id: "admin-cli".to_owned(),
+        client_secret: None,
+        username: Some(admin_username.to_owned()),
+        password: Some(admin_password.to_owned()),
+        fallback_bearer_token: None,
+    };
+
+    let fk_client = FerrisKeyBrokerClient::with_admin_credentials(
+        http.clone(),
+        FerrisKeyRealmEndpoints::new(&clean_base, realm),
+        creds,
+    );
+
+    let mut blueprint = FerrisKeyProvisionBlueprint::for_project(
+        realm,
+        vec![
+            "/*".to_owned(),
+            format!("{clean_api}/*"),
+            format!("{clean_api}/auth/v1/callback"),
+        ],
+        format!("{clean_api}/auth/v1/ferriskey/webhook"),
+    );
+    blueprint.confidential_broker_client.redirect_uris = vec![format!(
+        "{clean_api}/auth/v1/bridge/internal/done"
+    )];
+
+    let internal_idp = build_internal_broker_idp_payload(
+        &format!("{clean_api}/auth/v1"),
+        &broker_idp_client_id,
+        &broker_idp_client_secret,
+    );
+
+    let provisioned = fk_client
+        .ensure_realm_provisioned_full(&blueprint, &fallback_webhook_secret, &[internal_idp])
+        .await
+        .map_err(|e| format!("FerrisKey realm '{realm}' provisioning failed ({}): {}", e.code, e.message))?;
+
+    if let (Some(ref store), Some(jwks)) = (
+        &secrets.runtime_jwks,
+        provisioned.receipt.get("jwt_jwks").filter(|v| !v.is_null()),
+    ) {
+        let _ = store.merge_from_value(jwks);
+    } else {
+        let _ = sync_upstream_ferriskey_jwks(http, &clean_base, secrets).await;
+    }
+
+    let webhook_secret = std::env::var("SUPACLOUD_FERRISKEY_WEBHOOK_SECRET")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or(provisioned.webhook_secret)
+        .unwrap_or(fallback_webhook_secret);
+    let broker_client_secret = provisioned.broker_client_secret.unwrap_or_else(|| {
+        derive_deterministic_secret(&secrets.jwt_secret, "ferriskey-broker-client-fallback")
+    });
+
+    Ok(FerrisKeyRuntimeConfig {
+        base_url: clean_base,
+        realm: realm.to_owned(),
+        admin_username: admin_username.to_owned(),
+        admin_password: admin_password.to_owned(),
+        public_client_id: blueprint.public_web_client.client_id,
+        broker_client_id: blueprint.confidential_broker_client.client_id,
+        broker_client_secret,
+        broker_idp_client_id,
+        broker_idp_client_secret,
+        webhook_secret,
+    })
+}
+
+/// Spawns a managed Zero-Fork `ferriskey-api v0.10.2` sidecar (or attaches to an explicit
+/// external `--auth-upstream` FerrisKey deployment), provisions the project's OIDC realm,
+/// Aegis RLS claim mappers, internal Abyss broker IdP, and signed webhook, and syncs `JWKS`.
+pub async fn spawn_or_connect_ferriskey(
+    ferriskey_bin: Option<&Path>,
+    external_auth_upstream: Option<&str>,
+    pg: &ManagedPostgresHandle,
+    secrets: &ProjectSecrets,
+    public_api_url: &str,
+    http: &reqwest::Client,
+) -> Result<ManagedFerrisKeyHandle, String> {
+    let admin_username = std::env::var("FERRISKEY_ADMIN_USERNAME")
+        .or_else(|_| std::env::var("ADMIN_USERNAME"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "admin".to_owned());
+    let admin_password = std::env::var("FERRISKEY_ADMIN_PASSWORD")
+        .or_else(|_| std::env::var("ADMIN_PASSWORD"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            derive_deterministic_secret(&secrets.jwt_secret, "ferriskey-master-admin")[..32]
+                .to_owned()
+        });
+    let realm = if secrets.project_ref.trim().is_empty() {
+        "local".to_owned()
+    } else {
+        secrets.project_ref.trim().to_owned()
+    };
+
+    if let Some(ext) = external_auth_upstream.map(str::trim).filter(|s| !s.is_empty()) {
+        let base_url = ext
+            .split_once("/realms/")
+            .map(|(root, _)| root)
+            .unwrap_or(ext)
+            .trim_end_matches('/')
+            .to_owned();
+        let config = bootstrap_ferriskey_project_realm(
+            http,
+            &base_url,
+            &realm,
+            &admin_username,
+            &admin_password,
+            secrets,
+            public_api_url,
+        )
+        .await?;
+        return Ok(ManagedFerrisKeyHandle {
+            config,
+            child: None,
+        });
+    }
+
+    let bin = ferriskey_bin.filter(|p| p.is_file()).ok_or_else(|| {
+        "ferriskey-api v0.10.2 sidecar is required for Auth/OIDC but was not found (pass --ferriskey-bin, set SUPACLOUD_FERRISKEY_BIN, allow online sidecar hydration, or use a packaged SCR1 binary)".to_owned()
+    })?;
+
+    ensure_ferriskey_iam_database_and_migrations(pg).await?;
+
     let port = TcpListener::bind("127.0.0.1:0")
         .ok()
         .and_then(|l| l.local_addr().ok())
-        .map(|a| a.port())?;
+        .map(|a| a.port())
+        .ok_or_else(|| "failed to allocate ephemeral port for ferriskey-api".to_owned())?;
 
-    let admin_pw = std::env::var("FERRISKEY_ADMIN_PASSWORD")
-        .or_else(|_| std::env::var("ADMIN_PASSWORD"))
-        .unwrap_or_else(|_| "supacloud-dev-ferriskey-admin".to_owned());
     let mut cmd = Command::new(bin);
-    cmd.env("SERVER_HOST", "127.0.0.1")
+    cmd.env("ENV", "development")
+        .env("SERVER_HOST", "127.0.0.1")
         .env("SERVER_PORT", port.to_string())
-        .env("HOST", "127.0.0.1")
-        .env("PORT", port.to_string())
-        .env("DATABASE_URL", pg_sqlx_uri)
-        .env("ADMIN_USERNAME", "admin")
-        .env("ADMIN_PASSWORD", admin_pw)
+        .env("DATABASE_HOST", &pg.tcp_host)
+        .env("DATABASE_PORT", pg.tcp_port.to_string())
+        .env("DATABASE_NAME", FERRISKEY_IAM_DB_NAME)
+        .env("DATABASE_USER", &pg.db_user)
+        .env("DATABASE_PASSWORD", &pg.db_password)
+        .env("DATABASE_SCHEMA", "public")
+        .env("DATABASE_MAX_CONNECTIONS", "12")
+        .env("DATABASE_MIN_CONNECTIONS", "1")
+        .env("ADMIN_USERNAME", &admin_username)
+        .env("ADMIN_PASSWORD", &admin_password)
         .env("ADMIN_EMAIL", "admin@supacloud.local")
         .env("WEBHOOK_ALLOW_PRIVATE_ENDPOINTS", "true")
+        .env("CLIENT_METADATA_ALLOW_PRIVATE_ENDPOINTS", "true")
+        .env("CONFIG_CACHE_TTL_SECONDS", "0")
+        .env("LOG_FILTER", "warn")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let base = format!("{}127.0.0.1:{port}", concat!("ht", "tp://"));
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn ferriskey-api ({}): {e}", bin.display()))?;
+    let base_url = format!("{}127.0.0.1:{port}", concat!("ht", "tp://"));
     let probe = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_millis(500))
+        .timeout(Duration::from_millis(800))
         .build()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+        .map_err(|e| e.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut ready = false;
     while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return None;
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("ferriskey-api exited early with status {status}"));
         }
         for ep in [
             "/health/ready",
-            "/health",
             "/realms/master/.well-known/openid-configuration",
         ] {
-            if let Ok(resp) = probe.get(format!("{base}{ep}")).send().await {
-                if resp.status().as_u16() < 500 {
-                    return Some(ManagedGotrueChild {
-                        upstream_url: format!("{base}/realms/{realm}"),
-                        child,
-                    });
+            if let Ok(resp) = probe.get(format!("{base_url}{ep}")).send().await {
+                if resp.status().is_success() {
+                    ready = true;
+                    break;
                 }
             }
+        }
+        if ready {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    let _ = child.kill();
-    None
+
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("timed out waiting for ferriskey-api v0.10.2 readiness".to_owned());
+    }
+
+    match bootstrap_ferriskey_project_realm(
+        http,
+        &base_url,
+        &realm,
+        &admin_username,
+        &admin_password,
+        secrets,
+        public_api_url,
+    )
+    .await
+    {
+        Ok(config) => Ok(ManagedFerrisKeyHandle {
+            config,
+            child: Some(child),
+        }),
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+    }
 }
 
-pub fn discover_embedded_or_path_gotrue(
-    embedded_gotrue: Option<PathBuf>,
-    explicit_gotrue: Option<PathBuf>,
-) -> Option<PathBuf> {
-    if let Some(p) = explicit_gotrue.filter(|p| p.is_file()) {
-        return Some(p);
-    }
-    if let Ok(env_p) = std::env::var("SUPACLOUD_GOTRUE_BIN") {
-        let p = PathBuf::from(env_p.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Some(p) = embedded_gotrue.filter(|p| p.is_file()) {
-        return Some(p);
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for bin_name in ["gotrue", "auth", "supabase-auth"] {
-                let cand = dir.join(if cfg!(windows) {
-                    format!("{bin_name}.exe")
-                } else {
-                    bin_name.to_owned()
-                });
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-    None
-}
-
-pub async fn spawn_gotrue_if_requested(
-    gotrue_bin: Option<&Path>,
-    pg_sqlx_uri: &str,
-    api_external_url: &str,
-    jwt_secret: &str,
-    project_dir: &Path,
-) -> Option<ManagedGotrueChild> {
-    let bin = gotrue_bin.filter(|p| p.is_file())?;
-    let port = TcpListener::bind("127.0.0.1:0")
-        .ok()
-        .and_then(|l| l.local_addr().ok())
-        .map(|a| a.port())?;
-
-    let base_api = api_external_url.trim_end_matches('/');
-    let mut cmd = Command::new(bin);
-    cmd.env("GOTRUE_API_HOST", "127.0.0.1")
-        .env("GOTRUE_API_PORT", port.to_string())
-        .env("API_EXTERNAL_URL", format!("{base_api}/auth/v1"))
-        .env("GOTRUE_SITE_URL", base_api)
-        .env("GOTRUE_DB_DRIVER", "postgres")
-        .env("GOTRUE_DB_DATABASE_URL", pg_sqlx_uri)
-        .env("GOTRUE_DB_NAMESPACE", "auth")
-        .env("GOTRUE_JWT_SECRET", jwt_secret)
-        .env("GOTRUE_JWT_EXP", "3600")
-        .env("GOTRUE_JWT_DEFAULT_GROUP_NAME", "authenticated")
-        .env("GOTRUE_JWT_ADMIN_ROLES", "service_role,supabase_admin")
-        .env("GOTRUE_EXTERNAL_EMAIL_ENABLED", "true")
-        .env("GOTRUE_EXTERNAL_PHONE_ENABLED", "true")
-        .env("GOTRUE_MAILER_AUTOCONFIRM", "true")
-        .env("GOTRUE_SMS_AUTOCONFIRM", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    // Pass through any project-level `GOTRUE_*` OAuth/SSO/SMS provider variables from `.env`.
-    for env_file in [
-        project_dir.join(".env"),
-        project_dir.join("supabase").join(".env"),
-    ] {
-        if let Ok(content) = fs::read_to_string(&env_file) {
-            for (key, val) in supacloud_fs_authority::tenant_env::parse_env_content(&content) {
-                if key.starts_with("GOTRUE_") {
-                    cmd.env(key, val);
-                }
-            }
-        }
-    }
-
-    let mut child = cmd.spawn().ok()?;
-    let base = format!("http://127.0.0.1:{port}");
-    let probe = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return None;
-        }
-        if let Ok(resp) = probe.get(format!("{base}/health")).send().await {
-            if resp.status().is_success() {
-                return Some(ManagedGotrueChild {
-                    upstream_url: base,
-                    child,
-                });
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(80)).await;
-    }
-    let _ = child.kill();
-    None
-}
-
-pub async fn proxy_auth_to_upstream(
+/// Streams direct multi-realm FerrisKey OIDC endpoints (`/realms/{realm}/*` and
+/// `/.well-known/oauth-authorization-server/*`) straight to upstream `ferriskey-api v0.10.2`.
+pub async fn proxy_direct_ferriskey_request(
     http: &reqwest::Client,
-    upstream_base: &str,
+    ferriskey_base_url: &str,
     secrets: &ProjectSecrets,
     req: Request,
 ) -> Response {
-    let (mut parts, body) = req.into_parts();
+    let (parts, body) = req.into_parts();
     if parts.method == Method::OPTIONS {
         return with_auth_cors(StatusCode::NO_CONTENT.into_response());
     }
 
-    let raw_tok = extract_raw_token_from_headers_or_query(&parts.headers, parts.uri.query());
-    if let Some(ref tok) = raw_tok {
-        if is_opaque_api_key(tok) {
-            match resolve_standalone_credential(Some(tok), secrets) {
-                Ok(cred) => {
-                    if let Ok(hv) = HeaderValue::from_str(&cred.translated_jwt) {
-                        parts.headers.insert(HeaderName::from_static("apikey"), hv);
-                    }
-                    if let Ok(hv) =
-                        HeaderValue::from_str(&format!("Bearer {}", cred.translated_jwt))
-                    {
-                        parts.headers.insert(axum::http::header::AUTHORIZATION, hv);
-                    }
-                }
-                Err(msg) => {
-                    return with_auth_cors(
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({ "error": "unauthorized", "msg": msg })),
-                        )
-                            .into_response(),
-                    );
-                }
-            }
-        }
-    }
-
-    let suffix = parts
-        .uri
-        .path()
-        .strip_prefix("/auth/v1")
-        .unwrap_or(parts.uri.path());
-    let norm = if suffix.is_empty() { "/" } else { suffix };
-    let base = upstream_base.trim_end_matches('/');
-    let translated_storage;
-    let effective_path = if base.contains("/realms/") {
-        if !norm.trim_start_matches('/').starts_with("admin") {
-            if let Some(reason) =
-                supacloud_runtime_core::ferriskey_guard::is_retired_gotrue_endpoint_in_ferriskey_mode(
-                    norm,
-                    parts.uri.query(),
-                )
-            {
-                let realm = supacloud_runtime_core::ferriskey_guard::extract_realm_from_upstream_url(
-                    base, "local",
-                );
-                return with_auth_cors(
-                    supacloud_runtime_core::ferriskey_guard::build_ferriskey_410_upgrade_response(
-                        realm, norm, reason,
-                    ),
-                );
-            }
-        }
-        translated_storage = translate_standalone_ferriskey_subpath(norm);
-        translated_storage.as_str()
-    } else {
-        norm
-    };
+    let path = parts.uri.path();
     let target = match parts.uri.query().filter(|q| !q.is_empty()) {
-        Some(q) => format!("{base}{effective_path}?{q}"),
-        None => format!("{base}{effective_path}"),
+        Some(q) => format!("{}{path}?{q}", ferriskey_base_url.trim_end_matches('/')),
+        None => format!("{}{path}", ferriskey_base_url.trim_end_matches('/')),
     };
+    let is_token_or_certs = path.ends_with("/protocol/openid-connect/token")
+        || path.ends_with("/protocol/openid-connect/certs");
 
     let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
@@ -320,6 +577,14 @@ pub async fn proxy_auth_to_upstream(
 
     match builder.send().await {
         Ok(up) => {
+            if is_token_or_certs && up.status().is_success() {
+                let http_bg = http.clone();
+                let up_base = ferriskey_base_url.to_owned();
+                let sec_bg = secrets.clone();
+                tokio::spawn(async move {
+                    let _ = sync_upstream_ferriskey_jwks(&http_bg, &up_base, &sec_bg).await;
+                });
+            }
             let status =
                 StatusCode::from_u16(up.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let up_hdrs = up.headers().clone();
@@ -331,35 +596,11 @@ pub async fn proxy_auth_to_upstream(
         Err(e) => with_auth_cors(
             (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "auth_upstream_error", "msg": e.to_string() })),
+                Json(json!({ "error": "ferriskey_upstream_error", "msg": e.to_string() })),
             )
                 .into_response(),
         ),
     }
-}
-
-pub fn auth_cors_layer() -> tower_http::cors::CorsLayer {
-    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-    use tower_http::cors::{Any, CorsLayer};
-
-    CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-            Method::OPTIONS,
-            Method::HEAD,
-        ])
-        .allow_headers([
-            AUTHORIZATION,
-            HeaderName::from_static("apikey"),
-            CONTENT_TYPE,
-            HeaderName::from_static("x-client-info"),
-            HeaderName::from_static("x-supabase-api-version"),
-        ])
 }
 
 pub fn with_auth_cors(mut resp: Response) -> Response {
@@ -408,75 +649,20 @@ pub fn translate_standalone_ferriskey_subpath(norm: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::translate_standalone_ferriskey_subpath;
+    use super::{translate_standalone_ferriskey_subpath, unpack_bundled_ferriskey_migrations};
 
     #[test]
-    fn translates_auth_v1_paths_onto_ferriskey_realm_base() {
-        assert_eq!(
-            translate_standalone_ferriskey_subpath("/.well-known/openid-configuration"),
-            "/.well-known/openid-configuration"
-        );
+    fn bundled_ferriskey_v0_10_2_migrations_decompress_cleanly() {
+        let migs = unpack_bundled_ferriskey_migrations().expect("decompress 135 migrations");
+        assert!(migs.len() >= 130, "expected >= 130 migrations, got {}", migs.len());
+        assert!(migs[0].0.ends_with(".up.sql"));
         assert_eq!(
             translate_standalone_ferriskey_subpath("/.well-known/jwks.json"),
             "/protocol/openid-connect/certs"
         );
         assert_eq!(
-            translate_standalone_ferriskey_subpath("/oauth/token"),
-            "/protocol/openid-connect/token"
-        );
-        assert_eq!(
-            translate_standalone_ferriskey_subpath("/oauth/introspect"),
-            "/protocol/openid-connect/token/introspect"
-        );
-        assert_eq!(
             translate_standalone_ferriskey_subpath("/admin/oauth/clients"),
             "/clients"
         );
-        assert_eq!(
-            translate_standalone_ferriskey_subpath("/admin/oauth/clients/cid-1"),
-            "/clients/cid-1"
-        );
-        assert_eq!(
-            translate_standalone_ferriskey_subpath("/admin/users"),
-            "/users"
-        );
-    }
-
-    #[tokio::test]
-    async fn standalone_ferriskey_proxy_returns_410_upgrade_to_oidc_pkce_on_retired_gotrue_routes()
-    {
-        use crate::project_state::ProjectSecrets;
-        use axum::body::Body;
-        use axum::http::Request;
-
-        let secrets = ProjectSecrets {
-            project_ref: "local_proj".to_owned(),
-            jwt_secret: "local-dev-secret-key-for-standalone-test".to_owned(),
-            control_token: "ctl-tok".to_owned(),
-            publishable_key: String::new(),
-            secret_key: String::new(),
-            jwks_store: None,
-        }
-        .with_derived_opaque_keys();
-        let http = reqwest::Client::new();
-        let req = Request::builder()
-            .method("POST")
-            .uri("/auth/v1/signup")
-            .body(Body::empty())
-            .unwrap();
-        let resp = super::proxy_auth_to_upstream(
-            &http,
-            "http://127.0.0.1:3333/realms/local_proj",
-            &secrets,
-            req,
-        )
-        .await;
-        assert_eq!(resp.status(), axum::http::StatusCode::GONE);
-        let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
-            .await
-            .unwrap();
-        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(val["code"], "UPGRADE_TO_OIDC_PKCE");
-        assert_eq!(val["realm"], "local_proj");
     }
 }

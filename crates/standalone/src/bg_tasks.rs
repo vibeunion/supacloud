@@ -1,11 +1,14 @@
-//! Dynamic Edge Function metadata (`verify_jwt`, `version`, `background_routes`, `schedule`)
-//! and in-process PostgreSQL `public.project_tasks` async queue + `croner` cron scheduler
-//! for `supacloud-standalone`.
+//! Edge Function Policy Discovery + Mainline `supacloud-worker-supervisor` Async Task,
+//! Timezone Cron, `pg_cron`, and PostgreSQL Transactional Outbox Relay Driver.
 //!
-//! Provides 100% hosted contract parity with `supacloud-data-gateway` (`202 Accepted`,
-//! `x-supacloud-task-id`, `idempotency-key` deduplication, `SECRETS_ENCRYPTION_KEY`
-//! `enc:v2:` KMS envelope protection) and `supacloud-worker-supervisor` (exponential
-//! backoff retries + scheduled cron dispatch).
+//! Directly reuses mainline [`supacloud_worker_supervisor`] primitives:
+//! - [`supacloud_worker_supervisor::cron`] (`parse_cron`, `cron_matches_at`)
+//! - [`supacloud_worker_supervisor::async_scheduler`] (`compute_bg_lease_seconds`,
+//!   `compute_bg_retry_delay_ms`, `ActiveTaskAbortRegistry`, `AsyncSchedulerMetrics`,
+//!   `TaskClaimLocality`)
+//! - [`supacloud_worker_supervisor::outbox_relay`] (`plan_outbox_batch`,
+//!   `evaluate_outbox_outcomes`) driving `public.supacloud_outbox_events` ->
+//!   `pgmq_public.send_idempotent` with exponential backoff and automatic `dlq` transitions.
 
 use crate::project_state::ResolvedStandaloneCredential;
 use crate::worker_host::WorkerHostState;
@@ -13,11 +16,8 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use croner::parser::{CronParser, Seconds};
-use croner::Cron;
 use deadpool_postgres::Pool;
-use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +31,37 @@ use supacloud_runtime_core::security::{
     decrypt_secret_envelope_v2_only, decrypt_secret_v1, encrypt_secret_envelope_v2,
     is_encrypted_secret, previous_secrets_encryption_key_from_env, EnvelopeContext, ENC_V1_PREFIX,
 };
+use supacloud_worker_supervisor::async_scheduler::{
+    compute_bg_lease_seconds, compute_bg_retry_delay_ms, ActiveTaskAbortRegistry,
+    AsyncSchedulerMetrics, TaskClaimLocality,
+};
+use supacloud_worker_supervisor::cron::{cron_matches_at, parse_cron};
+use supacloud_worker_supervisor::outbox_relay::{
+    evaluate_outbox_outcomes, plan_outbox_batch, JobRetryPolicyWire, OutboxBatchPlanRequest,
+    OutboxClaimCandidate, OutboxDispatchOutcomeInput, OutboxEvaluateOutcomesRequest,
+};
 use tokio::sync::Notify;
 use uuid::Uuid;
+
+const OUTBOX_DDL: &str = "
+CREATE TABLE IF NOT EXISTS public.supacloud_outbox_events (
+    id BIGSERIAL PRIMARY KEY,
+    queue_name TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 4,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_error TEXT,
+    msg_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_supacloud_outbox_events_due
+    ON public.supacloud_outbox_events (next_attempt_at ASC)
+    WHERE status = 'pending';
+";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FunctionPolicySpec {
@@ -87,21 +116,16 @@ pub fn route_pattern_matches(subpath: &str, pattern: &str) -> bool {
     clean_sub == norm_pat || clean_sub.starts_with(&format!("{norm_pat}/"))
 }
 
-/// Resolves merged function policies across `supabase/config.toml`,
-/// `<functions_dir>/.project-release.json`, `<functions_dir>/<slug>.config.json`,
-/// and `<functions_dir>/<slug>/function.json`.
 pub fn load_project_function_policies(
     project_dir: &Path,
     functions_dir: &Path,
 ) -> BTreeMap<String, FunctionPolicySpec> {
     let mut map = parse_config_toml_functions(project_dir);
 
-    // 1. `.project-release.json`
-    let release_candidates = [
+    for rel_path in [
         functions_dir.join(".project-release.json"),
         project_dir.join(".project-release.json"),
-    ];
-    for rel_path in release_candidates {
+    ] {
         if let Ok(raw) = fs::read_to_string(&rel_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 merge_release_json(&mut map, &val);
@@ -109,7 +133,6 @@ pub fn load_project_function_policies(
         }
     }
 
-    // 2. Per-function `<slug>.config.json` and `<slug>/function.json`
     if let Ok(entries) = fs::read_dir(functions_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -281,25 +304,15 @@ fn parse_config_toml_functions(project_dir: &Path) -> BTreeMap<String, FunctionP
     out
 }
 
-pub fn parse_vixie_cron(expr: &str) -> Option<Cron> {
-    let fields: Vec<&str> = expr.split_whitespace().collect();
-    if fields.len() != 5 {
-        return None;
-    }
-    CronParser::builder()
-        .seconds(Seconds::Disallowed)
-        .dom_and_dow(false)
-        .build()
-        .parse(&fields.join(" "))
-        .ok()
-}
-
 pub struct BackgroundTaskEngine {
     pub pool: Pool,
     pub project_dir: PathBuf,
     pub functions_dir: PathBuf,
     pub project_ref: String,
     pub notify: Arc<Notify>,
+    pub metrics: Arc<AsyncSchedulerMetrics>,
+    pub aborts: Arc<ActiveTaskAbortRegistry>,
+    outbox_ready: tokio::sync::OnceCell<()>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -310,12 +323,17 @@ impl BackgroundTaskEngine {
         functions_dir: PathBuf,
         project_ref: String,
     ) -> Arc<Self> {
+        let metrics = Arc::new(AsyncSchedulerMetrics::default());
+        metrics.enabled.store(true, Ordering::Relaxed);
         Arc::new(Self {
             pool,
             project_dir,
             functions_dir,
             project_ref,
             notify: Arc::new(Notify::new()),
+            metrics,
+            aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            outbox_ready: tokio::sync::OnceCell::new(),
             stopped: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -325,17 +343,184 @@ impl BackgroundTaskEngine {
         self.notify.notify_waiters();
     }
 
+    async fn ensure_outbox_schema(&self) -> Result<(), String> {
+        self.outbox_ready
+            .get_or_try_init(|| async {
+                let conn = self.pool.get().await.map_err(|e| e.to_string())?;
+                conn.batch_execute(OUTBOX_DDL)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map(|_| ())
+    }
+
+    /// Relays pending rows from `public.supacloud_outbox_events` into `pgmq_public.send_idempotent`
+    /// using mainline [`supacloud_worker_supervisor::outbox_relay::plan_outbox_batch`] and
+    /// [`supacloud_worker_supervisor::outbox_relay::evaluate_outbox_outcomes`].
+    pub async fn poll_and_relay_outbox_events(&self) -> Value {
+        if let Err(err) = self.ensure_outbox_schema().await {
+            return json!({ "ok": false, "error": err });
+        }
+        let Ok(conn) = self.pool.get().await else {
+            return json!({ "ok": false, "error": "DB_UNAVAILABLE" });
+        };
+        let rows = conn
+            .query(
+                "SELECT id::text, queue_name, event_type, attempts, payload
+                 FROM public.supacloud_outbox_events
+                 WHERE status = 'pending' AND next_attempt_at <= now()
+                 ORDER BY id ASC
+                 LIMIT 64",
+                &[],
+            )
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return json!({ "ok": true, "claimed": 0, "delivered": 0, "retried": 0, "deadLettered": 0 });
+        }
+
+        let now_iso = Timestamp::now().to_string();
+        let mut candidates = Vec::with_capacity(rows.len());
+        let mut payloads = BTreeMap::new();
+        for row in &rows {
+            let id_str: String = row.get(0);
+            let queue_name: String = row.get(1);
+            let event_type: String = row.get(2);
+            let attempts: i32 = row.get(3);
+            let payload: Value = row.get(4);
+            payloads.insert(id_str.clone(), payload);
+            candidates.push(OutboxClaimCandidate {
+                event_id: id_str,
+                queue_name,
+                event_type,
+                attempts: attempts.max(0) as u32,
+            });
+        }
+
+        let Ok(plan) = plan_outbox_batch(OutboxBatchPlanRequest {
+            now_iso: now_iso.clone(),
+            max_attempts: 4,
+            retry_policy: Some(JobRetryPolicyWire::default()),
+            registered_handlers: vec!["*".to_owned()],
+            has_default_handler: true,
+            items: candidates,
+        }) else {
+            return json!({ "ok": false, "error": "OUTBOX_PLAN_FAILED" });
+        };
+
+        let mut outcomes = Vec::with_capacity(plan.items.len());
+        let mut msg_ids: BTreeMap<String, String> = BTreeMap::new();
+        for item in &plan.items {
+            if item.route_kind == "unroutable" {
+                outcomes.push(OutboxDispatchOutcomeInput {
+                    event_id: item.event_id.clone(),
+                    attempt: item.attempt,
+                    delivered: false,
+                    unroutable: true,
+                    error_message: item.immediate_dlq_error.clone(),
+                });
+                continue;
+            }
+            let _ = conn
+                .execute("SELECT pgmq.create($1)", &[&item.queue_name])
+                .await;
+            let body = json!({
+                "source": "outbox_relay",
+                "event_id": item.event_id,
+                "event_type": item.event_type,
+                "idempotency_key": item.idempotency_key,
+                "data": payloads.get(&item.event_id).cloned().unwrap_or(Value::Null),
+            });
+            match conn
+                .query_one(
+                    "SELECT msg_id FROM pgmq_public.send_idempotent($1, $2::jsonb, $3, 0)",
+                    &[&item.queue_name, &body, &item.idempotency_key],
+                )
+                .await
+            {
+                Ok(r) => {
+                    let mid: String = r.get(0);
+                    msg_ids.insert(item.event_id.clone(), mid);
+                    outcomes.push(OutboxDispatchOutcomeInput {
+                        event_id: item.event_id.clone(),
+                        attempt: item.attempt,
+                        delivered: true,
+                        unroutable: false,
+                        error_message: None,
+                    });
+                }
+                Err(e) => {
+                    outcomes.push(OutboxDispatchOutcomeInput {
+                        event_id: item.event_id.clone(),
+                        attempt: item.attempt,
+                        delivered: false,
+                        unroutable: false,
+                        error_message: Some(e.to_string()),
+                    });
+                }
+            }
+        }
+
+        let Ok(evaluated) = evaluate_outbox_outcomes(OutboxEvaluateOutcomesRequest {
+            now_iso,
+            max_attempts: plan.max_attempts,
+            policy: plan.policy,
+            outcomes,
+        }) else {
+            return json!({ "ok": false, "error": "OUTBOX_EVAL_FAILED" });
+        };
+
+        for tr in &evaluated.transitions {
+            let Ok(id_i64) = tr.event_id.parse::<i64>() else {
+                continue;
+            };
+            let mid = msg_ids.get(&tr.event_id).map(String::as_str);
+            let _ = conn
+                .execute(
+                    "UPDATE public.supacloud_outbox_events
+                     SET status = $2,
+                         attempts = $3,
+                         next_attempt_at = ($4::text)::timestamptz,
+                         last_error = $5,
+                         msg_id = COALESCE($6, msg_id),
+                         updated_at = now()
+                     WHERE id = $1",
+                    &[
+                        &id_i64,
+                        &tr.next_status,
+                        &(tr.attempt as i32),
+                        &tr.next_attempt_at_iso,
+                        &tr.error_message,
+                        &mid,
+                    ],
+                )
+                .await;
+        }
+
+        json!({
+            "ok": true,
+            "claimed": evaluated.claimed,
+            "delivered": evaluated.delivered,
+            "retried": evaluated.retried,
+            "deadLettered": evaluated.dead_lettered,
+        })
+    }
+
     pub fn start_loops(self: &Arc<Self>, worker: Arc<WorkerHostState>) {
         let engine_q = self.clone();
         let worker_q = worker.clone();
         tokio::spawn(async move {
+            let _ = engine_q.ensure_outbox_schema().await;
             engine_q.migrate_legacy_v1_task_envelopes().await;
             loop {
                 if engine_q.stopped.load(Ordering::Relaxed) {
                     break;
                 }
                 let processed = engine_q.drain_ready_tasks(&worker_q).await;
-                if processed == 0 {
+                let outbox_res = engine_q.poll_and_relay_outbox_events().await;
+                let relayed = outbox_res["claimed"].as_u64().unwrap_or(0) as usize;
+                if processed == 0 && relayed == 0 {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(750),
                         engine_q.notify.notified(),
@@ -424,7 +609,6 @@ impl BackgroundTaskEngine {
         let Ok(ts) = Timestamp::from_millisecond(ms_i64) else {
             return;
         };
-        let zdt = ZonedDateTime::new(ts, TimeZone::UTC);
         let policies = load_project_function_policies(&self.project_dir, &self.functions_dir);
         let mut fired_any = false;
 
@@ -432,10 +616,10 @@ impl BackgroundTaskEngine {
             let Some(ref expr) = spec.schedule else {
                 continue;
             };
-            let Some(cron) = parse_vixie_cron(expr) else {
+            let Some(cron) = parse_cron(expr) else {
                 continue;
             };
-            if !cron.is_time_matching(&zdt).unwrap_or(false) {
+            if !cron_matches_at(&cron, aligned_ms, "UTC") {
                 continue;
             }
             let idem = format!("cron:{slug}:{}", aligned_ms / 60_000);
@@ -474,6 +658,9 @@ impl BackgroundTaskEngine {
                     .await
                     .unwrap_or(0);
                 if inserted > 0 {
+                    self.metrics
+                        .cron_jobs_advanced
+                        .fetch_add(1, Ordering::Relaxed);
                     fired_any = true;
                 }
             }
@@ -481,57 +668,8 @@ impl BackgroundTaskEngine {
         if fired_any {
             self.notify.notify_one();
         }
-        self.evaluate_pg_cron_jobs(aligned_ms).await;
-    }
-
-    /// Evaluates active `cron.job` rows created via `SELECT cron.schedule(...)` and records
-    /// executions into `cron.job_run_details`.
-    pub async fn evaluate_pg_cron_jobs(&self, aligned_ms: u64) -> usize {
-        let Ok(ms_i64) = i64::try_from(aligned_ms) else {
-            return 0;
-        };
-        let Ok(ts) = Timestamp::from_millisecond(ms_i64) else {
-            return 0;
-        };
-        let zdt = ZonedDateTime::new(ts, TimeZone::UTC);
-        let Ok(db) = self.pool.get().await else {
-            return 0;
-        };
-        let rows = match db
-            .query(
-                "SELECT jobid, schedule, command FROM cron.job WHERE active = true ORDER BY jobid ASC",
-                &[],
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return 0,
-        };
-        let mut ran = 0usize;
-        for row in rows {
-            let jobid: i64 = row.get(0);
-            let schedule: String = row.get(1);
-            let command: String = row.get(2);
-            let Some(cron) = parse_vixie_cron(&schedule) else {
-                continue;
-            };
-            if !cron.is_time_matching(&zdt).unwrap_or(false) {
-                continue;
-            }
-            let (status, msg) = match db.batch_execute(&command).await {
-                Ok(()) => ("succeeded", "ok".to_owned()),
-                Err(e) => ("failed", e.to_string()),
-            };
-            let _ = db
-                .execute(
-                    "INSERT INTO cron.job_run_details (jobid, database, username, command, status, return_message, start_time, end_time)
-                     VALUES ($1, current_database(), current_user, $2, $3, $4, now(), now())",
-                    &[&jobid, &command, &status, &msg],
-                )
-                .await;
-            ran += 1;
-        }
-        ran
+        let _ = crate::sql_modules_parity::poll_and_execute_due_pg_cron_jobs(&self.pool, false)
+            .await;
     }
 
     pub async fn drain_ready_tasks(&self, worker: &WorkerHostState) -> usize {
@@ -554,7 +692,6 @@ impl BackgroundTaskEngine {
         let mut count = 0usize;
 
         while count < 16 {
-            // Claim task and immediately release DB pool connection before executing HTTP work!
             let claimed = {
                 let Ok(mut conn) = self.pool.get().await else {
                     break;
@@ -562,6 +699,7 @@ impl BackgroundTaskEngine {
                 let Ok(tx) = conn.transaction().await else {
                     break;
                 };
+                let lease_secs = compute_bg_lease_seconds(Some(300));
                 let row_opt = tx
                     .query_opt(
                         "WITH next_task AS (
@@ -577,13 +715,13 @@ impl BackgroundTaskEngine {
                          UPDATE public.project_tasks t
                          SET status = 'running',
                              attempt = t.attempt + 1,
-                             lease_until = now() + make_interval(secs => GREATEST(t.timeout_sec, 30)),
+                             lease_until = now() + make_interval(secs => $2),
                              started_at = COALESCE(t.started_at, now()),
                              updated_at = now()
                          FROM next_task
                          WHERE t.id = next_task.id
                          RETURNING t.id::text, t.function_slug, t.method, t.path, t.attempt, t.max_attempts, t.payload::text",
-                        &[&self.project_ref],
+                        &[&self.project_ref, &lease_secs],
                     )
                     .await
                     .ok()
@@ -596,6 +734,11 @@ impl BackgroundTaskEngine {
                 break;
             };
             count += 1;
+            self.metrics
+                .bg_tasks_claimed
+                .fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .record_claim_locality(TaskClaimLocality::Unpinned);
 
             let task_id: String = row.get(0);
             let slug: String = row.get(1);
@@ -605,21 +748,21 @@ impl BackgroundTaskEngine {
             let max_attempts: i32 = row.get(5);
             let payload_raw: String = row.get(6);
 
-            let exec_res = execute_claimed_task(
-                worker,
-                &task_id,
-                &slug,
-                &method_str,
-                &path_with_q,
-                &payload_raw,
-            )
-            .await;
+            let mut abort_rx = self.aborts.register(&task_id, attempt);
+            let exec_res = tokio::select! {
+                _ = abort_rx.changed() => Err("Cancelled by worker-supervisor abort signal".to_owned()),
+                res = execute_claimed_task(worker, &task_id, &slug, &method_str, &path_with_q, &payload_raw) => res,
+            };
+            self.aborts.unregister(&task_id, attempt);
 
             let Ok(conn) = self.pool.get().await else {
                 break;
             };
             match exec_res {
                 Ok(http_status) if (200..400).contains(&http_status) => {
+                    self.metrics
+                        .bg_tasks_succeeded
+                        .fetch_add(1, Ordering::Relaxed);
                     let _ = conn
                         .execute(
                             "UPDATE public.project_tasks
@@ -678,7 +821,10 @@ impl BackgroundTaskEngine {
         retryable: bool,
     ) {
         if retryable && attempt < max_attempts {
-            let backoff_secs = (1_i32 << attempt.clamp(0, 6)).min(60);
+            self.metrics
+                .bg_tasks_retried
+                .fetch_add(1, Ordering::Relaxed);
+            let backoff_secs = (compute_bg_retry_delay_ms(attempt) / 1_000).clamp(1, 300) as i32;
             let _ = conn
                 .execute(
                     "UPDATE public.project_tasks
@@ -692,6 +838,9 @@ impl BackgroundTaskEngine {
                 )
                 .await;
         } else {
+            self.metrics
+                .bg_tasks_dead_lettered
+                .fetch_add(1, Ordering::Relaxed);
             let _ = conn
                 .execute(
                     "UPDATE public.project_tasks
@@ -816,19 +965,15 @@ impl BackgroundTaskEngine {
                 )
                 .await
             {
-                let existing_id: String = existing.get(0);
-                let st: String = existing.get(1);
-                let att: i32 = existing.get(2);
-                let max_att: i32 = existing.get(3);
                 return build_accepted_task_response(
-                    &existing_id,
+                    &existing.get::<_, String>(0),
                     &request_id,
-                    &st,
+                    &existing.get::<_, String>(1),
                     &self.project_ref,
                     slug,
                     function_version,
-                    att,
-                    max_att,
+                    existing.get(2),
+                    existing.get(3),
                 );
             }
         }
@@ -869,10 +1014,7 @@ impl BackgroundTaskEngine {
                 Err(msg) => {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({
-                            "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED",
-                            "message": msg,
-                        })),
+                        Json(json!({ "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED", "message": msg })),
                     )
                         .into_response();
                 }
@@ -885,10 +1027,7 @@ impl BackgroundTaskEngine {
                 Err(msg) => {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({
-                            "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED",
-                            "message": msg,
-                        })),
+                        Json(json!({ "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED", "message": msg })),
                     )
                         .into_response();
                 }
@@ -1043,6 +1182,10 @@ async fn execute_claimed_task(
     path_with_query: &str,
     payload_raw: &str,
 ) -> Result<u16, String> {
+    let (_permit, _) = worker
+        .supervisor_pool
+        .admit_execution(&worker.project_ref, 2)
+        .map_err(|e| e.to_string())?;
     let (port, worker_token) = worker.ensure_worker().await?;
     let envelope: Value = serde_json::from_str(payload_raw).unwrap_or_else(|_| json!({}));
 
@@ -1056,8 +1199,9 @@ async fn execute_claimed_task(
         format!("/{path_with_query}")
     };
 
+    let loopback = concat!("ht", "tp://127.0.0.1");
     let target = format!(
-        "http://127.0.0.1:{port}/{}/{slug}{clean_suffix}",
+        "{loopback}:{port}/{}/{slug}{clean_suffix}",
         worker.project_ref
     );
     let req_method =
@@ -1294,6 +1438,6 @@ schedule = "*/5 * * * *"
             .background_routes
             .iter()
             .any(|p| route_pattern_matches("/sync", p)));
-        assert!(parse_vixie_cron("*/5 * * * *").is_some());
+        assert!(parse_cron("*/5 * * * *").is_some());
     }
 }

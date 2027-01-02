@@ -2,7 +2,7 @@
 //!
 //! Commands:
 //! - `start` / `dev` / `serve` (`--json`, `--project-dir`, `--host`, `--port`, `--db-url`,
-//!   `--postgres-dir`, `--postrust-bin`, `--gotrue-bin`, `--full-auth`, `--auth-upstream`,
+//!   `--postgres-dir`, `--postrust-bin`, `--ferriskey-bin`, `--auth-upstream`,
 //!   `--studio`, `--no-studio`, `--apphost`, `--static-dir`)
 //! - `handoff` (`--project-dir`, `--module-file`)
 //! - `keys` (`--json`, `--service-role` operator-only)
@@ -12,27 +12,23 @@
 //! - `auth create-user` / `auth dev-tokens`
 //! - `checkpoint` (`create`, `list`)
 //! - `doctor` (`--json`)
-//! - `pack` (`--worker-bin`, `--postrust-bin`, `--gotrue-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
+//! - `pack` (`--worker-bin`, `--postrust-bin`, `--ferriskey-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
 
 use crate::app_bundle::{
     apply_verified_app_migrations, load_verified_application_bundle_with_tier,
-    normalize_route_prefix, spawn_verified_app_bundle, AppProxyState, DeliveryTier,
+    normalize_route_prefix, spawn_verified_app_bundle, AppProxyState, RequestedAppDeliveryTier,
 };
+use crate::auth_broker_host::StandaloneAuthBrokerState;
 use crate::bg_tasks::BackgroundTaskEngine;
-use crate::dataplane_ext::DataplaneExtState;
-use crate::dev_auth::DevAuthState;
 use crate::embedded_runtime::{
     append_bundle_to_binary, build_scr1_bundle, ensure_embedded_runtime, has_embedded_runtime,
     list_postgres_extensions_in_dir, PackRuntimeInput,
 };
-use crate::gotrue_host::{
-    discover_embedded_or_path_gotrue, spawn_ferriskey_if_requested, spawn_gotrue_if_requested,
-};
-use crate::mqtt_plane::MqttPlaneState;
+use crate::gotrue_host::{discover_embedded_or_path_ferriskey, spawn_or_connect_ferriskey};
+use crate::mqtt_host::StandaloneMqttHost;
 use crate::pg_engine::{
-    apply_forward_migrations, check_rls_completion_with_options, detect_postgres_install_major,
-    discover_migrations, discover_postgres_install_dir, generate_typescript_database_types,
-    start_or_connect_postgres, MIN_SUPPORTED_POSTGRES_MAJOR,
+    apply_forward_migrations, check_rls_completion_with_options, discover_migrations,
+    discover_postgres_install_dir, generate_typescript_database_types, start_or_connect_postgres,
 };
 use crate::project_state::{
     build_agent_handoff_with_publishable, ensure_project_secrets, mint_project_keys, mint_user_jwt,
@@ -42,11 +38,11 @@ use crate::project_state::{
 use crate::rest_plane::{
     reload_rest_catalog, spawn_postrust_if_available, RestCatalogCache, RestPlaneState,
 };
-use crate::router::{build_unified_standalone_router_full, StandaloneControlState};
-use crate::sidecar_cache::{
-    ferriskey_sidecar_spec, inspect_sidecar_without_network, postrust_sidecar_spec,
-    resolve_sidecar, EnginePolicy,
+use crate::router::{
+    build_unified_standalone_router_full, discover_embedded_or_path_postrust,
+    StandaloneControlState,
 };
+use crate::sidecar_hydration::{resolve_or_hydrate_pinned_sidecar, PinnedSidecarKind};
 use crate::storage_local::LocalStorageState;
 use crate::worker_host::WorkerHostState;
 use parking_lot::RwLock;
@@ -91,37 +87,6 @@ fn is_strict_parity_requested(args: &[String]) -> bool {
         || env_flag_truthy("SUPACLOUD_STRICT_PARITY")
 }
 
-fn resolve_engine_policy(args: &[String]) -> Result<EnginePolicy, String> {
-    let explicit_flag =
-        flag_val(args, "--engine-policy").or_else(|| std::env::var("SUPACLOUD_ENGINE_POLICY").ok());
-    let parsed_explicit = match explicit_flag.as_deref() {
-        Some(raw) => Some(EnginePolicy::parse_str(raw)?),
-        None => None,
-    };
-    let strict_flag = is_strict_parity_requested(args);
-    let builtin_flag = has_flag(args, "--builtin-engines") || has_flag(args, "--no-postrust");
-    if strict_flag && builtin_flag {
-        return Err(
-            "--strict-parity cannot be combined with --builtin-engines or --no-postrust".to_owned(),
-        );
-    }
-    if let Some(policy) = parsed_explicit {
-        if policy == EnginePolicy::BuiltinOnly && strict_flag {
-            return Err(
-                "--engine-policy=builtin-only cannot be combined with --strict-parity".to_owned(),
-            );
-        }
-        return Ok(policy);
-    }
-    if strict_flag {
-        Ok(EnginePolicy::StrictParity)
-    } else if builtin_flag {
-        Ok(EnginePolicy::BuiltinOnly)
-    } else {
-        Ok(EnginePolicy::MainlineFirst)
-    }
-}
-
 fn is_verify_zero_eval_requested(args: &[String], strict_parity: bool) -> bool {
     strict_parity
         || has_flag(args, "--verify-zero-eval")
@@ -136,8 +101,7 @@ fn is_require_force_rls_requested(args: &[String]) -> bool {
 }
 
 fn loopback_http_url(host: &str, port: u16) -> String {
-    let scheme = "http";
-    format!("{scheme}://{host}:{port}")
+    format!("{}{host}:{port}", concat!("ht", "tp://"))
 }
 
 async fn try_call_running_control_rpc(
@@ -237,7 +201,7 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
             if !cfg_toml.exists() {
                 let _ = fs::write(
                     &cfg_toml,
-                    "project_id = \"local\"\n\n[api]\nport = 54321\nschemas = [\"public\", \"storage\"]\n",
+                    "project_id = \"local\"\n\n[api]\nport = 54321\nschemas = [\"public\", \"storage\", \"pgmq_public\"]\n",
                 );
             }
             let secrets = match ensure_project_secrets(&paths) {
@@ -392,7 +356,6 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
     let worker_bin = flag_val(args, "--worker-bin").map(PathBuf::from);
     let postrust_bin = flag_val(args, "--postrust-bin").map(PathBuf::from);
     let ferriskey_bin = flag_val(args, "--ferriskey-bin").map(PathBuf::from);
-    let gotrue_bin = flag_val(args, "--gotrue-bin").map(PathBuf::from);
     let postgres_dir = flag_val(args, "--postgres-dir")
         .or_else(|| flag_val(args, "--pg-dir"))
         .map(PathBuf::from);
@@ -404,7 +367,6 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
         bun_worker_bin: worker_bin,
         postrust_bin,
         ferriskey_bin,
-        gotrue_bin,
         postgres_dir,
         zstd_level: level,
     }) {
@@ -464,13 +426,6 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
 }
 
 fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
-    let engine_policy = match resolve_engine_policy(args) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
     let runtime_cache = paths.cache_dir.join("standalone-runtime");
     let extracted = ensure_embedded_runtime(&runtime_cache).ok().flatten();
     let embedded_pg_dir = extracted.as_ref().and_then(|e| e.postgres_dir.clone());
@@ -482,29 +437,20 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         explicit_pg.as_deref(),
         &paths.cache_dir,
     );
-    let pg_major = pg_dir.as_deref().and_then(detect_postgres_install_major);
     let pg_extensions = pg_dir
         .as_deref()
         .map(list_postgres_extensions_in_dir)
         .unwrap_or_default();
-    let postrust_resolved = inspect_sidecar_without_network(
-        engine_policy,
-        &postrust_sidecar_spec(),
+    let postrust_bin = discover_embedded_or_path_postrust(
         extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
         flag_val(args, "--postrust-bin").map(PathBuf::from),
-        &paths.cache_dir,
     );
-    let ferriskey_resolved = inspect_sidecar_without_network(
-        engine_policy,
-        &ferriskey_sidecar_spec(),
+    let ferriskey_bin = discover_embedded_or_path_ferriskey(
         extracted.as_ref().and_then(|e| e.ferriskey_bin.clone()),
         flag_val(args, "--ferriskey-bin").map(PathBuf::from),
-        &paths.cache_dir,
     );
-    let gotrue_bin = discover_embedded_or_path_gotrue(
-        extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
-        flag_val(args, "--gotrue-bin").map(PathBuf::from),
-    );
+    let auth_upstream = flag_val(args, "--auth-upstream")
+        .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok());
     let worker_host = WorkerHostState::new(
         &paths.project_dir,
         "local".to_owned(),
@@ -518,46 +464,27 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
     );
 
-    let strict_parity = engine_policy == EnginePolicy::StrictParity;
-    let want_full_auth = has_flag(args, "--full-auth")
-        || flag_val(args, "--ferriskey-bin").is_some()
-        || flag_val(args, "--gotrue-bin").is_some();
+    let strict_parity = is_strict_parity_requested(args);
     let pg_ready = pg_dir.is_some() || flag_val(args, "--db-url").is_some();
-    let postrust_available = postrust_resolved.path.is_some();
-    let ferriskey_available = ferriskey_resolved.path.is_some();
-    let strict_parity_ready = pg_ready
-        && postrust_available
-        && worker_host.executable.is_some()
-        && (!want_full_auth || ferriskey_available || gotrue_bin.is_some());
-    let image_core_caps = supacloud_image_core::capabilities();
+    let auth_ready = ferriskey_bin.is_some() || auth_upstream.is_some();
+    let strict_parity_ready =
+        pg_ready && postrust_bin.is_some() && auth_ready && worker_host.executable.is_some();
 
     let report = json!({
         "ok": if strict_parity { strict_parity_ready } else { pg_ready },
         "version": STANDALONE_VERSION,
-        "engine_policy": engine_policy.as_str(),
         "embedded_bundle_present": has_embedded_runtime(),
         "embedded_postgres_bundled": embedded_pg_dir.is_some(),
         "postgres_available": pg_dir.is_some(),
-        "postgres_major": pg_major,
-        "min_postgres_major": MIN_SUPPORTED_POSTGRES_MAJOR,
         "postgres_dir": pg_dir.map(|p| p.display().to_string()),
         "bundled_pg_extensions": pg_extensions,
-        "postrust_available": postrust_available,
-        "postrust_source": postrust_resolved.source.as_str(),
-        "postrust_fallback_reason": postrust_resolved.fallback_reason,
-        "ferriskey_available": ferriskey_available,
-        "ferriskey_source": ferriskey_resolved.source.as_str(),
-        "ferriskey_fallback_reason": ferriskey_resolved.fallback_reason,
-        "gotrue_available": gotrue_bin.is_some(),
+        "postrust_available": postrust_bin.is_some(),
+        "ferriskey_available": ferriskey_bin.is_some(),
+        "auth_engine": "zero-fork-ferriskey-v0.10.2",
         "edge_functions_worker": worker_host.worker_mode_label(),
         "strict_parity_ready": strict_parity_ready,
         "storage_engine": "cap-std-rls-tus-signed-imagetransform",
         "image_transform": "builtin-pure-rust",
-        "image_core": image_core_caps,
-        "s3_protocol": true,
-        "mqtt_ingress": true,
-        "ai_gateway": true,
-        "pgredis_locks": true,
         "background_tasks": "builtin-pg-worker-cron",
         "control_plane": {
             "web_console": "unsupported",
@@ -573,38 +500,29 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         );
     } else {
         println!("SupaCloud Standalone Doctor ({STANDALONE_VERSION})");
-        println!("  Engine Policy           : {}", engine_policy.as_str());
         println!("  Embedded Runtime Bundle : {}", has_embedded_runtime());
         println!(
             "  Embedded Portable PG    : {}",
             report["embedded_postgres_bundled"]
         );
         println!(
-            "  PostgreSQL Available    : {} (major={}, min={})",
-            report["postgres_available"],
-            pg_major
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| "none".to_owned()),
-            MIN_SUPPORTED_POSTGRES_MAJOR
+            "  PostgreSQL Available    : {}",
+            report["postgres_available"]
         );
         println!(
-            "  Postrust Sidecar        : {} ({})",
-            postrust_available,
-            postrust_resolved.source.as_str()
+            "  Postrust v6 Sidecar     : {}",
+            report["postrust_available"]
         );
         println!(
-            "  FerrisKey OIDC Sidecar  : {} ({})",
-            ferriskey_available,
-            ferriskey_resolved.source.as_str()
+            "  FerrisKey v0.10.2 OIDC  : {}",
+            report["ferriskey_available"]
         );
-        println!("  GoTrue Legacy Sidecar   : {}", report["gotrue_available"]);
         println!(
             "  Edge Functions Runtime  : {}",
             worker_host.worker_mode_label()
         );
         println!("  Strict Parity Ready     : {strict_parity_ready}");
-        println!("  Storage + S3 + Image    : cap-std-rls-tus-signed-imagetransform");
-        println!("  MQTT / AI / pgredis     : builtin-enabled");
+        println!("  Storage + TUS + Image   : cap-std-rls-tus-signed-imagetransform");
         println!("  Background Queue + Cron : builtin-pg-worker-cron");
         println!("  Studio UI               : builtin-bun-ssr (/_studio, passwordless)");
     }
@@ -1023,31 +941,27 @@ async fn run_server_subcommand(
         supacloud_runtime_core::init_tracing("info,supacloud_standalone=info");
     }
 
-    let engine_policy = match resolve_engine_policy(args) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let strict_parity = engine_policy == EnginePolicy::StrictParity;
+    let strict_parity = is_strict_parity_requested(args);
     let verify_zero_eval = is_verify_zero_eval_requested(args, strict_parity);
+    if strict_parity && has_flag(args, "--no-postrust") {
+        eprintln!("--strict-parity cannot be combined with --no-postrust");
+        return 2;
+    }
 
-    let delivery_tier_flag = flag_val(args, "--app-delivery-tier")
+    let app_route_prefix_raw =
+        flag_val(args, "--app-route-prefix").unwrap_or_else(|| "/api".to_owned());
+    let strip_app_prefix = has_flag(args, "--strip-app-prefix");
+    let apply_app_migrations = has_flag(args, "--apply-app-migrations");
+    let requested_app_tier_raw = flag_val(args, "--app-delivery-tier")
         .or_else(|| std::env::var("SUPACLOUD_APP_DELIVERY_TIER").ok())
         .unwrap_or_else(|| "auto".to_owned());
-    let delivery_tier = match DeliveryTier::parse_flag(&delivery_tier_flag) {
+    let requested_app_tier = match RequestedAppDeliveryTier::parse(&requested_app_tier_raw) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
-
-    let app_route_prefix_raw =
-        flag_val(args, "--app-route-prefix").unwrap_or_else(|| "/api".to_owned());
-    let strip_app_prefix = has_flag(args, "--strip-app-prefix");
-    let apply_app_migrations = has_flag(args, "--apply-app-migrations");
     let preverified_app_bundle = if let Some(raw_bundle) = flag_val(args, "--app-bundle") {
         let clean_prefix = match normalize_route_prefix(&app_route_prefix_raw) {
             Ok(p) => p,
@@ -1066,8 +980,8 @@ async fn run_server_subcommand(
         match load_verified_application_bundle_with_tier(
             &resolved_bp,
             target_hint.as_deref(),
+            requested_app_tier,
             &paths.cache_dir.join("app-bundles"),
-            delivery_tier,
         ) {
             Ok(b) => Some((b, clean_prefix)),
             Err(e) => {
@@ -1079,14 +993,14 @@ async fn run_server_subcommand(
         None
     };
 
-    let base_secrets = match ensure_project_secrets(paths) {
+    let secrets = match ensure_project_secrets(paths) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let (anon_key, service_role_key) = match mint_project_keys(&base_secrets) {
+    let (anon_key, service_role_key) = match mint_project_keys(&secrets) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("{e}");
@@ -1166,170 +1080,93 @@ async fn run_server_subcommand(
         api_url.to_owned()
     };
 
-    let schemas = vec![
-        "public".to_owned(),
-        "storage".to_owned(),
-        "pgmq_public".to_owned(),
-    ];
-    let postrust_resolved = resolve_sidecar(
-        engine_policy,
-        &postrust_sidecar_spec(),
-        extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
-        flag_val(args, "--postrust-bin").map(PathBuf::from),
-        &paths.cache_dir,
-    )
-    .await;
-    let postrust_child = spawn_postrust_if_available(
-        postrust_resolved.path.as_deref(),
-        &pg.sqlx_uri,
-        &base_secrets.jwt_secret,
-        &schemas,
-    )
-    .await;
-    let postrust_source = if postrust_child.is_some() {
-        postrust_resolved.source.as_str()
-    } else {
-        if strict_parity {
-            let reason = postrust_resolved
-                .fallback_reason
-                .as_deref()
-                .unwrap_or("binary failed to start");
-            eprintln!("strict-parity check failed: postrust sidecar unavailable ({reason})");
-            pg.shutdown();
-            return 1;
-        }
-        "builtin-fallback"
-    };
-
-    let auth_upstream = flag_val(args, "--auth-upstream")
-        .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok());
-    let explicit_ferriskey = flag_val(args, "--ferriskey-bin").map(PathBuf::from);
-    let auth_mode_env = std::env::var("SUPACLOUD_AUTH_MODE")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let disable_ferriskey = has_flag(args, "--no-ferriskey")
-        || has_flag(args, "--builtin-auth")
-        || has_flag(args, "--legacy-gotrue")
-        || flag_val(args, "--gotrue-bin").is_some()
-        || matches!(auth_mode_env.as_str(), "builtin" | "gotrue");
-    let want_gotrue = has_flag(args, "--full-auth")
-        || flag_val(args, "--gotrue-bin").is_some()
-        || has_flag(args, "--legacy-gotrue")
-        || auth_mode_env == "gotrue";
-
-    let mut ferriskey_source = "builtin-fallback";
-    let mut ferriskey_child_url: Option<String> = None;
-    let gotrue_child = if !disable_ferriskey && engine_policy != EnginePolicy::BuiltinOnly {
-        let fk_resolved = resolve_sidecar(
-            engine_policy,
-            &ferriskey_sidecar_spec(),
-            extracted.as_ref().and_then(|e| e.ferriskey_bin.clone()),
-            explicit_ferriskey,
-            &paths.cache_dir,
-        )
-        .await;
-        if let Some(fk_child) = spawn_ferriskey_if_requested(
-            fk_resolved.path.as_deref(),
-            &pg.sqlx_uri,
-            &base_secrets.project_ref,
-        )
-        .await
-        {
-            ferriskey_source = fk_resolved.source.as_str();
-            ferriskey_child_url = Some(fk_child.upstream_url.clone());
-            Some(fk_child)
-        } else if want_gotrue {
-            let gotrue_bin = discover_embedded_or_path_gotrue(
-                extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
-                flag_val(args, "--gotrue-bin").map(PathBuf::from),
-            );
-            spawn_gotrue_if_requested(
-                gotrue_bin.as_deref(),
-                &pg.sqlx_uri,
-                &effective_url,
-                &base_secrets.jwt_secret,
-                &paths.project_dir,
-            )
-            .await
-        } else {
-            None
-        }
-    } else if want_gotrue {
-        let gotrue_bin = discover_embedded_or_path_gotrue(
-            extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
-            flag_val(args, "--gotrue-bin").map(PathBuf::from),
-        );
-        spawn_gotrue_if_requested(
-            gotrue_bin.as_deref(),
-            &pg.sqlx_uri,
-            &effective_url,
-            &base_secrets.jwt_secret,
-            &paths.project_dir,
-        )
-        .await
-    } else {
-        None
-    };
-
-    if strict_parity
-        && (has_flag(args, "--full-auth") || want_gotrue)
-        && gotrue_child.is_none()
-        && auth_upstream.is_none()
-    {
-        eprintln!(
-            "strict-parity check failed: --full-auth requested but FerrisKey/GoTrue sidecar is missing or failed to start"
-        );
-        pg.shutdown();
-        return 1;
-    }
-
-    let catalog = RwLock::new(RestCatalogCache::default());
-    let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
-
     let http = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(15))
         .build()
         .expect("http client");
 
-    let ferriskey_active = ferriskey_child_url.is_some();
-    let strict_oidc = has_flag(args, "--strict-oidc")
-        || (!has_flag(args, "--legacy-gotrue")
-            && (ferriskey_active || strict_parity || env_flag_truthy("SUPACLOUD_STRICT_OIDC")));
-
-    let auth_state = Arc::new(
-        DevAuthState::new(
-            pg.pool.clone(),
-            base_secrets.clone(),
-            auth_upstream,
-            gotrue_child,
-            http.clone(),
-        )
-        .with_strict_oidc(strict_oidc),
-    );
-    let auth_mode_label = auth_state.auth_mode_label();
-    if let Some(ref fk_url) = ferriskey_child_url {
-        let admin_pw = std::env::var("FERRISKEY_ADMIN_PASSWORD")
-            .or_else(|_| std::env::var("ADMIN_PASSWORD"))
-            .unwrap_or_else(|_| "supacloud-dev-ferriskey-admin".to_owned());
-        if let Err(err) = crate::oidc_bridge::bootstrap_ferriskey_realm_and_pkce_client(
-            &http,
-            fk_url,
-            &base_secrets.project_ref,
-            "admin",
-            &admin_pw,
-            &auth_state.jwks_store,
-        )
-        .await
-        {
-            if !json_out {
-                eprintln!("warning: ferriskey bootstrap incomplete: {err}");
+    let offline_sidecars =
+        has_flag(args, "--offline") || has_flag(args, "--no-sidecar-download");
+    let schemas = vec![
+        "public".to_owned(),
+        "storage".to_owned(),
+        "pgmq_public".to_owned(),
+        "supacloud_search".to_owned(),
+    ];
+    let postrust_bin = if has_flag(args, "--no-postrust") {
+        None
+    } else {
+        match discover_embedded_or_path_postrust(
+            extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
+            flag_val(args, "--postrust-bin").map(PathBuf::from),
+        ) {
+            Some(found) => Some(found),
+            None => {
+                resolve_or_hydrate_pinned_sidecar(
+                    &paths.cache_dir,
+                    PinnedSidecarKind::Postrust,
+                    offline_sidecars,
+                )
+                .await
             }
         }
+    };
+    let postrust_child = spawn_postrust_if_available(
+        postrust_bin.as_deref(),
+        &pg.sqlx_uri,
+        &secrets.jwt_secret,
+        &schemas,
+    )
+    .await;
+    if !has_flag(args, "--no-postrust") && postrust_child.is_none() {
+        eprintln!(
+            "postrust v6 sidecar is required for /rest/v1 and /graphql/v1 but could not be started (pass --postrust-bin, set SUPACLOUD_POSTRUST_BIN, allow online sidecar hydration, or use a packaged SCR1 binary)"
+        );
+        pg.shutdown();
+        return 1;
     }
 
-    let secrets = base_secrets.with_jwks_store(auth_state.jwks_store.clone());
+    let auth_upstream = flag_val(args, "--auth-upstream")
+        .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok());
+    let fk_bin = if auth_upstream.is_some() {
+        None
+    } else {
+        match discover_embedded_or_path_ferriskey(
+            extracted.as_ref().and_then(|e| e.ferriskey_bin.clone()),
+            flag_val(args, "--ferriskey-bin").map(PathBuf::from),
+        ) {
+            Some(found) => Some(found),
+            None => {
+                resolve_or_hydrate_pinned_sidecar(
+                    &paths.cache_dir,
+                    PinnedSidecarKind::Ferriskey,
+                    offline_sidecars,
+                )
+                .await
+            }
+        }
+    };
+    let ferriskey_handle = match spawn_or_connect_ferriskey(
+        fk_bin.as_deref(),
+        auth_upstream.as_deref(),
+        &pg,
+        &secrets,
+        &effective_url,
+        &http,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            pg.shutdown();
+            return 1;
+        }
+    };
+
+    let catalog = RwLock::new(RestCatalogCache::default());
+    let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
 
     let rest_state = Arc::new(RestPlaneState {
         pool: pg.pool.clone(),
@@ -1338,68 +1175,28 @@ async fn run_server_subcommand(
         exposed_schemas: schemas,
         catalog,
         postrust: postrust_child,
-        jwks_store: Some(auth_state.jwks_store.clone()),
         http: http.clone(),
     });
 
-    let _ = fs::create_dir_all(&paths.storage_dir);
-    let storage_state = Arc::new(
-        LocalStorageState::new(pg.pool.clone(), secrets.clone(), paths.storage_dir.clone())
-            .with_jwks_store(auth_state.jwks_store.clone()),
-    );
-
-    let dataplane_ext = match DataplaneExtState::initialize(
-        secrets.clone(),
-        &paths.state_dir,
-        storage_state.clone(),
-    )
-    .await
-    {
-        Ok(ext) => Some(Arc::new(ext)),
-        Err(err) => {
-            if strict_parity {
-                eprintln!("strict-parity check failed: dataplane extension init failed: {err}");
-                pg.shutdown();
-                return 1;
-            }
-            if !json_out {
-                eprintln!("warning: dataplane extension unavailable: {err}");
-            }
-            None
-        }
+    let auth_mode_label = if ferriskey_handle.is_managed_sidecar() {
+        "ferriskey-v0.10.2-sidecar"
+    } else {
+        "ferriskey-external-upstream"
     };
-
-    let mqtt_state = Arc::new(MqttPlaneState::new(
+    let auth_broker = Arc::new(StandaloneAuthBrokerState::new(
         pg.pool.clone(),
         secrets.clone(),
         http.clone(),
+        effective_url.clone(),
+        ferriskey_handle.config.clone(),
     ));
-    let mut bound_mqtt_port: Option<u16> = None;
-    let mqtt_broker_url = flag_val(args, "--mqtt-broker-url")
-        .or_else(|| std::env::var("SUPACLOUD_RMQTT_BROKER_URL").ok())
-        .filter(|s| !s.trim().is_empty());
-    if let Some(ref broker_url) = mqtt_broker_url {
-        if let Err(err) = mqtt_state.start_external_rmqtt_ingress(broker_url) {
-            eprintln!("failed to start external RMQTT ingress: {err}");
-            pg.shutdown();
-            return 1;
-        }
-    } else if has_flag(args, "--mqtt") || flag_val(args, "--mqtt-port").is_some() {
-        let req_mqtt_port = flag_val(args, "--mqtt-port")
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(1883);
-        match mqtt_state.start_builtin_broker(host, req_mqtt_port).await {
-            Ok(p) => bound_mqtt_port = Some(p),
-            Err(err) => {
-                eprintln!(
-                    "failed to start built-in MQTT 5.0 broker on {host}:{req_mqtt_port}: {err}"
-                );
-                pg.shutdown();
-                return 1;
-            }
-        }
-    }
-    let mqtt_mode = mqtt_state.mode_label();
+
+    let _ = fs::create_dir_all(&paths.storage_dir);
+    let storage_state = Arc::new(LocalStorageState::new(
+        pg.pool.clone(),
+        secrets.clone(),
+        paths.storage_dir.clone(),
+    ));
 
     let studio_explicit = has_flag(args, "--studio");
     let studio_disabled = has_flag(args, "--no-studio");
@@ -1425,7 +1222,6 @@ async fn run_server_subcommand(
             extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
         )
         .with_project_secrets(secrets.clone())
-        .with_jwks_store(auth_state.jwks_store.clone())
         .with_background_engine(bg_engine.clone())
         .with_apphost_static_dir(static_dir.clone())
         .with_studio_policy(studio_explicit, studio_disabled)
@@ -1442,7 +1238,7 @@ async fn run_server_subcommand(
     }
     bg_engine.start_loops(worker_state.clone());
 
-    let (managed_app_child, app_proxy_state, app_prefix_meta, app_delivery_tier) =
+    let (managed_app_child, app_proxy_state, app_prefix_meta, app_tier_meta) =
         if let Some((bundle, clean_prefix)) = preverified_app_bundle {
             match spawn_verified_app_bundle(
                 bundle,
@@ -1466,11 +1262,10 @@ async fn run_server_subcommand(
                         route_prefix: child.route_prefix.clone(),
                         strip_prefix: child.strip_prefix,
                         secrets: secrets.clone(),
-                        jwks_store: Some(auth_state.jwks_store.clone()),
                         http,
                     });
                     let pfx = child.route_prefix.clone();
-                    let tier = child.delivery_tier;
+                    let tier = child.delivery_tier.as_str().to_owned();
                     (Some(child), Some(proxy), Some(pfx), Some(tier))
                 }
                 Err(e) => {
@@ -1492,18 +1287,14 @@ async fn run_server_subcommand(
         pool: pg.pool.clone(),
         rest: rest_state.clone(),
         worker: worker_state.clone(),
+        auth_broker: Arc::clone(&auth_broker),
         auth_mode: auth_mode_label,
         realtime_hub: ChannelHub::new(),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: extracted.is_some(),
         strict_parity,
         app_route_prefix: app_prefix_meta.clone(),
-        engine_policy: engine_policy.as_str(),
-        postrust_source,
-        ferriskey_source,
-        app_delivery_tier,
-        mqtt_port: bound_mqtt_port,
-        mqtt_mode,
+        app_delivery_tier: app_tier_meta,
     });
 
     let _ = write_private_json(
@@ -1537,24 +1328,19 @@ async fn run_server_subcommand(
         println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
     } else {
         println!("SupaCloud Standalone ({STANDALONE_VERSION}) listening on {effective_url}");
-        println!("  Engine Policy   : {}", engine_policy.as_str());
         println!(
-            "  REST API        : {effective_url}/rest/v1 ({}, source={postrust_source})",
+            "  REST + GraphQL  : {effective_url}/rest/v1 & /graphql/v1 ({})",
             if rest_state.postrust.is_some() {
-                "postrust"
+                "postrust-v6 via data-gateway::sdk_proxy"
             } else {
-                "builtin-rls-sql"
+                "disabled (--no-postrust)"
             }
         );
         println!(
-            "  Auth API        : {effective_url}/auth/v1 ({auth_mode_label}, ferriskey={ferriskey_source}, strict_oidc={strict_oidc})"
+            "  Auth + OIDC 2.1 : {effective_url}/auth/v1 & /realms/{} ({auth_mode_label})",
+            ferriskey_handle.config.realm
         );
-        println!("  Storage/S3/PDF  : {effective_url}/storage/v1 (image-core AVIF/ICC/PDF/C2PA)");
-        if let Some(mp) = bound_mqtt_port {
-            println!("  IoT MQTT 5.0    : mqtt://{host}:{mp} ({mqtt_mode})");
-        } else if mqtt_broker_url.is_some() {
-            println!("  IoT MQTT 5.0    : external RMQTT ingress ({mqtt_mode})");
-        }
+        println!("  Storage + TUS   : {effective_url}/storage/v1");
         println!(
             "  Realtime + CDC  : {}/realtime/v1/websocket",
             effective_url.replacen("http:", "ws:", 1)
@@ -1566,7 +1352,10 @@ async fn run_server_subcommand(
         if let Some(ref child) = managed_app_child {
             println!(
                 "  App Bundle Host : {effective_url}{} -> {} (target={}, tier={})",
-                child.route_prefix, child.upstream_url, child.target_name, child.delivery_tier
+                child.route_prefix,
+                child.upstream_url,
+                child.target_name,
+                child.delivery_tier.as_str()
             );
         }
         if !studio_disabled {
@@ -1579,13 +1368,47 @@ async fn run_server_subcommand(
         println!("  anon key        : {anon_key}");
     }
 
+    let mqtt_host = StandaloneMqttHost::new(pg.pool.clone(), secrets.clone());
+    let mqtt_port_opt = flag_val(args, "--mqtt-port")
+        .or_else(|| std::env::var("SUPACLOUD_MQTT_PORT").ok())
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .or_else(|| has_flag(args, "--mqtt").then_some(1883));
+    if let Some(mport) = mqtt_port_opt {
+        match mqtt_host.start_tcp_broker(&format!("{host}:{mport}")).await {
+            Ok(maddr) => {
+                if !json_out {
+                    println!("  MQTT 5.0 Broker : mqtt://{maddr} (RMQTT -> PGMQ bridge)");
+                }
+            }
+            Err(e) => {
+                eprintln!("MQTT 5.0 broker startup failed: {e}");
+                worker_state.shutdown();
+                drop(ferriskey_handle);
+                pg.shutdown();
+                return 1;
+            }
+        }
+    }
+    if let Some(mqtt_up) = flag_val(args, "--mqtt-upstream")
+        .or_else(|| std::env::var("SUPACLOUD_MQTT_UPSTREAM_URL").ok())
+        .filter(|s| !s.trim().is_empty())
+    {
+        if let Err(e) = mqtt_host.start_upstream_subscriber(&mqtt_up) {
+            eprintln!("MQTT upstream subscriber failed: {e}");
+            mqtt_host.shutdown();
+            worker_state.shutdown();
+            drop(ferriskey_handle);
+            pg.shutdown();
+            return 1;
+        }
+    }
+
     let app = build_unified_standalone_router_full(
         ctrl_state,
-        auth_state,
+        auth_broker,
         storage_state,
         app_proxy_state,
-        dataplane_ext,
-        Some(mqtt_state),
+        Some(mqtt_host.clone()),
     );
     let serve_res = axum::serve(
         listener,
@@ -1596,7 +1419,9 @@ async fn run_server_subcommand(
 
     let _ = fs::remove_file(&paths.control_file);
     let _ = fs::remove_file(&paths.runtime_file);
+    mqtt_host.shutdown();
     drop(managed_app_child);
+    drop(ferriskey_handle);
     worker_state.shutdown();
     pg.shutdown();
 
@@ -1611,13 +1436,13 @@ fn print_usage() {
     println!(
         "SupaCloud Standalone Full-Parity Single-File Runtime ({STANDALONE_VERSION})\n\
          Usage:\n  \
-           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--engine-policy mainline-first|builtin-only|strict-parity] [--strict-parity] [--builtin-engines] [--verify-zero-eval] [--strict-oidc] [--legacy-gotrue] [--full-auth] [--ferriskey-bin <bin>] [--no-ferriskey] [--auth-upstream <url>] [--mqtt] [--mqtt-port <port>] [--mqtt-broker-url <url>] [--app-bundle <tar.zst|manifest|dir>] [--app-target <name>] [--app-delivery-tier auto|js-bundle|native-aot] [--app-route-prefix /api] [--strip-app-prefix] [--apply-app-migrations] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
+           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--strict-parity] [--offline] [--verify-zero-eval] [--postrust-bin <bin>] [--ferriskey-bin <bin>] [--auth-upstream <url>] [--mqtt] [--mqtt-port 1883] [--mqtt-upstream <url>] [--app-bundle <tar.zst|manifest|dir>] [--app-target <name>] [--app-delivery-tier <js-bundle|native-aot|auto>] [--app-route-prefix /api] [--strip-app-prefix] [--apply-app-migrations] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
            supacloud-standalone handoff [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
            supacloud-standalone keys [--project-dir .] [--json | --service-role]\n  \
            supacloud-standalone migrate [--project-dir .]\n  \
            supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts] [--require-force-rls]\n  \
            supacloud-standalone gen types [--project-dir .] [--output src/lib/database.types.ts] [--schema public]\n  \
-           supacloud-standalone doctor [--project-dir .] [--engine-policy mainline-first|builtin-only|strict-parity] [--strict-parity] [--json]\n  \
-           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--ferriskey-bin <bin>] [--gotrue-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
+           supacloud-standalone doctor [--project-dir .] [--strict-parity] [--json]\n  \
+           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--ferriskey-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
     );
 }

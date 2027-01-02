@@ -74,9 +74,215 @@ impl DomesticOidcProviderKind {
     }
 }
 
+pub const INTERNAL_BROKER_IDP_ALIAS: &str = "supacloud_broker";
+
 pub fn is_oidc_bridge_subpath(subpath: &str) -> bool {
     let trimmed = subpath.trim_start_matches('/');
-    trimmed == "bridge/oidc" || trimmed.starts_with("bridge/oidc/")
+    trimmed == "bridge/oidc"
+        || trimmed.starts_with("bridge/oidc/")
+        || trimmed == "bridge/internal"
+        || trimmed.starts_with("bridge/internal/")
+}
+
+pub fn internal_broker_issuer(public_auth_base_url: &str) -> String {
+    format!(
+        "{}/bridge/internal",
+        public_auth_base_url.trim_end_matches('/')
+    )
+}
+
+/// Builds the `POST /realms/{realm}/identity-providers` payload for the internal
+/// ES256-signed SupaCloud Broker Identity Provider (`supacloud_broker`) so SMS OTP and
+/// WeChat Mini-Program sessions mint genuine upstream FerrisKey tokens via Abyss without
+/// touching user passwords.
+pub fn build_internal_broker_idp_payload(
+    public_auth_base_url: &str,
+    bridge_client_id: &str,
+    bridge_client_secret: &str,
+) -> Value {
+    let issuer = internal_broker_issuer(public_auth_base_url);
+    json!({
+        "alias": INTERNAL_BROKER_IDP_ALIAS,
+        "provider_id": "oidc",
+        "display_name": "SupaCloud Verified Broker",
+        "enabled": true,
+        "trust_email": true,
+        "link_only": false,
+        "first_broker_login_flow_alias": "first broker login",
+        "config": {
+            "client_id": bridge_client_id,
+            "client_secret": bridge_client_secret,
+            "issuer": issuer,
+            "authorization_url": format!("{issuer}/authorize"),
+            "token_url": format!("{issuer}/token"),
+            "userinfo_url": format!("{issuer}/userinfo"),
+            "jwks_url": format!("{issuer}/jwks.json"),
+            "scopes": ["openid", "profile", "email"],
+            "default_scopes": "openid profile email",
+            "use_pkce": false
+        }
+    })
+}
+
+/// Mints an ephemeral one-time ES256-backed OIDC authorization code for a broker-verified
+/// user (`sms_otp` or `wechat_miniprogram`), bound to FerrisKey Abyss's `nonce`.
+pub fn mint_internal_broker_assertion_code(
+    sub: &str,
+    email: &str,
+    nickname: Option<String>,
+    provider: &'static str,
+    nonce: Option<String>,
+) -> String {
+    let code = format!("bc_{}", Uuid::new_v4().simple());
+    ISSUED_BRIDGE_CODES.insert(
+        code.clone(),
+        ExchangedBridgeIdentity {
+            sub: sub.to_owned(),
+            email: email.to_owned(),
+            nickname,
+            avatar_url: None,
+            openid: sub.to_owned(),
+            unionid: None,
+            provider,
+            nonce,
+        },
+    );
+    code
+}
+
+/// Serves `/auth/v1/bridge/internal/{.well-known/openid-configuration,jwks.json,authorize,token,userinfo,done}`
+/// for unmodified upstream FerrisKey `v0.10.2` Abyss token & JWKS verification.
+pub async fn handle_internal_broker_oidc_request(
+    public_auth_base_url: &str,
+    bridge_client_id: &str,
+    method: Method,
+    action_tail: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    let issuer = internal_broker_issuer(public_auth_base_url);
+    let clean_tail = action_tail.trim_matches('/');
+    match (method, clean_tail) {
+        (Method::GET, ".well-known/openid-configuration") => Json(json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "userinfo_endpoint": format!("{issuer}/userinfo"),
+            "jwks_uri": format!("{issuer}/jwks.json"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["ES256"],
+            "scopes_supported": ["openid", "profile", "email"],
+            "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"]
+        }))
+        .into_response(),
+        (Method::GET, "jwks.json") => {
+            let key = &*BRIDGE_SIGNING_KEY;
+            Json(json!({
+                "keys": [{
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "alg": "ES256",
+                    "use": "sig",
+                    "kid": key.kid,
+                    "x": key.x,
+                    "y": key.y
+                }]
+            }))
+            .into_response()
+        }
+        (Method::GET, "done") => Json(json!({ "ok": true })).into_response(),
+        (Method::POST, "token") => {
+            let params: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            let Some(code) = params.get("code") else {
+                return bridge_error(StatusCode::BAD_REQUEST, "invalid_request", "missing code");
+            };
+            let Some(identity) = ISSUED_BRIDGE_CODES.remove(code) else {
+                return bridge_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_grant",
+                    "invalid or expired authorization code",
+                );
+            };
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let key = &*BRIDGE_SIGNING_KEY;
+            let mut hdr = Header::new(Algorithm::ES256);
+            hdr.kid = Some(key.kid.clone());
+            let mut id_claims = json!({
+                "iss": issuer,
+                "sub": identity.sub,
+                "aud": bridge_client_id,
+                "email": identity.email,
+                "email_verified": true,
+                "name": identity.nickname,
+                "provider": identity.provider,
+                "iat": now_secs,
+                "exp": now_secs + 600,
+            });
+            if let (Some(obj), Some(ref n)) = (id_claims.as_object_mut(), &identity.nonce) {
+                obj.insert("nonce".to_owned(), Value::String(n.clone()));
+            }
+            let Ok(id_token) = encode(&hdr, &id_claims, &EncodingKey::from_ec_der(&key.pkcs8_der))
+            else {
+                return bridge_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "failed to sign ES256 id_token",
+                );
+            };
+            let access_tok = format!("bat_{}", Uuid::new_v4().simple());
+            ISSUED_BRIDGE_TOKENS.insert(access_tok.clone(), identity);
+            Json(json!({
+                "access_token": access_tok,
+                "token_type": "Bearer",
+                "expires_in": 600,
+                "id_token": id_token,
+                "scope": "openid profile email"
+            }))
+            .into_response()
+        }
+        (Method::GET, "userinfo") => {
+            let bearer = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| {
+                    s.strip_prefix("Bearer ")
+                        .or_else(|| s.strip_prefix("bearer "))
+                })
+                .map(str::trim);
+            let Some(tok) = bearer else {
+                return bridge_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_token",
+                    "missing Bearer token",
+                );
+            };
+            let Some(identity) = ISSUED_BRIDGE_TOKENS.get(tok) else {
+                return bridge_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_token",
+                    "expired or unknown access token",
+                );
+            };
+            Json(json!({
+                "sub": identity.sub,
+                "email": identity.email,
+                "email_verified": true,
+                "name": identity.nickname,
+                "provider": identity.provider,
+            }))
+            .into_response()
+        }
+        _ => bridge_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "unknown internal OIDC broker endpoint",
+        ),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +331,7 @@ pub fn build_abyss_identity_provider_payload(cfg: &DomesticOidcBridgeConfig) -> 
             "token_url": format!("{issuer}/token"),
             "userinfo_url": format!("{issuer}/userinfo"),
             "jwks_url": format!("{issuer}/jwks.json"),
+            "scopes": ["openid", "profile", "email"],
             "default_scopes": "openid profile email",
             "use_pkce": true
         }

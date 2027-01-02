@@ -191,6 +191,8 @@ jobs:
           if [ "${{ matrix.bundle_full_sidecars }}" = "true" ]; then
             printf '%s\n' "$DOCTOR_JSON" | grep -q '"postrust_available": true'
             printf '%s\n' "$DOCTOR_JSON" | grep -q '"ferriskey_available": true'
+            printf '%s\n' "$DOCTOR_JSON" | grep -q '"auth_engine": "zero-fork-ferriskey-v0.10.2"'
+            printf '%s\n' "$DOCTOR_JSON" | grep -q '"strict_parity_ready": true'
           fi
 
       - name: Generate SHA-256 checksum
@@ -279,7 +281,7 @@ jobs:
             echo "Invalid standalone release tag: $TARGET_TAG" >&2
             exit 1
           fi
-          NOTES="Prebuilt SupaCloud Standalone single-file binaries for linux-amd64, linux-arm64, macos-arm64, and macos-amd64 with embedded SCR1 BunJS Edge worker and portable PostgreSQL. Verify downloads against SHA256SUMS or the matching .sha256 sidecar."
+          NOTES="Prebuilt SupaCloud Standalone single-file binaries for linux-amd64, linux-arm64, macos-arm64, and macos-amd64 with embedded SCR1 BunJS Edge worker, Postrust v6, Zero-Fork FerrisKey v0.10.2, and portable PostgreSQL. Verify downloads against SHA256SUMS or the matching .sha256 sidecar."
           if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else

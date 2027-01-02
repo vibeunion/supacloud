@@ -49,7 +49,7 @@ pub struct MiniProgramCodeSession {
 }
 
 impl MiniProgramCodeSession {
-    pub(crate) fn session_key(&self) -> &str {
+    pub fn session_key(&self) -> &str {
         &self.session_key
     }
 }

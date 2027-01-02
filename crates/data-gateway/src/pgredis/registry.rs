@@ -462,7 +462,11 @@ impl TenantCacheRegistry {
         project_ref: &str,
     ) -> Option<deadpool_postgres::Pool> {
         if self.custom_factory.is_some() {
-            return None;
+            return self
+                .acquire(project_ref)
+                .await
+                .ok()
+                .and_then(|lease| lease.raw_pg_pool());
         }
         let cfg = load_tenant_database_config(&self.config.tenants_dir, project_ref).ok()?;
         self.raw_pools

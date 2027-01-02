@@ -1,12 +1,10 @@
 //! Upstream FerrisKey `v0.10.x` Realm/Admin HTTP client, master-realm OIDC admin token
 //! exchange & auto-refresh, Aegis protocol mapper & Abyss domestic IdP live provisioning,
 //! realm public `JWKS` synchronization, user upsert with preserved UUID `sub` & `bcrypt`
-//! credentials, and RFC 8693 Token Exchange.
+//! credentials, headless Abyss ES256 broker session minting, and RFC 8693 Token Exchange.
 
 use super::FerrisKeyRealmEndpoints;
 use axum::http::StatusCode;
-use hmac::{Hmac, Mac};
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -23,11 +21,9 @@ pub const DEFAULT_FERRISKEY_ADMIN_CLIENT_ID: &str = "admin-cli";
 pub const RFC8693_TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 pub const RFC8693_ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 pub const RFC8693_REFRESH_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:refresh_token";
-const FERRISKEY_HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+pub(super) const FERRISKEY_HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const ADMIN_TOKEN_REFRESH_MARGIN_SECS: u64 = 30;
 const MAX_ADMIN_TOKEN_CACHE_ENTRIES: usize = 128;
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone)]
 struct CachedAdminToken {
@@ -38,7 +34,7 @@ struct CachedAdminToken {
 static ADMIN_TOKEN_CACHE: LazyLock<Mutex<BTreeMap<String, CachedAdminToken>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-fn now_epoch_secs() -> u64 {
+pub(super) fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -66,20 +62,12 @@ impl FerrisKeyBrokerError {
 /// upstream Zero-Fork FerrisKey `v0.10.x` administrative REST endpoints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FerrisKeyAdminCredentials {
-    /// Explicit pre-minted static bearer token (`SUPACLOUD_FERRISKEY_ADMIN_TOKEN`).
     pub static_bearer_token: Option<String>,
-    /// Realm issuing admin OIDC tokens (defaults to `"master"`).
     pub admin_realm: String,
-    /// OAuth2 client ID on `admin_realm` (`FERRISKEY_ADMIN_CLIENT_ID`, defaults to `"admin-cli"`).
     pub client_id: String,
-    /// Optional confidential client secret for steady-state `client_credentials` grant.
     pub client_secret: Option<String>,
-    /// Bootstrap admin username (`FERRISKEY_ADMIN_USERNAME` / `ADMIN_USERNAME`).
     pub username: Option<String>,
-    /// Bootstrap admin password (`FERRISKEY_ADMIN_PASSWORD` / `ADMIN_PASSWORD`).
     pub password: Option<String>,
-    /// Fallback static token used only when neither `static_bearer_token` nor OIDC
-    /// `client_secret`/`password` credentials are configured (deterministic unit-test mocks).
     pub fallback_bearer_token: Option<String>,
 }
 
@@ -106,8 +94,6 @@ impl FerrisKeyAdminCredentials {
         }
     }
 
-    /// Resolves FerrisKey admin credentials from an optional tenant/service env map,
-    /// process environment variables, and an optional fallback token.
     pub fn from_map_and_env(
         map: Option<&BTreeMap<String, String>>,
         explicit_static_override: Option<&str>,
@@ -203,18 +189,11 @@ impl FerrisKeyAdminCredentials {
     }
 }
 
-/// Invalidates any cached master-realm OIDC admin token matching `creds` at `base_url`.
 pub fn invalidate_cached_ferriskey_admin_token(base_url: &str, creds: &FerrisKeyAdminCredentials) {
     let key = creds.cache_key(base_url);
     ADMIN_TOKEN_CACHE.lock().remove(&key);
 }
 
-/// Resolves or exchanges an administrative OIDC Bearer token for upstream FerrisKey:
-/// 1. Explicit `static_bearer_token` (`SUPACLOUD_FERRISKEY_ADMIN_TOKEN`)
-/// 2. OAuth2 `client_credentials` or bootstrap `password` grant against
-///    `POST {base_url}/realms/{admin_realm}/protocol/openid-connect/token` (cached with
-///    30s pre-expiry refresh)
-/// 3. `fallback_bearer_token` when no OIDC credentials are configured.
 pub async fn resolve_or_exchange_ferriskey_admin_token(
     http: &reqwest::Client,
     base_url: &str,
@@ -328,9 +307,6 @@ pub async fn resolve_or_exchange_ferriskey_admin_token(
     Ok(access_token)
 }
 
-/// Sanitizes an upstream FerrisKey `/protocol/openid-connect/certs` `JWKS` response into a
-/// public asymmetric keyset (`EC`/`ES256`, `RSA`/`RS256`, `OKP`/`EdDSA`), stripping private
-/// fields and inferring missing `alg` attributes.
 pub fn sanitize_ferriskey_public_jwks(raw_jwks: &Value) -> Option<Value> {
     let items = raw_jwks
         .get("keys")
@@ -475,14 +451,30 @@ impl Default for FerrisKeyRealmSettingsSpec {
     }
 }
 
+fn default_protocol_oidc() -> String {
+    "openid-connect".to_owned()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FerrisKeyClientSpec {
     pub client_id: String,
     pub name: String,
+    pub client_type: String,
     pub public_client: bool,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    #[serde(default = "default_protocol_oidc")]
+    pub protocol: String,
     pub direct_access_grants_enabled: bool,
+    pub service_account_enabled: bool,
     pub service_accounts_enabled: bool,
     pub token_exchange_enabled: bool,
+    pub require_pkce: bool,
+    pub consent_required: bool,
     pub redirect_uris: Vec<String>,
 }
 
@@ -520,19 +512,31 @@ impl FerrisKeyProvisionBlueprint {
             public_web_client: FerrisKeyClientSpec {
                 client_id: format!("{realm}-web"),
                 name: format!("SupaCloud {realm} Public PKCE Client"),
+                client_type: "public".to_owned(),
                 public_client: true,
+                enabled: true,
+                protocol: "openid-connect".to_owned(),
                 direct_access_grants_enabled: false,
+                service_account_enabled: false,
                 service_accounts_enabled: false,
                 token_exchange_enabled: false,
+                require_pkce: true,
+                consent_required: false,
                 redirect_uris: redirects,
             },
             confidential_broker_client: FerrisKeyClientSpec {
                 client_id: format!("{realm}-supacloud-broker"),
                 name: format!("SupaCloud {realm} Auth Broker"),
+                client_type: "confidential".to_owned(),
                 public_client: false,
+                enabled: true,
+                protocol: "openid-connect".to_owned(),
                 direct_access_grants_enabled: false,
+                service_account_enabled: true,
                 service_accounts_enabled: true,
                 token_exchange_enabled: true,
+                require_pkce: false,
+                consent_required: false,
                 redirect_uris: Vec::new(),
             },
             aegis_protocol_mappers: vec![
@@ -595,6 +599,15 @@ impl FerrisKeyProvisionBlueprint {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ProvisionedFerrisKeyRealm {
+    pub receipt: Value,
+    pub public_client_uuid: Option<String>,
+    pub broker_client_uuid: Option<String>,
+    pub broker_client_secret: Option<String>,
+    pub webhook_secret: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FerrisKeyUserUpsertInput {
     pub preserved_id: Option<Uuid>,
@@ -610,80 +623,24 @@ pub struct FerrisKeyUserUpsertInput {
     pub app_metadata: Value,
 }
 
-#[derive(Debug, Clone)]
-pub struct FerrisKeyTokenExchangeRequest {
-    pub client_id: String,
-    pub client_secret: String,
-    pub subject_user_id: String,
-    pub scope: String,
-    pub amr: Vec<String>,
-    pub aal: String,
-}
-
-/// Mints a short-lived (`60s`) HS256 signed broker subject assertion bound to the
-/// confidential broker client secret so RFC 8693 Token Exchange carries cryptographic
-/// proof of the verified domestic identity (`sub`, `amr`, `aal`, `realm`).
-pub fn build_broker_subject_assertion(
-    endpoints: &FerrisKeyRealmEndpoints,
-    req: &FerrisKeyTokenExchangeRequest,
-    now_secs: u64,
-) -> Result<String, FerrisKeyBrokerError> {
-    if req.client_secret.trim().is_empty() {
-        return Err(FerrisKeyBrokerError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "FERRISKEY_BROKER_SECRET_MISSING",
-            "FerrisKey confidential broker client_secret is not configured",
-        ));
+fn unwrap_data_envelope(val: Value) -> Value {
+    match val {
+        Value::Object(mut map) => {
+            if let Some(inner @ Value::Object(_)) = map.remove("data") {
+                inner
+            } else {
+                Value::Object(map)
+            }
+        }
+        other => other,
     }
-    let mut mac = HmacSha256::new_from_slice(req.client_secret.as_bytes()).map_err(|_| {
-        FerrisKeyBrokerError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "FERRISKEY_ASSERTION_KEY_INVALID",
-            "Invalid broker client secret material",
-        )
-    })?;
-    mac.update(b"supacloud-ferriskey-rfc8693-assertion:v1:");
-    mac.update(endpoints.realm.as_bytes());
-    let derived_key = mac.finalize().into_bytes();
-
-    let claims = json!({
-        "iss": format!("{}/broker", endpoints.issuer()),
-        "sub": req.subject_user_id,
-        "aud": endpoints.issuer(),
-        "azp": req.client_id,
-        "realm": endpoints.realm,
-        "ref": endpoints.realm,
-        "role": "authenticated",
-        "aal": req.aal,
-        "amr": req.amr,
-        "iat": now_secs,
-        "exp": now_secs + 60,
-        "jti": Uuid::new_v4().to_string(),
-    });
-    let encoding_key = EncodingKey::from_secret(&derived_key).map_err(|e| {
-        FerrisKeyBrokerError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "FERRISKEY_ASSERTION_SIGN_FAILED",
-            format!("Failed to initialize RFC 8693 encoding key: {e}"),
-        )
-    })?;
-    encode(&Header::new(Algorithm::HS256), &claims, &encoding_key).map_err(|e| {
-        FerrisKeyBrokerError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "FERRISKEY_ASSERTION_SIGN_FAILED",
-            format!("Failed to sign RFC 8693 subject assertion: {e}"),
-        )
-    })
 }
 
-/// HTTP client for Zero-Fork FerrisKey `v0.10.x` realm administration, master-realm OIDC
-/// admin token auto-refresh, realm `JWKS` discovery, Aegis mapper & Abyss IdP provisioning,
-/// user lookup/upsert, and RFC 8693 Token Exchange.
 #[derive(Clone)]
 pub struct FerrisKeyBrokerClient {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     pub endpoints: FerrisKeyRealmEndpoints,
-    admin_creds: FerrisKeyAdminCredentials,
+    pub(super) admin_creds: FerrisKeyAdminCredentials,
 }
 
 impl FerrisKeyBrokerClient {
@@ -761,8 +718,6 @@ impl FerrisKeyBrokerClient {
         Ok(resp)
     }
 
-    /// Fetches and sanitizes the public `JWKS` (`{"keys": [...]}`) for this project's
-    /// FerrisKey realm from `GET /realms/{realm}/protocol/openid-connect/certs`.
     pub async fn fetch_realm_public_jwks(&self) -> Result<Value, FerrisKeyBrokerError> {
         let resp = self
             .http
@@ -803,14 +758,22 @@ impl FerrisKeyBrokerClient {
         })
     }
 
-    /// Provisions Aegis RLS protocol mappers (`role=authenticated`, `ref`, `user_metadata`,
-    /// `app_metadata`) onto the realm's default client scope (`profile` or `supacloud-rls`).
     pub async fn sync_aegis_protocol_mappers(
         &self,
         mappers: &[FerrisKeyAegisMapperSpec],
     ) -> Result<usize, FerrisKeyBrokerError> {
+        let (count, _) = self
+            .sync_aegis_protocol_mappers_returning_scope(mappers)
+            .await?;
+        Ok(count)
+    }
+
+    async fn sync_aegis_protocol_mappers_returning_scope(
+        &self,
+        mappers: &[FerrisKeyAegisMapperSpec],
+    ) -> Result<(usize, Option<String>), FerrisKeyBrokerError> {
         if mappers.is_empty() {
-            return Ok(0);
+            return Ok((0, None));
         }
         let scopes_url = format!(
             "{}/realms/{}/client-scopes",
@@ -823,6 +786,7 @@ impl FerrisKeyBrokerClient {
             .await?;
 
         let mut scope_id: Option<String> = None;
+        let mut existing_mapper_names = BTreeSet::new();
         if scopes_resp.status().is_success() {
             if let Ok(body) = scopes_resp.json::<Value>().await {
                 let list = body
@@ -830,7 +794,7 @@ impl FerrisKeyBrokerClient {
                     .or_else(|| body.get("data").and_then(Value::as_array))
                     .cloned()
                     .unwrap_or_default();
-                scope_id = list
+                if let Some(found) = list
                     .iter()
                     .find(|s| {
                         matches!(
@@ -839,14 +803,26 @@ impl FerrisKeyBrokerClient {
                         )
                     })
                     .or_else(|| list.first())
-                    .and_then(|s| {
-                        s.get("id")
-                            .or_else(|| s.get("name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .map(str::to_owned)
-                    });
+                {
+                    scope_id = found
+                        .get("id")
+                        .or_else(|| found.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned);
+                    if let Some(arr) = found
+                        .get("protocol_mappers")
+                        .or_else(|| found.get("protocolMappers"))
+                        .and_then(Value::as_array)
+                    {
+                        for m in arr {
+                            if let Some(n) = m.get("name").and_then(Value::as_str) {
+                                existing_mapper_names.insert(n.to_owned());
+                            }
+                        }
+                    }
+                }
             }
         }
         if scope_id.is_none() {
@@ -856,13 +832,15 @@ impl FerrisKeyBrokerClient {
                         "name": "supacloud-rls",
                         "description": "SupaCloud PostgreSQL RLS JWT claims scope",
                         "protocol": "openid-connect",
+                        "is_default": true,
                         "default_scope": true,
                     }))
                 })
                 .await?;
             if create_scope.status().is_success() {
                 if let Ok(created) = create_scope.json::<Value>().await {
-                    scope_id = created
+                    let unwrapped = unwrap_data_envelope(created);
+                    scope_id = unwrapped
                         .get("id")
                         .and_then(Value::as_str)
                         .map(str::trim)
@@ -871,10 +849,14 @@ impl FerrisKeyBrokerClient {
                 }
             }
         }
-        let target_scope = scope_id.unwrap_or_else(|| "profile".to_owned());
+        let target_scope = scope_id.clone().unwrap_or_else(|| "profile".to_owned());
         let mappers_url = self.endpoints.client_scope_mappers_url(&target_scope);
         let mut synced = 0usize;
         for mapper in mappers {
+            if existing_mapper_names.contains(&mapper.name) {
+                synced += 1;
+                continue;
+            }
             let resp = self
                 .send_admin(
                     "Failed to provision FerrisKey Aegis protocol mapper",
@@ -895,12 +877,9 @@ impl FerrisKeyBrokerClient {
             }
             synced += 1;
         }
-        Ok(synced)
+        Ok((synced, Some(target_scope)))
     }
 
-    /// Synchronizes configured Abyss domestic OIDC Federation identity providers
-    /// (`wechat_open`, `wechat_mp`, `alipay`, `dingtalk`, `wecom`, `feishu`) into
-    /// `/realms/{realm}/identity-providers` (idempotent `POST` with `409 -> PUT`).
     pub async fn sync_abyss_identity_providers(
         &self,
         providers: &[Value],
@@ -982,6 +961,89 @@ impl FerrisKeyBrokerClient {
         webhook_secret: &str,
         abyss_providers: &[Value],
     ) -> Result<Value, FerrisKeyBrokerError> {
+        let full = self
+            .ensure_realm_provisioned_full(blueprint, webhook_secret, abyss_providers)
+            .await?;
+        Ok(full.receipt)
+    }
+
+    async fn resolve_existing_client_uuid_and_secret(
+        &self,
+        wanted_client_id: &str,
+        fetch_secret: bool,
+    ) -> (Option<String>, Option<String>) {
+        let clients_url = self.endpoints.clients_url();
+        let Ok(list_resp) = self
+            .send_admin("Failed to list FerrisKey clients", |http, tok| {
+                http.get(&clients_url).bearer_auth(tok)
+            })
+            .await
+        else {
+            return (None, None);
+        };
+        if !list_resp.status().is_success() {
+            return (None, None);
+        }
+        let Ok(body) = list_resp.json::<Value>().await else {
+            return (None, None);
+        };
+        let arr = body
+            .as_array()
+            .or_else(|| body.get("data").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+        let Some(found) = arr
+            .into_iter()
+            .find(|c| c.get("client_id").and_then(Value::as_str) == Some(wanted_client_id))
+        else {
+            return (None, None);
+        };
+        let uuid_opt = found
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| Uuid::parse_str(s).is_ok())
+            .map(str::to_owned);
+        let inline_secret = found
+            .get("client_secret")
+            .or_else(|| found.get("secret"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if inline_secret.is_some() || !fetch_secret {
+            return (uuid_opt, inline_secret);
+        }
+        if let Some(ref cuuid) = uuid_opt {
+            let sec_url = format!("{clients_url}/{cuuid}/client-secret");
+            if let Ok(sec_resp) = self
+                .send_admin("Failed to fetch FerrisKey client secret", |http, tok| {
+                    http.get(&sec_url).bearer_auth(tok)
+                })
+                .await
+            {
+                if sec_resp.status().is_success() {
+                    if let Ok(sec_val) = sec_resp.json::<Value>().await {
+                        let unwrapped = unwrap_data_envelope(sec_val);
+                        let sec = unwrapped
+                            .get("secret")
+                            .or_else(|| unwrapped.get("client_secret"))
+                            .or_else(|| unwrapped.get("value"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        return (uuid_opt, sec);
+                    }
+                }
+            }
+        }
+        (uuid_opt, None)
+    }
+
+    pub async fn ensure_realm_provisioned_full(
+        &self,
+        blueprint: &FerrisKeyProvisionBlueprint,
+        webhook_secret: &str,
+        abyss_providers: &[Value],
+    ) -> Result<ProvisionedFerrisKeyRealm, FerrisKeyBrokerError> {
         let master_realms_url = format!("{}/realms", self.endpoints.base_url);
         let create_payload = json!({
             "name": blueprint.realm,
@@ -1028,34 +1090,36 @@ impl FerrisKeyBrokerClient {
         }
 
         let clients_url = self.endpoints.clients_url();
-        for client_spec in [
+        let mut public_client_uuid: Option<String> = None;
+        let mut broker_client_uuid: Option<String> = None;
+        let mut broker_client_secret: Option<String> = None;
+
+        for (idx, client_spec) in [
             &blueprint.public_web_client,
             &blueprint.confidential_broker_client,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let is_broker = idx == 1;
             let post_client = self
                 .send_admin("Failed to register FerrisKey OIDC client", |http, tok| {
                     http.post(&clients_url).bearer_auth(tok).json(client_spec)
                 })
                 .await?;
-            if post_client.status().as_u16() == 409 {
-                let put_client_url = format!("{clients_url}/{}", client_spec.client_id);
-                let put_client = self
-                    .send_admin("Failed to update FerrisKey OIDC client", |http, tok| {
-                        http.put(&put_client_url).bearer_auth(tok).json(client_spec)
-                    })
-                    .await?;
-                if !put_client.status().is_success() && put_client.status() != StatusCode::NOT_FOUND
-                {
-                    return Err(FerrisKeyBrokerError::new(
-                        StatusCode::BAD_GATEWAY,
-                        "FERRISKEY_CLIENT_PROVISION_FAILED",
-                        format!(
-                            "FerrisKey client '{}' PUT returned HTTP {}",
-                            client_spec.client_id,
-                            put_client.status()
-                        ),
-                    ));
+            let (resolved_uuid, resolved_secret) = if post_client.status().as_u16() == 409 {
+                let (existing_uuid, existing_sec) = self
+                    .resolve_existing_client_uuid_and_secret(&client_spec.client_id, is_broker)
+                    .await;
+                if existing_uuid.is_none() {
+                    let put_client_url = format!("{clients_url}/{}", client_spec.client_id);
+                    let _ = self
+                        .send_admin("Failed to update FerrisKey OIDC client", |http, tok| {
+                            http.put(&put_client_url).bearer_auth(tok).json(client_spec)
+                        })
+                        .await;
                 }
+                (existing_uuid, existing_sec)
             } else if !post_client.status().is_success() {
                 return Err(FerrisKeyBrokerError::new(
                     StatusCode::BAD_GATEWAY,
@@ -1066,9 +1130,52 @@ impl FerrisKeyBrokerClient {
                         post_client.status()
                     ),
                 ));
+            } else {
+                let created_json = post_client
+                    .json::<Value>()
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                let unwrapped = unwrap_data_envelope(created_json);
+                let cuuid = unwrapped
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| Uuid::parse_str(s).is_ok())
+                    .map(str::to_owned);
+                let csec = unwrapped
+                    .get("client_secret")
+                    .or_else(|| unwrapped.get("secret"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                (cuuid, csec)
+            };
+
+            if let Some(ref cuuid) = resolved_uuid {
+                let redirects_url = format!("{clients_url}/{cuuid}/redirects");
+                for uri in &client_spec.redirect_uris {
+                    if uri.trim().is_empty() {
+                        continue;
+                    }
+                    let _ = self
+                        .send_admin("Failed to register FerrisKey redirect URI", |http, tok| {
+                            http.post(&redirects_url).bearer_auth(tok).json(&json!({
+                                "value": uri,
+                                "enabled": true,
+                            }))
+                        })
+                        .await;
+                }
+            }
+
+            if is_broker {
+                broker_client_uuid = resolved_uuid;
+                broker_client_secret = resolved_secret;
+            } else {
+                public_client_uuid = resolved_uuid;
             }
         }
 
+        let mut rotated_webhook_secret: Option<String> = None;
         if !blueprint.webhook_endpoint.trim().is_empty() {
             let webhooks_url = self.endpoints.webhooks_url();
             let wh_payload = json!({
@@ -1091,15 +1198,62 @@ impl FerrisKeyBrokerClient {
                     format!("FerrisKey webhook POST returned HTTP {}", wh_resp.status()),
                 ));
             }
+            if wh_resp.status().is_success() {
+                if let Ok(wh_json) = wh_resp.json::<Value>().await {
+                    let unwrapped = unwrap_data_envelope(wh_json);
+                    if let Some(wh_id) = unwrapped
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| Uuid::parse_str(s).is_ok())
+                    {
+                        let rotate_url = format!("{webhooks_url}/{wh_id}/secret/rotate");
+                        if let Ok(rot_resp) = self
+                            .send_admin("Failed to rotate FerrisKey webhook secret", |http, tok| {
+                                http.post(&rotate_url).bearer_auth(tok)
+                            })
+                            .await
+                        {
+                            if rot_resp.status().is_success() {
+                                if let Ok(rot_json) = rot_resp.json::<Value>().await {
+                                    let rot_unwrapped = unwrap_data_envelope(rot_json);
+                                    rotated_webhook_secret = rot_unwrapped
+                                        .get("secret")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_owned);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        let mappers_synced = self
-            .sync_aegis_protocol_mappers(&blueprint.aegis_protocol_mappers)
+        let (mappers_synced, scope_id_opt) = self
+            .sync_aegis_protocol_mappers_returning_scope(&blueprint.aegis_protocol_mappers)
             .await?;
+        if let Some(ref scope_id) = scope_id_opt {
+            if Uuid::parse_str(scope_id).is_ok() {
+                for cuuid in [&public_client_uuid, &broker_client_uuid]
+                    .into_iter()
+                    .flatten()
+                {
+                    let assign_url =
+                        format!("{clients_url}/{cuuid}/default-client-scopes/{scope_id}");
+                    let _ = self
+                        .send_admin(
+                            "Failed to assign FerrisKey default client scope",
+                            |http, tok| http.put(&assign_url).bearer_auth(tok),
+                        )
+                        .await;
+                }
+            }
+        }
+
         let abyss_synced = self.sync_abyss_identity_providers(abyss_providers).await?;
         let realm_jwks = self.fetch_realm_public_jwks().await.ok();
 
-        Ok(json!({
+        let receipt = json!({
             "realm": blueprint.realm,
             "issuer": self.endpoints.issuer(),
             "jwks_uri": self.endpoints.certs_jwks_url(),
@@ -1108,7 +1262,14 @@ impl FerrisKeyBrokerClient {
             "broker_client_id": blueprint.confidential_broker_client.client_id,
             "mappers_synced": mappers_synced,
             "abyss_providers_synced": abyss_synced,
-        }))
+        });
+        Ok(ProvisionedFerrisKeyRealm {
+            receipt,
+            public_client_uuid,
+            broker_client_uuid,
+            broker_client_secret,
+            webhook_secret: rotated_webhook_secret,
+        })
     }
 
     pub async fn set_realm_enabled(&self, enabled: bool) -> Result<Value, FerrisKeyBrokerError> {
@@ -1163,10 +1324,16 @@ impl FerrisKeyBrokerClient {
         let payload = json!({
             "client_id": client_id,
             "name": format!("SupaCloud {} Public PKCE Client", self.endpoints.realm),
+            "client_type": "public",
             "public_client": true,
+            "enabled": true,
+            "protocol": "openid-connect",
             "direct_access_grants_enabled": false,
+            "service_account_enabled": false,
             "service_accounts_enabled": false,
             "token_exchange_enabled": false,
+            "require_pkce": true,
+            "consent_required": false,
             "redirect_uris": redirect_uris,
             "web_origins": web_origins,
         });
@@ -1220,8 +1387,7 @@ impl FerrisKeyBrokerClient {
         })?;
         if !search_term.trim().is_empty() {
             url.query_pairs_mut()
-                .append_pair("search", search_term.trim())
-                .append_pair("filter", search_term.trim());
+                .append_pair("search", search_term.trim());
         }
         let realm = self.endpoints.realm.clone();
         let resp = self
@@ -1252,6 +1418,61 @@ impl FerrisKeyBrokerClient {
         Ok(Vec::new())
     }
 
+    pub async fn set_user_password(
+        &self,
+        user_id: &str,
+        raw_password: &str,
+    ) -> Result<(), FerrisKeyBrokerError> {
+        let url = format!("{}/reset-password", self.endpoints.user_by_id_url(user_id));
+        let payload = json!({
+            "value": raw_password,
+            "temporary": false,
+            "credential_type": "password",
+        });
+        let resp = self
+            .send_admin("FerrisKey user reset-password failed", |http, tok| {
+                http.put(&url).bearer_auth(tok).json(&payload)
+            })
+            .await?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_PASSWORD_SET_FAILED",
+                format!("FerrisKey reset-password returned HTTP {st}: {detail}"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn set_user_attributes(
+        &self,
+        user_id: &str,
+        attributes: &BTreeMap<String, String>,
+    ) -> Result<(), FerrisKeyBrokerError> {
+        if attributes.is_empty() {
+            return Ok(());
+        }
+        let url = format!("{}/attributes", self.endpoints.user_by_id_url(user_id));
+        let payload = json!({ "attributes": attributes });
+        let resp = self
+            .send_admin("FerrisKey user attributes sync failed", |http, tok| {
+                http.put(&url).bearer_auth(tok).json(&payload)
+            })
+            .await?;
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            let st = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_ATTRIBUTES_SET_FAILED",
+                format!("FerrisKey user attributes PUT returned HTTP {st}: {detail}"),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn create_or_update_user(
         &self,
         existing_id: Option<&str>,
@@ -1268,74 +1489,111 @@ impl FerrisKeyBrokerClient {
         bcrypt_password_hash: Option<&str>,
         roles: &[String],
     ) -> Result<Value, FerrisKeyBrokerError> {
-        let mut payload = Map::new();
-        if let Some(uid) = input.preserved_id {
-            payload.insert("id".to_owned(), Value::String(uid.to_string()));
-        }
-        payload.insert(
-            "username".to_owned(),
-            Value::String(input.username.trim().to_owned()),
-        );
-        if let Some(ref email) = input.email {
-            payload.insert("email".to_owned(), Value::String(email.trim().to_owned()));
-        }
-        payload.insert(
-            "email_verified".to_owned(),
-            Value::Bool(input.email_verified),
-        );
-        if let Some(ref phone) = input.phone {
-            payload.insert("phone".to_owned(), Value::String(phone.trim().to_owned()));
-            payload.insert(
-                "phone_verified".to_owned(),
-                Value::Bool(input.phone_verified),
-            );
-        }
-        payload.insert(
-            "firstname".to_owned(),
-            Value::String(input.firstname.clone().unwrap_or_default()),
-        );
-        payload.insert(
-            "lastname".to_owned(),
-            Value::String(input.lastname.clone().unwrap_or_default()),
-        );
-        payload.insert("enabled".to_owned(), Value::Bool(input.enabled));
-        payload.insert("user_metadata".to_owned(), input.user_metadata.clone());
-        payload.insert("app_metadata".to_owned(), input.app_metadata.clone());
-        if !roles.is_empty() {
-            payload.insert("roles".to_owned(), json!(roles));
-        }
         let clean_bcrypt = bcrypt_password_hash
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if let Some(hash) = clean_bcrypt {
-            payload.insert(
-                "credentials".to_owned(),
-                json!([{
-                    "type": "password",
-                    "algorithm": "bcrypt",
-                    "value": hash,
-                    "secret_data": hash,
-                    "temporary": false,
-                }]),
-            );
-        }
-        payload.insert(
-            "attributes".to_owned(),
-            json!({
-                "phone": input.phone,
-                "phone_verified": input.phone_verified,
-                "user_metadata": input.user_metadata,
-                "app_metadata": input.app_metadata,
-            }),
-        );
-
-        let body_val = Value::Object(payload);
-        let realm = self.endpoints.realm.clone();
         let target_existing = existing_id.map(str::trim).filter(|s| !s.is_empty());
+        let realm = self.endpoints.realm.clone();
         let users_url = self.endpoints.users_url();
         let put_url_opt = target_existing.map(|uid| self.endpoints.user_by_id_url(uid));
 
-        let resp = self
+        let build_strict_create_body = || -> Value {
+            let mut m = Map::new();
+            if let Some(uid) = input.preserved_id {
+                m.insert("id".to_owned(), Value::String(uid.to_string()));
+            }
+            m.insert(
+                "username".to_owned(),
+                Value::String(input.username.trim().to_owned()),
+            );
+            m.insert(
+                "firstname".to_owned(),
+                Value::String(
+                    input
+                        .firstname
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| input.username.trim().to_owned()),
+                ),
+            );
+            m.insert(
+                "lastname".to_owned(),
+                Value::String(input.lastname.clone().unwrap_or_default()),
+            );
+            if let Some(ref email) = input.email {
+                if !email.trim().is_empty() {
+                    m.insert("email".to_owned(), Value::String(email.trim().to_owned()));
+                }
+            }
+            m.insert(
+                "email_verified".to_owned(),
+                Value::Bool(input.email_verified),
+            );
+            Value::Object(m)
+        };
+
+        let build_strict_update_body = || -> Value {
+            let mut m = Map::new();
+            m.insert(
+                "firstname".to_owned(),
+                Value::String(
+                    input
+                        .firstname
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| input.username.trim().to_owned()),
+                ),
+            );
+            m.insert(
+                "lastname".to_owned(),
+                Value::String(input.lastname.clone().unwrap_or_default()),
+            );
+            if let Some(ref email) = input.email {
+                if !email.trim().is_empty() {
+                    m.insert("email".to_owned(), Value::String(email.trim().to_owned()));
+                }
+            }
+            m.insert(
+                "email_verified".to_owned(),
+                Value::Bool(input.email_verified),
+            );
+            m.insert("enabled".to_owned(), Value::Bool(input.enabled));
+            Value::Object(m)
+        };
+
+        let body_val = if clean_bcrypt.is_none() && roles.is_empty() {
+            if put_url_opt.is_some() {
+                build_strict_update_body()
+            } else {
+                build_strict_create_body()
+            }
+        } else {
+            let mut payload = match build_strict_create_body() {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            };
+            payload.insert("enabled".to_owned(), Value::Bool(input.enabled));
+            payload.insert("user_metadata".to_owned(), input.user_metadata.clone());
+            payload.insert("app_metadata".to_owned(), input.app_metadata.clone());
+            if !roles.is_empty() {
+                payload.insert("roles".to_owned(), json!(roles));
+            }
+            if let Some(hash) = clean_bcrypt {
+                payload.insert(
+                    "credentials".to_owned(),
+                    json!([{
+                        "type": "password",
+                        "algorithm": "bcrypt",
+                        "value": hash,
+                        "secret_data": hash,
+                        "temporary": false,
+                    }]),
+                );
+            }
+            Value::Object(payload)
+        };
+
+        let mut resp = self
             .send_admin("FerrisKey user upsert failed", |http, tok| {
                 let req = match put_url_opt {
                     Some(ref u) => http.put(u),
@@ -1347,15 +1605,68 @@ impl FerrisKeyBrokerClient {
             })
             .await?;
 
-        let final_body = if resp.status().as_u16() == 409 && put_url_opt.is_none() {
-            if let Some(uid) = input.preserved_id {
-                let fallback_put_url = self.endpoints.user_by_id_url(&uid.to_string());
+        // Fallback to strict CreateUserValidator/UpdateUserValidator if upstream rejects extended fields
+        if matches!(resp.status().as_u16(), 400 | 422)
+            && (clean_bcrypt.is_some() || !roles.is_empty())
+        {
+            let strict_val = if put_url_opt.is_some() {
+                build_strict_update_body()
+            } else {
+                build_strict_create_body()
+            };
+            resp = self
+                .send_admin("FerrisKey strict user upsert failed", |http, tok| {
+                    let req = match put_url_opt {
+                        Some(ref u) => http.put(u),
+                        None => http.post(&users_url),
+                    };
+                    req.bearer_auth(tok)
+                        .header("x-supacloud-project-ref", &realm)
+                        .json(&strict_val)
+                })
+                .await?;
+        }
+
+        let raw_final_body = if resp.status().as_u16() == 409 && put_url_opt.is_none() {
+            let resolved_conflict_id = if let Some(uid) = input.preserved_id {
+                Some(uid.to_string())
+            } else {
+                let search = input
+                    .email
+                    .as_deref()
+                    .unwrap_or(input.username.as_str())
+                    .trim();
+                self.list_users_filtered(search)
+                    .await
+                    .ok()
+                    .and_then(|list| {
+                        list.into_iter().find_map(|u| {
+                            let matches_email = input.email.as_deref().is_some_and(|em| {
+                                u.get("email")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|ue| ue.eq_ignore_ascii_case(em.trim()))
+                            });
+                            let matches_username = u
+                                .get("username")
+                                .and_then(Value::as_str)
+                                .is_some_and(|un| un.eq_ignore_ascii_case(input.username.trim()));
+                            if matches_email || matches_username {
+                                u.get("id").and_then(Value::as_str).map(str::to_owned)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            };
+            if let Some(uid) = resolved_conflict_id {
+                let fallback_put_url = self.endpoints.user_by_id_url(&uid);
+                let strict_upd = build_strict_update_body();
                 let put_resp = self
                     .send_admin("FerrisKey user idempotent PUT failed", |http, tok| {
                         http.put(&fallback_put_url)
                             .bearer_auth(tok)
                             .header("x-supacloud-project-ref", &realm)
-                            .json(&body_val)
+                            .json(&strict_upd)
                     })
                     .await?;
                 if !put_resp.status().is_success() {
@@ -1387,19 +1698,39 @@ impl FerrisKeyBrokerClient {
             resp.json::<Value>().await.unwrap_or_else(|_| json!({}))
         };
 
-        // Best-effort credential import sub-endpoint for existing FerrisKey accounts that were
-        // updated via PUT without inline credential replacement.
-        if let Some(hash) = clean_bcrypt {
-            let resolved_uid = final_body
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| target_existing.map(str::to_owned))
-                .or_else(|| input.preserved_id.map(|u| u.to_string()));
-            if let Some(uid) = resolved_uid {
+        let mut final_body = unwrap_data_envelope(raw_final_body);
+        let resolved_uid = final_body
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| target_existing.map(str::to_owned))
+            .or_else(|| input.preserved_id.map(|u| u.to_string()));
+
+        if let Some(ref uid) = resolved_uid {
+            let mut attrs = BTreeMap::new();
+            if let Some(ref phone) = input.phone {
+                if !phone.trim().is_empty() {
+                    attrs.insert("phone".to_owned(), phone.trim().to_owned());
+                    attrs.insert(
+                        "phone_verified".to_owned(),
+                        input.phone_verified.to_string(),
+                    );
+                }
+            }
+            attrs.insert(
+                "user_metadata".to_owned(),
+                serde_json::to_string(&input.user_metadata).unwrap_or_else(|_| "{}".to_owned()),
+            );
+            attrs.insert(
+                "app_metadata".to_owned(),
+                serde_json::to_string(&input.app_metadata).unwrap_or_else(|_| "{}".to_owned()),
+            );
+            let _ = self.set_user_attributes(uid, &attrs).await;
+
+            if let Some(hash) = clean_bcrypt {
                 let cred_url = format!(
                     "{}/credentials/password",
-                    self.endpoints.user_by_id_url(&uid)
+                    self.endpoints.user_by_id_url(uid)
                 );
                 let cred_payload = json!({
                     "type": "password",
@@ -1418,319 +1749,24 @@ impl FerrisKeyBrokerClient {
                     .await;
             }
         }
+
+        if let Some(obj) = final_body.as_object_mut() {
+            if let Some(uid) = resolved_uid {
+                obj.entry("id".to_owned()).or_insert(Value::String(uid));
+            }
+            if let Some(ref phone) = input.phone {
+                obj.insert("phone".to_owned(), Value::String(phone.clone()));
+            }
+            obj.insert("user_metadata".to_owned(), input.user_metadata.clone());
+            obj.insert("app_metadata".to_owned(), input.app_metadata.clone());
+        }
         Ok(final_body)
     }
 
-    /// Executes an RFC 8693 Token Exchange (`urn:ietf:params:oauth:grant-type:token-exchange`)
-    /// against `POST /realms/{realm}/protocol/openid-connect/token` to mint a genuine
-    /// FerrisKey OIDC session (`access_token`, `refresh_token`, `expires_in`) for a
-    /// broker-verified domestic user (`wechat_miniprogram`, `sms_otp`, etc.).
-    pub async fn exchange_token_rfc8693(
-        &self,
-        req: &FerrisKeyTokenExchangeRequest,
-    ) -> Result<Value, FerrisKeyBrokerError> {
-        let now_secs = now_epoch_secs();
-        let subject_token = build_broker_subject_assertion(&self.endpoints, req, now_secs)?;
-        let scope = if req.scope.trim().is_empty() {
-            "openid profile email offline_access"
-        } else {
-            req.scope.trim()
-        };
-
-        let form_params = [
-            ("grant_type", RFC8693_TOKEN_EXCHANGE_GRANT),
-            ("client_id", req.client_id.as_str()),
-            ("client_secret", req.client_secret.as_str()),
-            ("subject_token", subject_token.as_str()),
-            ("subject_token_type", RFC8693_ACCESS_TOKEN_TYPE),
-            ("requested_token_type", RFC8693_REFRESH_TOKEN_TYPE),
-            ("requested_subject", req.subject_user_id.as_str()),
-            ("scope", scope),
-        ];
-
-        let resp = self
-            .http
-            .post(self.endpoints.token_url())
-            .timeout(FERRISKEY_HTTP_TIMEOUT)
-            .header("x-supacloud-project-ref", &self.endpoints.realm)
-            .form(&form_params)
-            .send()
-            .await
-            .map_err(|e| {
-                FerrisKeyBrokerError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "FERRISKEY_TOKEN_EXCHANGE_UNAVAILABLE",
-                    format!("Failed to contact FerrisKey OIDC token endpoint: {e}"),
-                )
-            })?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(FerrisKeyBrokerError::new(
-                StatusCode::BAD_GATEWAY,
-                "FERRISKEY_TOKEN_EXCHANGE_FAILED",
-                format!("FerrisKey RFC 8693 token exchange returned HTTP {status}: {detail}"),
-            ));
-        }
-        resp.json::<Value>().await.map_err(|e| {
-            FerrisKeyBrokerError::new(
-                StatusCode::BAD_GATEWAY,
-                "FERRISKEY_INVALID_TOKEN_JSON",
-                format!("FerrisKey OIDC token endpoint returned invalid JSON: {e}"),
-            )
-        })
-    }
 }
+
+pub use super::session::{build_broker_subject_assertion, FerrisKeyTokenExchangeRequest};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Bytes;
-    use axum::extract::State;
-    use axum::http::{HeaderMap, Method, Uri};
-    use axum::response::IntoResponse;
-    use axum::routing::{any, get, post};
-    use axum::{Json, Router};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn ferriskey_endpoints_and_blueprint_match_v0_10_wire_contract() {
-        let ep = FerrisKeyRealmEndpoints::default_local("seagoo");
-        assert!(ep.issuer().ends_with("/realms/seagoo"));
-        assert!(ep
-            .openid_configuration_url()
-            .ends_with("/realms/seagoo/.well-known/openid-configuration"));
-        assert!(ep
-            .oauth_authorization_server_url()
-            .ends_with("/.well-known/oauth-authorization-server/realms/seagoo"));
-        assert!(ep
-            .token_url()
-            .ends_with("/realms/seagoo/protocol/openid-connect/token"));
-        assert!(ep
-            .certs_jwks_url()
-            .ends_with("/realms/seagoo/protocol/openid-connect/certs"));
-        assert!(ep
-            .dynamic_client_registration_url()
-            .ends_with("/realms/seagoo/clients/register"));
-
-        let bp = FerrisKeyProvisionBlueprint::for_project(
-            "seagoo",
-            vec!["/callback".to_owned()],
-            "/v1/projects/seagoo/auth/webhooks/ferriskey",
-        );
-        assert!(bp.confidential_broker_client.token_exchange_enabled);
-        assert!(bp.public_web_client.public_client);
-        assert_eq!(bp.settings.default_signing_algorithm, "ES256");
-        assert_eq!(bp.webhook_events.len(), 5);
-    }
-
-    #[test]
-    fn broker_subject_assertion_binds_realm_and_amr() {
-        let ep = FerrisKeyRealmEndpoints::default_local("proj_demo");
-        let tok = build_broker_subject_assertion(
-            &ep,
-            &FerrisKeyTokenExchangeRequest {
-                client_id: "proj_demo-supacloud-broker".to_owned(),
-                client_secret: "broker_secret_32_bytes_minimum!!".to_owned(),
-                subject_user_id: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
-                scope: "openid profile email".to_owned(),
-                amr: vec!["sms".to_owned()],
-                aal: "aal1".to_owned(),
-            },
-            1_735_600_000,
-        )
-        .expect("signed assertion");
-        assert_eq!(tok.split('.').count(), 3);
-    }
-
-    #[tokio::test]
-    async fn exchanges_master_admin_oidc_token_re_exchanges_on_401_and_provisions_mappers_abyss_and_jwks(
-    ) {
-        struct MockFkState {
-            token_gen: AtomicUsize,
-            rejected_once: AtomicUsize,
-            calls: Mutex<Vec<(String, String, Value)>>,
-        }
-        let mock_state = Arc::new(MockFkState {
-            token_gen: AtomicUsize::new(0),
-            rejected_once: AtomicUsize::new(0),
-            calls: Mutex::new(Vec::new()),
-        });
-
-        let app = Router::new()
-            .route(
-                "/realms/master/protocol/openid-connect/token",
-                post({
-                    let st = Arc::clone(&mock_state);
-                    move |body: Bytes| {
-                        let st = Arc::clone(&st);
-                        async move {
-                            let form_str = String::from_utf8_lossy(&body);
-                            assert!(form_str.contains("grant_type=password"));
-                            assert!(form_str.contains("username=admin"));
-                            assert!(form_str.contains("password=fk-bootstrap-secret"));
-                            let n = st.token_gen.fetch_add(1, Ordering::SeqCst) + 1;
-                            Json(json!({
-                                "access_token": format!("fk-master-jwt-v{n}"),
-                                "expires_in": 300,
-                                "token_type": "Bearer"
-                            }))
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/realms/seagoo/protocol/openid-connect/certs",
-                get(|| async {
-                    Json(json!({
-                        "keys": [{
-                            "kty": "EC",
-                            "crv": "P-256",
-                            "kid": "seagoo-es256-k1",
-                            "x": "hwhsUGLzMz1lbe9D90SCNUGlxhmxbt3s9qLk_qjfesU",
-                            "y": "XB4LWdVUEUQe5c0SFP6gRC7gqpCo7mQ0gHUHeYJ4xHk",
-                            "d": "PRIVATE_MUST_NOT_LEAK"
-                        }]
-                    }))
-                }),
-            )
-            .route(
-                "/realms/seagoo/client-scopes",
-                get(|| async { Json(json!([{ "id": "scope-profile-01", "name": "profile" }])) }),
-            )
-            .route(
-                "/{*tail}",
-                any({
-                    let st = Arc::clone(&mock_state);
-                    move |State(()): State<()>,
-                          method: Method,
-                          uri: Uri,
-                          headers: HeaderMap,
-                          body: Bytes| {
-                        let st = Arc::clone(&st);
-                        async move {
-                            let auth = headers
-                                .get("authorization")
-                                .and_then(|v| v.to_str().ok())
-                                .unwrap_or("");
-                            // Simulate token revocation/rotation on first call to /settings
-                            if uri.path().ends_with("/settings")
-                                && auth == "Bearer fk-master-jwt-v1"
-                                && st.rejected_once.fetch_add(1, Ordering::SeqCst) == 0
-                            {
-                                return StatusCode::UNAUTHORIZED.into_response();
-                            }
-                            let expected_gen = st.token_gen.load(Ordering::SeqCst);
-                            assert_eq!(auth, format!("Bearer fk-master-jwt-v{expected_gen}"));
-                            let parsed =
-                                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-                            st.calls.lock().push((
-                                method.as_str().to_owned(),
-                                uri.path().to_owned(),
-                                parsed,
-                            ));
-                            Json(
-                                json!({ "id": "550e8400-e29b-41d4-a716-446655440000", "ok": true }),
-                            )
-                            .into_response()
-                        }
-                    }
-                }),
-            )
-            .with_state(());
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("{}://{}", "http", listener.local_addr().unwrap());
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let creds = FerrisKeyAdminCredentials {
-            static_bearer_token: None,
-            admin_realm: "master".to_owned(),
-            client_id: "admin-cli".to_owned(),
-            client_secret: None,
-            username: Some("admin".to_owned()),
-            password: Some("fk-bootstrap-secret".to_owned()),
-            fallback_bearer_token: None,
-        };
-        let client = FerrisKeyBrokerClient::with_admin_credentials(
-            reqwest::Client::new(),
-            FerrisKeyRealmEndpoints::new(&base_url, "seagoo"),
-            creds,
-        );
-        let bp = FerrisKeyProvisionBlueprint::for_project(
-            "seagoo",
-            vec!["https://seagoo.example/*".to_owned()],
-            "https://seagoo.example/v1/projects/seagoo/auth/webhooks/ferriskey",
-        );
-        let abyss = vec![json!({
-            "alias": "wechat_open",
-            "provider_id": "oidc",
-            "enabled": true,
-            "config": { "client_id": "seagoo-abyss-wechat_open", "upstream_app_id": "wx_123" }
-        })];
-
-        let receipt = client
-            .ensure_realm_provisioned_with_providers(&bp, "whsec_test", &abyss)
-            .await
-            .expect("full realm provisioning must succeed with 401 token refresh");
-        assert_eq!(mock_state.token_gen.load(Ordering::SeqCst), 2);
-        assert_eq!(receipt["mappers_synced"], 4);
-        assert_eq!(receipt["abyss_providers_synced"], 1);
-        assert_eq!(receipt["jwt_jwks"]["keys"][0]["kid"], "seagoo-es256-k1");
-        assert_eq!(receipt["jwt_jwks"]["keys"][0]["alg"], "ES256");
-        assert!(receipt["jwt_jwks"]["keys"][0].get("d").is_none());
-
-        // Online user upsert with bcrypt hash & roles
-        let valid_bcrypt = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
-        client
-            .create_or_update_user_with_credential(
-                None,
-                &FerrisKeyUserUpsertInput {
-                    preserved_id: Some(
-                        Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap(),
-                    ),
-                    username: "founder@seagoo.cn".to_owned(),
-                    email: Some("founder@seagoo.cn".to_owned()),
-                    email_verified: true,
-                    phone: None,
-                    phone_verified: false,
-                    firstname: None,
-                    lastname: None,
-                    enabled: true,
-                    user_metadata: json!({}),
-                    app_metadata: json!({}),
-                },
-                Some(valid_bcrypt),
-                &["tenant_owner".to_owned()],
-            )
-            .await
-            .expect("user upsert with bcrypt credential");
-
-        let recorded = mock_state.calls.lock().clone();
-        assert_eq!(
-            recorded
-                .iter()
-                .filter(|(m, p, _)| {
-                    m == "POST"
-                        && p == "/realms/seagoo/client-scopes/scope-profile-01/protocol-mappers"
-                })
-                .count(),
-            4
-        );
-        assert!(recorded.iter().any(|(m, p, b)| {
-            m == "POST" && p == "/realms/seagoo/identity-providers" && b["alias"] == "wechat_open"
-        }));
-        assert!(recorded.iter().any(|(m, p, b)| {
-            m == "POST"
-                && p == "/realms/seagoo/users"
-                && b["credentials"][0]["algorithm"] == "bcrypt"
-                && b["roles"][0] == "tenant_owner"
-        }));
-
-        srv.abort();
-    }
-}
+#[path = "client_tests.rs"]
+mod tests;

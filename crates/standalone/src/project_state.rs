@@ -1,18 +1,30 @@
 //! Project state directory, deterministic secrets, JWT & `sb_*` opaque API key minting,
+//! asymmetric OIDC `JWKS` (`ES256`/`RS256`/`EdDSA`) verification & RLS translation bridge,
 //! unified credential resolution, Vibecoding Agent handoff contract (strictly omitting
 //! `service_role` / `sb_secret_*`), and loopback control discovery.
 
 use axum::http::HeaderMap;
 use hmac::{Hmac, Mac};
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{
+    decode, decode_header, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation,
+};
+use parking_lot::RwLock;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use supacloud_dataplane_core::auth_kernel::{
     classify_opaque_key, constant_time_eq_str, OpaqueKeyKind,
+};
+use supacloud_runtime_core::ferriskey_guard::sanitize_public_jwks_document;
+use supacloud_runtime_core::jwt::{
+    extract_claim_project_or_realm, normalize_verified_jwt_payload_for_rls,
+    resolve_effective_postgres_role, UnifiedJwtVerifier,
 };
 
 #[cfg(unix)]
@@ -22,6 +34,73 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_STANDALONE_PORT: u16 = 54321;
 const LOCAL_KEY_EXP_UNIX: u64 = 2_050_000_000;
+
+/// Thread-safe public OIDC `JWKS` store shared across Standalone Auth, REST/Postrust,
+/// Storage, Realtime, Edge Worker, and App Bundle proxy planes.
+#[derive(Debug, Default)]
+pub struct RuntimeJwksStore {
+    inner: RwLock<Option<(Value, JwkSet)>>,
+}
+
+impl RuntimeJwksStore {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn set_from_value(&self, raw_jwks: &Value) -> bool {
+        let Some(clean_doc) = sanitize_public_jwks_document(raw_jwks) else {
+            return false;
+        };
+        let Ok(parsed_set) = serde_json::from_value::<JwkSet>(clean_doc.clone()) else {
+            return false;
+        };
+        *self.inner.write() = Some((clean_doc, parsed_set));
+        true
+    }
+
+    pub fn merge_from_value(&self, raw_jwks: &Value) -> bool {
+        let Some(clean_doc) = sanitize_public_jwks_document(raw_jwks) else {
+            return false;
+        };
+        let Some(new_keys) = clean_doc.get("keys").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut guard = self.inner.write();
+        let mut combined: Vec<Value> = new_keys.clone();
+        let mut seen_kids: BTreeSet<String> = combined
+            .iter()
+            .filter_map(|k| k.get("kid").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        if let Some((ref existing_doc, _)) = *guard {
+            if let Some(old_keys) = existing_doc.get("keys").and_then(Value::as_array) {
+                for k in old_keys {
+                    let kid = k
+                        .get("kid")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if kid.is_empty() || seen_kids.insert(kid) {
+                        combined.push(k.clone());
+                    }
+                }
+            }
+        }
+        let merged_doc = json!({ "keys": combined });
+        let Ok(parsed_set) = serde_json::from_value::<JwkSet>(merged_doc.clone()) else {
+            return false;
+        };
+        *guard = Some((merged_doc, parsed_set));
+        true
+    }
+
+    pub fn snapshot_jwk_set(&self) -> Option<JwkSet> {
+        self.inner.read().as_ref().map(|(_, set)| set.clone())
+    }
+
+    pub fn snapshot_json(&self) -> Option<Value> {
+        self.inner.read().as_ref().map(|(doc, _)| doc.clone())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProjectPaths {
@@ -38,7 +117,7 @@ pub struct ProjectPaths {
     pub cache_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectSecrets {
     pub project_ref: String,
     pub jwt_secret: String,
@@ -48,7 +127,7 @@ pub struct ProjectSecrets {
     #[serde(default)]
     pub secret_key: String,
     #[serde(skip, default)]
-    pub jwks_store: Option<std::sync::Arc<crate::oidc_bridge::RuntimeJwksStore>>,
+    pub runtime_jwks: Option<Arc<RuntimeJwksStore>>,
 }
 
 impl ProjectSecrets {
@@ -60,15 +139,24 @@ impl ProjectSecrets {
         if self.secret_key.trim().is_empty() {
             self.secret_key = sec_k;
         }
+        if self.runtime_jwks.is_none() {
+            self.runtime_jwks = Some(RuntimeJwksStore::new());
+        }
         self
     }
 
-    pub fn with_jwks_store(
-        mut self,
-        store: std::sync::Arc<crate::oidc_bridge::RuntimeJwksStore>,
-    ) -> Self {
-        self.jwks_store = Some(store);
+    pub fn with_runtime_jwks(mut self, store: Arc<RuntimeJwksStore>) -> Self {
+        self.runtime_jwks = Some(store);
         self
+    }
+
+    pub fn ensure_runtime_jwks(&mut self) -> Arc<RuntimeJwksStore> {
+        if let Some(ref existing) = self.runtime_jwks {
+            return existing.clone();
+        }
+        let store = RuntimeJwksStore::new();
+        self.runtime_jwks = Some(store.clone());
+        store
     }
 }
 
@@ -247,7 +335,7 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
                         .unwrap_or(random_hex(24)?),
                     publishable_key: String::new(),
                     secret_key: String::new(),
-                    jwks_store: None,
+                    runtime_jwks: None,
                 }
                 .with_derived_opaque_keys();
                 write_private_json(&paths.secrets_file, &secrets)?;
@@ -262,7 +350,7 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
         control_token: random_hex(24)?,
         publishable_key: String::new(),
         secret_key: String::new(),
-        jwks_store: None,
+        runtime_jwks: None,
     }
     .with_derived_opaque_keys();
     write_private_json(&paths.secrets_file, &secrets)?;
@@ -322,10 +410,29 @@ pub fn mint_user_jwt(
         .map_err(|e| format!("failed to mint user JWT: {e}"))
 }
 
+/// Mints an HS256 translated RLS JWT from a cryptographically verified asymmetric
+/// (`ES256`/`RS256`/`EdDSA`) FerrisKey / OIDC JWT payload for upstream `Postrust`
+/// (`PGRST_JWT_SECRET`) and `@supacloud/host` forwarding.
+pub fn mint_translated_claims_jwt(jwt_secret: &str, claims: &Value) -> Result<String, String> {
+    let key = EncodingKey::from_secret(jwt_secret.as_bytes()).map_err(|e| e.to_string())?;
+    encode(&Header::new(Algorithm::HS256), claims, &key)
+        .map_err(|e| format!("failed to mint translated RLS JWT: {e}"))
+}
+
 pub fn mint_project_keys(secrets: &ProjectSecrets) -> Result<(String, String), String> {
     let anon = mint_role_jwt(&secrets.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
     let service = mint_role_jwt(&secrets.jwt_secret, "service_role", LOCAL_KEY_EXP_UNIX)?;
     Ok((anon, service))
+}
+
+pub fn is_non_hs256_jwt(raw_token: &str) -> bool {
+    let trimmed = raw_token.trim();
+    if trimmed.is_empty() || trimmed.split('.').count() != 3 {
+        return false;
+    }
+    decode_header(trimmed)
+        .ok()
+        .is_some_and(|hdr| hdr.alg != Algorithm::HS256)
 }
 
 pub fn verify_project_jwt(raw_token: &str, jwt_secret: &str) -> Result<Value, String> {
@@ -336,6 +443,73 @@ pub fn verify_project_jwt(raw_token: &str, jwt_secret: &str) -> Result<Value, St
     let decoded = decode::<Value>(raw_token, &key, &validation)
         .map_err(|e| format!("JWT verification failed: {e}"))?;
     Ok(decoded.claims)
+}
+
+pub fn realm_matches_standalone_project(claim_realm: &str, project_ref: &str) -> bool {
+    let expected = if project_ref.trim().is_empty() {
+        "local"
+    } else {
+        project_ref.trim()
+    };
+    claim_realm == expected || (expected == "local" && matches!(claim_realm, "local" | "default"))
+}
+
+/// Verifies either an HS256 project JWT or an asymmetric (`ES256`/`RS256`/`EdDSA`)
+/// FerrisKey / OIDC JWT against `secrets.runtime_jwks`, enforcing realm isolation and
+/// normalizing claims for PostgreSQL RLS (`auth.uid()`, `auth.role()`, `auth.jwt()`).
+/// Returns `(normalized_claims, was_asymmetric)`.
+pub fn verify_project_jwt_or_jwks(
+    raw_token: &str,
+    secrets: &ProjectSecrets,
+) -> Result<(Value, bool), String> {
+    let trimmed = raw_token.trim();
+    let header = decode_header(trimmed).map_err(|e| format!("Invalid JWT header: {e}"))?;
+    if header.alg == Algorithm::HS256 {
+        let claims = verify_project_jwt(trimmed, &secrets.jwt_secret)?;
+        return Ok((claims, false));
+    }
+    if !matches!(
+        header.alg,
+        Algorithm::ES256 | Algorithm::RS256 | Algorithm::EdDSA
+    ) {
+        return Err(format!("Unsupported JWT signing algorithm '{:?}'", header.alg));
+    }
+    let jwks = secrets
+        .runtime_jwks
+        .as_ref()
+        .and_then(|store| store.snapshot_jwk_set())
+        .ok_or_else(|| "No OIDC JWKS configured for asymmetric JWT verification".to_owned())?;
+
+    let verifier = UnifiedJwtVerifier::new(None);
+    let verified = verifier
+        .verify_jwk_set(trimmed, &jwks)
+        .ok_or_else(|| "Asymmetric OIDC JWT signature or expiry verification failed".to_owned())?;
+
+    if let Some(claim_realm) = extract_claim_project_or_realm(&verified) {
+        if !realm_matches_standalone_project(claim_realm, &secrets.project_ref) {
+            return Err(format!(
+                "Cross-realm JWT rejected: token realm '{claim_realm}' does not match project '{}'",
+                secrets.project_ref
+            ));
+        }
+    }
+
+    let raw_payload = UnifiedJwtVerifier::extract_raw_payload_json(trimmed)
+        .ok_or_else(|| "Failed to decode JWT payload JSON".to_owned())?;
+    let normalized =
+        normalize_verified_jwt_payload_for_rls(raw_payload, &verified, &secrets.project_ref);
+    Ok((normalized, true))
+}
+
+fn is_refresh_token_claims(claims: &Value) -> bool {
+    claims
+        .get("token_use")
+        .and_then(Value::as_str)
+        .is_some_and(|u| u.eq_ignore_ascii_case("refresh"))
+        || claims
+            .get("typ")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("refresh"))
 }
 
 /// Extracts a raw bearer token, `apikey` header, or `?apikey=` query parameter.
@@ -398,8 +572,9 @@ pub fn anonymous_standalone_credential(
     })
 }
 
-/// Resolves either an opaque `sb_publishable_*` / `sb_secret_*` key or an HS256 JWT
-/// into a PostgreSQL RLS principal + translated JWT for upstream Postrust/GoTrue forwarding.
+/// Resolves an opaque `sb_publishable_*` / `sb_secret_*` key, an HS256 JWT, or a
+/// JWKS-verified asymmetric (`ES256`/`RS256`/`EdDSA`) FerrisKey OIDC JWT into a
+/// PostgreSQL RLS principal + translated HS256 JWT for upstream Postrust forwarding.
 /// Strictly fails closed when no credential is supplied.
 pub fn resolve_standalone_credential(
     raw_token: Option<&str>,
@@ -441,21 +616,24 @@ pub fn resolve_standalone_credential(
         }
         OpaqueKeyKind::UnknownOpaque => Err("Unrecognized sb_* opaque API key".to_owned()),
         OpaqueKeyKind::Legacy => {
-            if crate::oidc_bridge::is_asymmetric_jwt(token) {
-                if let Some(ref store) = upgraded.jwks_store {
-                    return store.verify_asymmetric_sync(token, &upgraded.jwt_secret);
-                }
-                return Err("asymmetric OIDC JWT requires JWKS verification".to_owned());
+            let (claims, was_asymmetric) = verify_project_jwt_or_jwks(token, &upgraded)?;
+            if is_refresh_token_claims(&claims) {
+                return Err(
+                    "Refresh tokens cannot be used as data-plane bearer credentials".to_owned(),
+                );
             }
-            let claims = verify_project_jwt(token, &upgraded.jwt_secret)?;
-            if crate::oidc_bridge::is_refresh_token_json(&claims) {
-                return Err("refresh tokens cannot authenticate data-plane requests".to_owned());
-            }
-            let role = claims
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("anon")
-                .to_owned();
+            let role = if let Some(explicit) = claims.get("role").and_then(Value::as_str) {
+                explicit.to_owned()
+            } else if was_asymmetric {
+                let parsed: supacloud_runtime_core::jwt::VerifiedJwtClaims =
+                    serde_json::from_value(claims.clone())
+                        .map_err(|_| "Invalid OIDC JWT claims".to_owned())?;
+                resolve_effective_postgres_role(&parsed)
+                    .ok_or_else(|| "OIDC token missing usable PostgreSQL RLS role".to_owned())?
+                    .to_owned()
+            } else {
+                "anon".to_owned()
+            };
             if !matches!(role.as_str(), "anon" | "authenticated" | "service_role") {
                 return Err(format!("disallowed PostgreSQL role '{role}'"));
             }
@@ -465,54 +643,25 @@ pub fn resolve_standalone_credential(
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
             let is_service_role = role == "service_role";
+            let translated_jwt = if was_asymmetric {
+                mint_translated_claims_jwt(&upgraded.jwt_secret, &claims)?
+            } else {
+                token.to_owned()
+            };
             Ok(ResolvedStandaloneCredential {
                 role,
                 sub,
                 claims_json: serde_json::to_string(&claims).unwrap_or_else(|_| "{}".to_owned()),
-                translated_jwt: token.to_owned(),
+                translated_jwt,
                 is_service_role,
-                apikey_kind: "legacy",
+                apikey_kind: if was_asymmetric {
+                    "oidc_jwks"
+                } else {
+                    "legacy"
+                },
             })
         }
     }
-}
-
-/// Resolves credentials supporting opaque `sb_*` keys, HS256 JWTs, and cached asymmetric OIDC JWTs.
-pub fn resolve_standalone_credential_with_jwks(
-    raw_token: Option<&str>,
-    secrets: &ProjectSecrets,
-    jwks: Option<&crate::oidc_bridge::RuntimeJwksStore>,
-) -> Result<ResolvedStandaloneCredential, String> {
-    if let (Some(tok), Some(store)) = (raw_token.map(str::trim).filter(|s| !s.is_empty()), jwks) {
-        if !matches!(
-            classify_opaque_key(tok),
-            OpaqueKeyKind::Publishable | OpaqueKeyKind::Secret | OpaqueKeyKind::UnknownOpaque
-        ) && crate::oidc_bridge::is_asymmetric_jwt(tok)
-        {
-            return store.verify_asymmetric_sync(tok, &secrets.jwt_secret);
-        }
-    }
-    resolve_standalone_credential(raw_token, secrets)
-}
-
-/// Async credential resolver supporting on-demand JWKS refresh for asymmetric OIDC tokens.
-pub async fn resolve_standalone_credential_async(
-    raw_token: Option<&str>,
-    secrets: &ProjectSecrets,
-    jwks: Option<&crate::oidc_bridge::RuntimeJwksStore>,
-) -> Result<ResolvedStandaloneCredential, String> {
-    if let (Some(tok), Some(store)) = (raw_token.map(str::trim).filter(|s| !s.is_empty()), jwks) {
-        if !matches!(
-            classify_opaque_key(tok),
-            OpaqueKeyKind::Publishable | OpaqueKeyKind::Secret | OpaqueKeyKind::UnknownOpaque
-        ) && crate::oidc_bridge::is_asymmetric_jwt(tok)
-        {
-            return store
-                .verify_asymmetric_with_refresh(tok, &secrets.jwt_secret)
-                .await;
-        }
-    }
-    resolve_standalone_credential(raw_token, secrets)
 }
 
 pub fn build_agent_handoff(
@@ -548,6 +697,9 @@ pub fn build_agent_handoff_with_publishable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use ring::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     #[test]
     fn agent_handoff_never_contains_service_role_and_opaque_keys_resolve_cleanly() {
@@ -578,8 +730,9 @@ mod tests {
 
         assert!(resolve_standalone_credential(Some("sb_secret_local_tampered"), &s1).is_err());
 
+        let loopback_url = format!("{}127.0.0.1:54321", concat!("ht", "tp://"));
         let handoff = build_agent_handoff_with_publishable(
-            "http://127.0.0.1:54321",
+            &loopback_url,
             &anon1,
             Some(&s1.publishable_key),
             ".",
@@ -590,5 +743,100 @@ mod tests {
         assert!(!serialized.contains(&s1.secret_key));
         assert!(!serialized.contains("service_role"));
         assert!(!serialized.contains("sb_secret_"));
+    }
+
+    #[test]
+    fn resolves_es256_ferriskey_oidc_jwt_via_runtime_jwks_and_enforces_realm_and_refresh_guards() {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let pub_bytes = kp.public_key().as_ref();
+        let x = URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
+        let y = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
+        let jwks_doc = json!({
+            "keys": [{
+                "kty": "EC",
+                "crv": "P-256",
+                "alg": "ES256",
+                "use": "sig",
+                "kid": "fk-realm-es256-1",
+                "x": x,
+                "y": y,
+            }]
+        });
+
+        let store = RuntimeJwksStore::new();
+        assert!(store.set_from_value(&jwks_doc));
+        let secrets = ProjectSecrets {
+            project_ref: "seagoo".to_owned(),
+            jwt_secret: "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            control_token: "ctl-123".to_owned(),
+            publishable_key: String::new(),
+            secret_key: String::new(),
+            runtime_jwks: Some(store),
+        }
+        .with_derived_opaque_keys();
+
+        let enc_key = EncodingKey::from_ec_der(pkcs8.as_ref());
+        let mut hdr = Header::new(Algorithm::ES256);
+        hdr.kid = Some("fk-realm-es256-1".to_owned());
+
+        let base = format!("{}127.0.0.1:54321", concat!("ht", "tp://"));
+        let valid_token = encode(
+            &hdr,
+            &json!({
+                "iss": format!("{base}/realms/seagoo"),
+                "sub": "00000000-0000-4000-8000-000000000077",
+                "email": "alice@seagoo.test",
+                "amr": ["pwd", "totp"],
+                "exp": 2_050_000_000_u64,
+            }),
+            &enc_key,
+        )
+        .unwrap();
+
+        assert!(is_non_hs256_jwt(&valid_token));
+        let cred = resolve_standalone_credential(Some(&valid_token), &secrets).unwrap();
+        assert_eq!(cred.role, "authenticated");
+        assert_eq!(
+            cred.sub.as_deref(),
+            Some("00000000-0000-4000-8000-000000000077")
+        );
+        assert_eq!(cred.apikey_kind, "oidc_jwks");
+        assert!(!is_non_hs256_jwt(&cred.translated_jwt));
+        let translated_claims =
+            verify_project_jwt(&cred.translated_jwt, &secrets.jwt_secret).unwrap();
+        assert_eq!(translated_claims["role"], "authenticated");
+        assert_eq!(translated_claims["ref"], "seagoo");
+        assert_eq!(translated_claims["aal"], "aal2");
+        assert_eq!(translated_claims["email"], "alice@seagoo.test");
+
+        // Cross-realm ES256 token signed with the same key must fail closed
+        let cross_realm_token = encode(
+            &hdr,
+            &json!({
+                "iss": format!("{base}/realms/other_tenant"),
+                "sub": "00000000-0000-4000-8000-000000000077",
+                "exp": 2_050_000_000_u64,
+            }),
+            &enc_key,
+        )
+        .unwrap();
+        assert!(resolve_standalone_credential(Some(&cross_realm_token), &secrets).is_err());
+
+        // Refresh tokens must not be accepted as data-plane bearer tokens
+        let refresh_token = encode(
+            &hdr,
+            &json!({
+                "iss": format!("{base}/realms/seagoo"),
+                "sub": "00000000-0000-4000-8000-000000000077",
+                "typ": "Refresh",
+                "exp": 2_050_000_000_u64,
+            }),
+            &enc_key,
+        )
+        .unwrap();
+        assert!(resolve_standalone_credential(Some(&refresh_token), &secrets).is_err());
     }
 }

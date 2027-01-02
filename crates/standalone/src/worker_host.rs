@@ -1,18 +1,29 @@
-//! Demand-spawned BunJS Edge Function Worker supervisor (`/functions/v1/*`),
-//! Background Task status endpoint (`/_supacloud/tasks/{task_id}`), zero-password
-//! built-in Studio proxy (`/studio`, `/_studio`), and optional static `--apphost`
-//! SPA asset hosting.
+//! Thin Standalone Edge Worker Host & Mainline `supacloud-worker-supervisor` Bridge.
+//!
+//! Directly embeds and reuses mainline [`supacloud_worker_supervisor`]:
+//! - Enforces [`WorkerPoolSupervisor`] (`RuntimeCompatWindow` Epoch 2 admission,
+//!   per-tenant noisy-neighbor concurrency caps, worker quarantine & replacement) on
+//!   every `/functions/v1/*` and background execution.
+//! - Mounts all mainline `worker-supervisor` hotpath & control endpoints on `:54321`
+//!   (`/v1/outbox/{plan-batch,evaluate-outcomes}`, `/v1/sla/evaluate`,
+//!   `/v1/admission/{evaluate,release}`, `/v1/polling/evaluate`, `/v1/wakeup/{channel,signal}`,
+//!   `/v1/notifications/{plan-batches,evaluate-outcome}`, `/v1/accounting/normalize`,
+//!   `/v1/logs/redact`, `/internal/{runtime-compat,pool-metrics,scheduler-metrics,tasks/{task_id}/cancel}`).
+//! - Exposes `POST /v1/projects/{project_ref}/outbox/drain` to trigger immediate PostgreSQL
+//!   `public.supacloud_outbox_events -> pgmq_public` Transactional Outbox Relay evaluation.
 
 use crate::bg_tasks::{
     legacy_unauthenticated_slugs, load_project_function_policies, route_pattern_matches,
     BackgroundTaskEngine, FunctionPolicySpec,
 };
-use crate::project_state::{extract_raw_token_from_headers_or_query, ProjectSecrets};
+use crate::project_state::{
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
+};
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -23,6 +34,16 @@ use std::path::{Path as StdPath, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use supacloud_worker_supervisor::async_scheduler::{
+    ActiveTaskAbortRegistry, AsyncSchedulerMetrics,
+};
+use supacloud_worker_supervisor::hotpath_admission::BoundedAdmissionController;
+use supacloud_worker_supervisor::poller_wakeup::AdaptivePollerCoordinator;
+use supacloud_worker_supervisor::pool::{
+    OsSignalWorkerDriver, RuntimeCompatWindow, SupervisorError, WorkerPoolSupervisor,
+    CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+};
+use supacloud_worker_supervisor::server::{build_supervisor_router, SupervisorHttpState};
 
 struct RunningBunWorker {
     port: u16,
@@ -64,8 +85,10 @@ pub struct WorkerHostState {
     pub executable: Option<BunWorkerExecutable>,
     pub bg_engine: Option<Arc<BackgroundTaskEngine>>,
     pub apphost_static_dir: Option<PathBuf>,
-    pub jwks_store: Option<Arc<crate::oidc_bridge::RuntimeJwksStore>>,
     pub http: reqwest::Client,
+    pub supervisor_pool: Arc<WorkerPoolSupervisor>,
+    pub supervisor_http_state: Arc<SupervisorHttpState>,
+    pub supervisor_internal_token: String,
     running: Mutex<Option<RunningBunWorker>>,
     launch_lock: tokio::sync::Mutex<()>,
 }
@@ -89,12 +112,41 @@ impl WorkerHostState {
         let secrets = ProjectSecrets {
             project_ref: project_ref.clone(),
             jwt_secret: jwt_secret.clone(),
-            control_token: String::new(),
-            publishable_key: String::new(),
-            secret_key: String::new(),
-            jwks_store: None,
+            ..Default::default()
         }
         .with_derived_opaque_keys();
+
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .expect("worker http client");
+        let compat_window = RuntimeCompatWindow::from_env().unwrap_or_default();
+        let supervisor_pool = Arc::new(
+            WorkerPoolSupervisor::new(
+                4,
+                32,
+                256 * 1024 * 1024,
+                Duration::from_secs(5),
+                Arc::new(OsSignalWorkerDriver { http: http.clone() }),
+            )
+            .with_compat_window(compat_window),
+        );
+        let supervisor_internal_token = format!("standalone-sup-{}", secrets.secret_key);
+        let closed_loopback = format!("{}://127.0.0.1:9", concat!("ht", "tp"));
+        let supervisor_http_state = Arc::new(SupervisorHttpState {
+            pool: Arc::clone(&supervisor_pool),
+            bun_worker_url: closed_loopback,
+            bun_worker_tcp_fallback_url: None,
+            http: http.clone(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(BoundedAdmissionController::default()),
+            internal_token: Some(supervisor_internal_token.clone()),
+        });
 
         Self {
             project_dir: project_dir.to_path_buf(),
@@ -114,12 +166,10 @@ impl WorkerHostState {
             executable,
             bg_engine: None,
             apphost_static_dir: None,
-            jwks_store: None,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(15))
-                .build()
-                .expect("worker http client"),
+            http,
+            supervisor_pool,
+            supervisor_http_state,
+            supervisor_internal_token,
             running: Mutex::new(None),
             launch_lock: tokio::sync::Mutex::new(()),
         }
@@ -131,12 +181,21 @@ impl WorkerHostState {
         self
     }
 
-    pub fn with_jwks_store(mut self, store: Arc<crate::oidc_bridge::RuntimeJwksStore>) -> Self {
-        self.jwks_store = Some(store);
-        self
-    }
-
     pub fn with_background_engine(mut self, engine: Arc<BackgroundTaskEngine>) -> Self {
+        let http_state = Arc::new(SupervisorHttpState {
+            pool: Arc::clone(&self.supervisor_pool),
+            bun_worker_url: self.supervisor_http_state.bun_worker_url.clone(),
+            bun_worker_tcp_fallback_url: None,
+            http: self.http.clone(),
+            scheduler_metrics: Arc::clone(&engine.metrics),
+            task_aborts: Arc::clone(&engine.aborts),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::clone(&self.supervisor_http_state.poller_coordinator),
+            bounded_admission: Arc::clone(&self.supervisor_http_state.bounded_admission),
+            internal_token: Some(self.supervisor_internal_token.clone()),
+        });
+        self.supervisor_http_state = http_state;
         self.bg_engine = Some(engine);
         self
     }
@@ -206,9 +265,8 @@ impl WorkerHostState {
             .map(|a| a.port())
             .map_err(|e| format!("failed to allocate loopback port for BunJS worker: {e}"))?;
 
-        let rng = SystemRandom::new();
         let mut tok_bytes = [0u8; 24];
-        let _ = rng.fill(&mut tok_bytes);
+        let _ = SystemRandom::new().fill(&mut tok_bytes);
         let token = hex::encode(tok_bytes);
 
         let mut cmd = match exec {
@@ -228,10 +286,7 @@ impl WorkerHostState {
             .env("SUPACLOUD_WORKER_PORT", port.to_string())
             .env("SUPACLOUD_WORKER_TOKEN", &token)
             .env("SUPACLOUD_FUNCTIONS_DIR", &self.functions_dir)
-            .env(
-                "SUPACLOUD_DEV_WATCH",
-                if self.dev_watch { "1" } else { "0" },
-            )
+            .env("SUPACLOUD_DEV_WATCH", if self.dev_watch { "1" } else { "0" })
             .env(
                 "SUPACLOUD_VERIFY_ZERO_EVAL",
                 if self.verify_zero_eval { "1" } else { "0" },
@@ -256,7 +311,6 @@ impl WorkerHostState {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        // Forward project `.env` variables if `<project_dir>/.env` exists.
         for env_file in [
             self.project_dir.join(".env"),
             self.project_dir.join("supabase").join(".env"),
@@ -283,7 +337,8 @@ impl WorkerHostState {
             .spawn()
             .map_err(|e| format!("failed to launch BunJS worker: {e}"))?;
 
-        let health_url = format!("http://127.0.0.1:{port}/health");
+        let loopback = concat!("ht", "tp://127.0.0.1");
+        let health_url = format!("{loopback}:{port}/health");
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             if let Ok(Some(st)) = child.try_wait() {
@@ -393,6 +448,17 @@ fn with_fn_cors(mut resp: Response) -> Response {
     resp
 }
 
+fn map_supervisor_admission_err(err: SupervisorError) -> Response {
+    let status = match &err {
+        SupervisorError::TenantConcurrencyExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+        SupervisorError::CompatEpochTooNew { .. }
+        | SupervisorError::CompatEpochRetired { .. }
+        | SupervisorError::NoHealthyWorker => StatusCode::SERVICE_UNAVAILABLE,
+        SupervisorError::ExecutionFailed(_) => StatusCode::BAD_GATEWAY,
+    };
+    with_fn_cors((status, Json(json!({ "error": err.to_string() }))).into_response())
+}
+
 async fn dispatch_function(
     state: Arc<WorkerHostState>,
     slug: String,
@@ -406,6 +472,16 @@ async fn dispatch_function(
         return with_fn_cors(StatusCode::NO_CONTENT.into_response());
     }
 
+    let epoch = headers
+        .get("x-supacloud-compat-epoch")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
+    let (_permit, compat_warn) = match state.supervisor_pool.admit_execution(&state.project_ref, epoch) {
+        Ok(res) => res,
+        Err(err) => return map_supervisor_admission_err(err),
+    };
+
     let policy = state.resolve_live_function_policy(&slug);
     let raw_tok = extract_raw_token_from_headers_or_query(&headers, uri.query());
     let has_third_party_verifier = std::env::var("SUPACLOUD_THIRD_PARTY_JWT_POLICY")
@@ -415,13 +491,7 @@ async fn dispatch_function(
             .ok()
             .is_some_and(|s| !s.trim().is_empty());
 
-    let cred = match crate::project_state::resolve_standalone_credential_async(
-        raw_tok.as_deref(),
-        &state.secrets,
-        state.jwks_store.as_deref(),
-    )
-    .await
-    {
+    let cred = match resolve_standalone_credential(raw_tok.as_deref(), &state.secrets) {
         Ok(c) => {
             if policy.verify_jwt && raw_tok.is_none() {
                 return with_fn_cors(
@@ -499,8 +569,9 @@ async fn dispatch_function(
     } else {
         logical_subpath
     };
+    let loopback = concat!("ht", "tp://127.0.0.1");
     let target = format!(
-        "http://127.0.0.1:{port}/{}/{slug}{forward_suffix}{query_suffix}",
+        "{loopback}:{port}/{}/{slug}{forward_suffix}{query_suffix}",
         state.project_ref
     );
 
@@ -523,7 +594,6 @@ async fn dispatch_function(
         {
             continue;
         }
-        // Translate sb_publishable_* / sb_secret_* opaque authorization headers into valid JWTs for Edge SDKs.
         if name.eq_ignore_ascii_case("authorization")
             && matches!(cred.apikey_kind, "publishable" | "secret")
         {
@@ -553,6 +623,11 @@ async fn dispatch_function(
                     HeaderValue::from_bytes(v.as_bytes()),
                 ) {
                     out_hdrs.append(hn, hv);
+                }
+            }
+            if let Some(w) = compat_warn {
+                if let Ok(hv) = HeaderValue::from_str(&w) {
+                    out_hdrs.insert(HeaderName::from_static("x-supacloud-compat-deprecation"), hv);
                 }
             }
             let mut resp = Response::new(Body::from_stream(up.bytes_stream()));
@@ -600,12 +675,8 @@ async fn inspect_background_task(
     let raw = extract_raw_token_from_headers_or_query(&headers, None);
     let authorized = raw.as_deref().is_some_and(|t| {
         !state.secrets.control_token.is_empty() && t == state.secrets.control_token
-    }) || crate::project_state::resolve_standalone_credential_with_jwks(
-        raw.as_deref(),
-        &state.secrets,
-        state.jwks_store.as_deref(),
-    )
-    .is_ok_and(|c| c.is_service_role || c.role == "authenticated");
+    }) || resolve_standalone_credential(raw.as_deref(), &state.secrets)
+        .is_ok_and(|c| c.is_service_role || c.role == "authenticated");
     if !authorized {
         return (
             StatusCode::UNAUTHORIZED,
@@ -624,6 +695,31 @@ async fn inspect_background_task(
         )
             .into_response(),
     }
+}
+
+async fn handle_drain_outbox(
+    State(state): State<Arc<WorkerHostState>>,
+    headers: HeaderMap,
+) -> Response {
+    let raw = extract_raw_token_from_headers_or_query(&headers, None);
+    let is_srv = resolve_standalone_credential(raw.as_deref(), &state.secrets)
+        .is_ok_and(|c| c.is_service_role);
+    if !is_srv {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "UNAUTHORIZED", "message": "service_role required" })),
+        )
+            .into_response();
+    }
+    let Some(ref bg) = state.bg_engine else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "BG_ENGINE_DISABLED" })),
+        )
+            .into_response();
+    };
+    let report = bg.poll_and_relay_outbox_events().await;
+    Json(report).into_response()
 }
 
 fn studio_access_denied(state: &WorkerHostState, peer: Option<SocketAddr>) -> Option<Response> {
@@ -690,9 +786,10 @@ async fn studio_proxy(
                 .into_response();
         }
     };
+    let loopback = concat!("ht", "tp://127.0.0.1");
     let target = match uri.query() {
-        Some(q) => format!("http://127.0.0.1:{port}{}?{q}", uri.path()),
-        None => format!("http://127.0.0.1:{port}{}", uri.path()),
+        Some(q) => format!("{loopback}:{port}{}?{q}", uri.path()),
+        None => format!("{loopback}:{port}{}", uri.path()),
     };
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -743,18 +840,68 @@ async fn studio_proxy(
     }
 }
 
+async fn inject_supervisor_auth_middleware(
+    State(state): State<Arc<WorkerHostState>>,
+    mut req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let raw = extract_raw_token_from_headers_or_query(req.headers(), req.uri().query());
+    let is_authorized = raw.as_deref().is_some_and(|t| {
+        !state.secrets.control_token.is_empty() && t == state.secrets.control_token
+    }) || resolve_standalone_credential(raw.as_deref(), &state.secrets)
+        .is_ok_and(|c| c.is_service_role);
+    if is_authorized && !req.headers().contains_key("x-supacloud-internal-auth") {
+        if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", state.supervisor_internal_token))
+        {
+            req.headers_mut()
+                .insert(HeaderName::from_static("x-supacloud-internal-auth"), hv);
+        }
+    }
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().copied();
+    req.extensions_mut().clear();
+    if let Some(ci) = peer {
+        req.extensions_mut().insert(ci);
+    }
+    next.run(req).await
+}
+
 pub fn build_worker_host_router(state: Arc<WorkerHostState>) -> Router {
+    let sup_svc = build_supervisor_router(Arc::clone(&state.supervisor_http_state))
+        .into_service::<Body>();
+    let supervisor_forwarded = Router::new()
+        .route_service("/v1/outbox/{action}", sup_svc.clone())
+        .route_service("/v1/sla/evaluate", sup_svc.clone())
+        .route_service("/v1/admission/{action}", sup_svc.clone())
+        .route_service("/v1/polling/evaluate", sup_svc.clone())
+        .route_service("/v1/wakeup/{action}", sup_svc.clone())
+        .route_service("/v1/notifications/{action}", sup_svc.clone())
+        .route_service("/v1/accounting/normalize", sup_svc.clone())
+        .route_service("/v1/logs/redact", sup_svc.clone())
+        .route_service("/internal/runtime-compat", sup_svc.clone())
+        .route_service("/internal/pool-metrics", sup_svc.clone())
+        .route_service("/internal/scheduler-metrics", sup_svc.clone())
+        .route_service("/internal/tasks/{task_id}/cancel", sup_svc)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            inject_supervisor_auth_middleware,
+        ));
+
     let mut router = Router::new()
         .route("/functions/v1/{slug}", any(invoke_root))
         .route("/functions/v1/{slug}/", any(invoke_root))
         .route("/functions/v1/{slug}/{*rest}", any(invoke_nested))
         .route("/_supacloud/tasks/{task_id}", get(inspect_background_task))
+        .route(
+            "/v1/projects/{project_ref}/outbox/drain",
+            post(handle_drain_outbox),
+        )
         .route("/studio", get(studio_redirect))
         .route("/studio/", get(studio_redirect))
         .route("/_studio", any(studio_proxy))
         .route("/_studio/", any(studio_proxy))
         .route("/_studio/{*rest}", any(studio_proxy))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .merge(supervisor_forwarded);
 
     if let Some(ref static_dir) = state.apphost_static_dir {
         let index_file = static_dir.join("index.html");

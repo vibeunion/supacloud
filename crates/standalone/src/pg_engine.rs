@@ -18,16 +18,12 @@ use tokio_postgres::NoTls;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-pub const MIN_SUPPORTED_POSTGRES_MAJOR: u32 = 18;
-pub const MIN_SUPPORTED_POSTGRES_VERSION_NUM: i32 = 180_000;
-
 const TUNED_POSTGRES_CONF_BASE: &str = "\n\
-# SupaCloud Standalone full-parity single-node PostgreSQL 18/19+ settings\n\
+# SupaCloud Standalone full-parity single-node PostgreSQL settings\n\
 listen_addresses = ''\n\
 shared_buffers = 32MB\n\
 dynamic_shared_memory_type = posix\n\
 max_connections = 96\n\
-reserved_connections = 8\n\
 wal_level = logical\n\
 max_wal_senders = 8\n\
 max_replication_slots = 8\n\
@@ -113,6 +109,7 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 CREATE TABLE IF NOT EXISTS auth.users (
+  instance_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email TEXT UNIQUE,
   phone TEXT UNIQUE,
@@ -120,6 +117,10 @@ CREATE TABLE IF NOT EXISTS auth.users (
   email_confirmed_at TIMESTAMPTZ,
   phone_confirmed_at TIMESTAMPTZ,
   last_sign_in_at TIMESTAMPTZ,
+  banned_until TIMESTAMPTZ,
+  deleted_at TIMESTAMPTZ,
+  is_sso_user BOOLEAN NOT NULL DEFAULT false,
+  is_anonymous BOOLEAN NOT NULL DEFAULT false,
   raw_app_meta_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   raw_user_meta_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   role TEXT NOT NULL DEFAULT 'authenticated',
@@ -127,6 +128,11 @@ CREATE TABLE IF NOT EXISTS auth.users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS instance_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::uuid;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until TIMESTAMPTZ;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS is_sso_user BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS is_anonymous BOOLEAN NOT NULL DEFAULT false;
 GRANT SELECT ON TABLE auth.users TO service_role;
 
 CREATE SCHEMA IF NOT EXISTS storage;
@@ -246,8 +252,8 @@ BEGIN
     END;
   END IF;
 
-  IF to_regnamespace('pgmq') IS NULL THEN
-    CREATE SCHEMA pgmq;
+  IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgmq') THEN
+    CREATE SCHEMA IF NOT EXISTS pgmq;
     REVOKE ALL ON SCHEMA pgmq FROM PUBLIC, anon, authenticated;
     GRANT USAGE ON SCHEMA pgmq TO service_role;
 
@@ -259,13 +265,35 @@ BEGIN
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
-    CREATE TYPE pgmq.message_record AS (
-      msg_id BIGINT,
-      read_ct INTEGER,
-      enqueued_at TIMESTAMPTZ,
-      vt TIMESTAMPTZ,
-      message JSONB
-    );
+    IF to_regtype('pgmq.message_record') IS NULL THEN
+      CREATE TYPE pgmq.message_record AS (
+        msg_id BIGINT,
+        read_ct INTEGER,
+        enqueued_at TIMESTAMPTZ,
+        vt TIMESTAMPTZ,
+        message JSONB
+      );
+    END IF;
+
+    IF to_regtype('pgmq.queue_record') IS NULL THEN
+      CREATE TYPE pgmq.queue_record AS (
+        queue_name TEXT,
+        created_at TIMESTAMPTZ,
+        is_partitioned BOOLEAN,
+        is_unlogged BOOLEAN
+      );
+    END IF;
+
+    IF to_regtype('pgmq.metrics_result') IS NULL THEN
+      CREATE TYPE pgmq.metrics_result AS (
+        queue_name TEXT,
+        queue_length BIGINT,
+        newest_msg_age_sec INTEGER,
+        oldest_msg_age_sec INTEGER,
+        total_messages BIGINT,
+        scrape_time TIMESTAMPTZ
+      );
+    END IF;
 
     CREATE OR REPLACE FUNCTION pgmq.create(queue_name TEXT) RETURNS VOID
     LANGUAGE plpgsql SECURITY DEFINER AS $fn$
@@ -274,7 +302,9 @@ BEGIN
       IF clean IS NULL OR clean !~ '^[a-z0-9][a-z0-9_-]{0,60}$' THEN
         RAISE EXCEPTION 'invalid pgmq queue name: %', queue_name USING ERRCODE = '22023';
       END IF;
-      INSERT INTO pgmq.meta (queue_name, physical_name) VALUES (clean, clean) ON CONFLICT DO NOTHING;
+      INSERT INTO pgmq.meta (queue_name, physical_name, is_partitioned, is_unlogged)
+      VALUES (clean, clean, false, false)
+      ON CONFLICT DO NOTHING;
       EXECUTE format('CREATE TABLE IF NOT EXISTS pgmq.%I (
         msg_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         read_ct INTEGER NOT NULL DEFAULT 0,
@@ -290,13 +320,60 @@ BEGIN
         message JSONB)', 'a_' || clean);
     END $fn$;
 
+    CREATE OR REPLACE FUNCTION pgmq.create_non_partitioned(queue_name TEXT) RETURNS VOID
+    LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    BEGIN
+      PERFORM pgmq.create(queue_name);
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.create_unlogged(queue_name TEXT) RETURNS VOID
+    LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      IF clean IS NULL OR clean !~ '^[a-z0-9][a-z0-9_-]{0,60}$' THEN
+        RAISE EXCEPTION 'invalid pgmq queue name: %', queue_name USING ERRCODE = '22023';
+      END IF;
+      INSERT INTO pgmq.meta (queue_name, physical_name, is_partitioned, is_unlogged)
+      VALUES (clean, clean, false, true)
+      ON CONFLICT DO NOTHING;
+      EXECUTE format('CREATE UNLOGGED TABLE IF NOT EXISTS pgmq.%I (
+        msg_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        read_ct INTEGER NOT NULL DEFAULT 0,
+        enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        vt TIMESTAMPTZ NOT NULL DEFAULT now(),
+        message JSONB)', 'q_' || clean);
+      EXECUTE format('CREATE UNLOGGED TABLE IF NOT EXISTS pgmq.%I (
+        msg_id BIGINT PRIMARY KEY,
+        read_ct INTEGER NOT NULL DEFAULT 0,
+        enqueued_at TIMESTAMPTZ NOT NULL,
+        archived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        vt TIMESTAMPTZ,
+        message JSONB)', 'a_' || clean);
+    END $fn$;
+
     CREATE OR REPLACE FUNCTION pgmq.send(queue_name TEXT, msg JSONB, delay INTEGER DEFAULT 0)
     RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
     DECLARE id BIGINT; clean TEXT := lower(btrim(queue_name));
     BEGIN
       EXECUTE format('INSERT INTO pgmq.%I (vt, message) VALUES (now() + make_interval(secs => $1), $2) RETURNING msg_id', 'q_' || clean)
-        INTO id USING delay, msg;
+        INTO id USING COALESCE(delay, 0), msg;
       RETURN id;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.send_batch(queue_name TEXT, msgs JSONB[], delay INTEGER DEFAULT 0)
+    RETURNS SETOF BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      IF msgs IS NULL OR cardinality(msgs) = 0 THEN
+        RETURN;
+      END IF;
+      RETURN QUERY EXECUTE format($q$
+        INSERT INTO pgmq.%I (vt, message)
+        SELECT now() + make_interval(secs => $1), m.item
+        FROM unnest($2) WITH ORDINALITY AS m(item, ord)
+        ORDER BY m.ord
+        RETURNING msg_id
+      $q$, 'q_' || clean) USING COALESCE(delay, 0), msgs;
     END $fn$;
 
     CREATE OR REPLACE FUNCTION pgmq.read(queue_name TEXT, vt INTEGER, qty INTEGER)
@@ -313,6 +390,32 @@ BEGIN
       $q$, 'q_' || clean, 'q_' || clean) USING qty, vt;
     END $fn$;
 
+    CREATE OR REPLACE FUNCTION pgmq.pop(queue_name TEXT)
+    RETURNS SETOF pgmq.message_record LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      RETURN QUERY EXECUTE format($q$
+        WITH cte AS (
+          SELECT msg_id FROM pgmq.%I WHERE vt <= now() ORDER BY msg_id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM pgmq.%I m USING cte
+        WHERE m.msg_id = cte.msg_id
+        RETURNING m.msg_id, m.read_ct, m.enqueued_at, m.vt, m.message
+      $q$, 'q_' || clean, 'q_' || clean);
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.set_vt(queue_name TEXT, msg_id BIGINT, vt INTEGER)
+    RETURNS SETOF pgmq.message_record LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      RETURN QUERY EXECUTE format($q$
+        UPDATE pgmq.%I m
+        SET vt = now() + make_interval(secs => $2)
+        WHERE m.msg_id = $1
+        RETURNING m.msg_id, m.read_ct, m.enqueued_at, m.vt, m.message
+      $q$, 'q_' || clean) USING msg_id, vt;
+    END $fn$;
+
     CREATE OR REPLACE FUNCTION pgmq.delete(queue_name TEXT, msg_id BIGINT)
     RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER AS $fn$
     DECLARE n INTEGER; clean TEXT := lower(btrim(queue_name));
@@ -320,6 +423,16 @@ BEGIN
       EXECUTE format('DELETE FROM pgmq.%I WHERE msg_id = $1', 'q_' || clean) USING msg_id;
       GET DIAGNOSTICS n = ROW_COUNT;
       RETURN n > 0;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.delete(queue_name TEXT, msg_ids BIGINT[])
+    RETURNS SETOF BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      RETURN QUERY EXECUTE format(
+        'DELETE FROM pgmq.%I WHERE msg_id = ANY($1) RETURNING msg_id',
+        'q_' || clean
+      ) USING msg_ids;
     END $fn$;
 
     CREATE OR REPLACE FUNCTION pgmq.archive(queue_name TEXT, msg_id BIGINT)
@@ -335,11 +448,200 @@ BEGIN
       RETURN n > 0;
     END $fn$;
 
+    CREATE OR REPLACE FUNCTION pgmq.archive(queue_name TEXT, msg_ids BIGINT[])
+    RETURNS SETOF BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      RETURN QUERY EXECUTE format($q$
+        WITH del AS (DELETE FROM pgmq.%I WHERE msg_id = ANY($1) RETURNING *)
+        INSERT INTO pgmq.%I (msg_id, read_ct, enqueued_at, vt, message)
+        SELECT msg_id, read_ct, enqueued_at, vt, message FROM del
+        RETURNING msg_id
+      $q$, 'q_' || clean, 'a_' || clean) USING msg_ids;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.purge_queue(queue_name TEXT)
+    RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE n BIGINT; clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      EXECUTE format('DELETE FROM pgmq.%I', 'q_' || clean);
+      GET DIAGNOSTICS n = ROW_COUNT;
+      RETURN n;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.drop_queue(queue_name TEXT)
+    RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE n INTEGER; clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      IF clean IS NULL OR clean !~ '^[a-z0-9][a-z0-9_-]{0,60}$' THEN
+        RETURN false;
+      END IF;
+      EXECUTE format('DROP TABLE IF EXISTS pgmq.%I', 'q_' || clean);
+      EXECUTE format('DROP TABLE IF EXISTS pgmq.%I', 'a_' || clean);
+      DELETE FROM pgmq.meta WHERE pgmq.meta.queue_name = clean;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      RETURN n > 0;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.list_queues()
+    RETURNS SETOF pgmq.queue_record LANGUAGE sql STABLE SECURITY DEFINER AS $fn$
+      SELECT queue_name, created_at, is_partitioned, is_unlogged
+      FROM pgmq.meta
+      ORDER BY queue_name;
+    $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.metrics(queue_name TEXT)
+    RETURNS pgmq.metrics_result LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE
+      clean TEXT := lower(btrim(queue_name));
+      q_len BIGINT := 0;
+      tot_len BIGINT := 0;
+      newest_age INTEGER;
+      oldest_age INTEGER;
+      res pgmq.metrics_result;
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pgmq.meta m WHERE m.queue_name = clean) THEN
+        RAISE EXCEPTION 'queue % does not exist', queue_name USING ERRCODE = '42P01';
+      END IF;
+      EXECUTE format($q$
+        SELECT
+          count(*)::bigint,
+          EXTRACT(EPOCH FROM (now() - max(enqueued_at)))::integer,
+          EXTRACT(EPOCH FROM (now() - min(enqueued_at)))::integer
+        FROM pgmq.%I
+      $q$, 'q_' || clean) INTO q_len, newest_age, oldest_age;
+      EXECUTE format('SELECT (%L::bigint + count(*)::bigint) FROM pgmq.%I', q_len, 'a_' || clean)
+        INTO tot_len;
+      res := ROW(clean, q_len, newest_age, oldest_age, tot_len, now())::pgmq.metrics_result;
+      RETURN res;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.metrics_all()
+    RETURNS SETOF pgmq.metrics_result LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE rec RECORD;
+    BEGIN
+      FOR rec IN SELECT m.queue_name FROM pgmq.meta m ORDER BY m.queue_name LOOP
+        RETURN NEXT pgmq.metrics(rec.queue_name);
+      END LOOP;
+    END $fn$;
+
     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgmq TO service_role;
   END IF;
 END
 $pgmq_boot$;
 "#;
+
+pub const PGMQ_PUBLIC_BOOTSTRAP_SQL: &str =
+    include_str!("../../meta-db/sql/sql-modules/pgmq-public.sql");
+
+pub const PGMQ_STANDALONE_EXTENSIONS_SQL: &str = r#"
+CREATE OR REPLACE FUNCTION pgmq_public.set_vt(queue_name text, message_id bigint, sleep_seconds integer DEFAULT 0)
+RETURNS TABLE (
+  msg_id text, read_ct integer, enqueued_at timestamptz,
+  last_read_at timestamptz, vt timestamptz, message jsonb, headers jsonb
+)
+LANGUAGE sql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT receipt.msg_id::text, receipt.read_ct, receipt.enqueued_at,
+    (to_jsonb(receipt)->>'last_read_at')::timestamptz, receipt.vt,
+    receipt.message, to_jsonb(receipt)->'headers'
+  FROM pgmq.set_vt(
+    pgmq_public.require_public_queue(queue_name),
+    pgmq_public.require_message_id(message_id),
+    pgmq_public.require_seconds(sleep_seconds)
+  ) AS receipt;
+$$;
+REVOKE ALL ON FUNCTION pgmq_public.set_vt(text, bigint, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pgmq_public.set_vt(text, bigint, integer) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION pgmq_public.create_queue(queue_name text, unlogged boolean DEFAULT false)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE clean text := pgmq_public.require_public_queue(queue_name);
+BEGIN
+  IF COALESCE(unlogged, false) THEN
+    PERFORM pgmq.create_unlogged(clean);
+  ELSE
+    PERFORM pgmq.create(clean);
+  END IF;
+  RETURN jsonb_build_object('queue_name', clean, 'is_unlogged', COALESCE(unlogged, false));
+END;
+$$;
+REVOKE ALL ON FUNCTION pgmq_public.create_queue(text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pgmq_public.create_queue(text, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION pgmq_public.purge_queue(queue_name text)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  clean text := pgmq_public.require_public_queue(queue_name);
+  purged_count bigint;
+BEGIN
+  purged_count := pgmq.purge_queue(clean);
+  RETURN jsonb_build_object('queue_name', clean, 'purged', purged_count);
+END;
+$$;
+REVOKE ALL ON FUNCTION pgmq_public.purge_queue(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pgmq_public.purge_queue(text) TO service_role;
+
+CREATE OR REPLACE FUNCTION pgmq_public.drop_queue(queue_name text)
+RETURNS boolean
+LANGUAGE sql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$ SELECT pgmq.drop_queue(pgmq_public.require_public_queue(queue_name)); $$;
+REVOKE ALL ON FUNCTION pgmq_public.drop_queue(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pgmq_public.drop_queue(text) TO service_role;
+
+CREATE OR REPLACE FUNCTION pgmq_public.list_queues()
+RETURNS TABLE (queue_name text, created_at timestamptz, is_partitioned boolean, is_unlogged boolean)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$ SELECT q.queue_name, q.created_at, q.is_partitioned, q.is_unlogged FROM pgmq.list_queues() AS q; $$;
+REVOKE ALL ON FUNCTION pgmq_public.list_queues() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pgmq_public.list_queues() TO service_role;
+
+CREATE OR REPLACE FUNCTION pgmq_public.metrics(queue_name text)
+RETURNS pgmq.metrics_result
+LANGUAGE sql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$ SELECT * FROM pgmq.metrics(pgmq_public.require_public_queue(queue_name)); $$;
+REVOKE ALL ON FUNCTION pgmq_public.metrics(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pgmq_public.metrics(text) TO service_role;
+"#;
+
+async fn execute_core_and_pgmq_bootstrap(client: &tokio_postgres::Client) -> Result<(), String> {
+    client
+        .batch_execute(CORE_BOOTSTRAP_SQL)
+        .await
+        .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
+    client
+        .batch_execute(PGMQ_PUBLIC_BOOTSTRAP_SQL)
+        .await
+        .map_err(|e| format!("PostgreSQL pgmq_public bootstrap failed: {e}"))?;
+    client
+        .batch_execute(PGMQ_STANDALONE_EXTENSIONS_SQL)
+        .await
+        .map_err(|e| format!("PostgreSQL pgmq_public standalone extensions bootstrap failed: {e}"))?;
+    crate::sql_modules_parity::execute_mainline_sql_modules_bootstrap(client).await?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredMigration {
@@ -382,6 +684,11 @@ pub struct ParsedPgEndpoint {
 pub struct ManagedPostgresHandle {
     pub dsn: String,
     pub sqlx_uri: String,
+    pub tcp_host: String,
+    pub tcp_port: u16,
+    pub db_user: String,
+    pub db_password: String,
+    pub db_name: String,
     pub pool: Pool,
     pub is_embedded: bool,
     child: Option<Child>,
@@ -514,44 +821,6 @@ pub fn parse_pg_dsn_endpoint(dsn: &str) -> ParsedPgEndpoint {
     }
 }
 
-pub fn parse_postgres_version_major(raw: &str) -> Option<u32> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let after_label = trimmed.split("PostgreSQL)").nth(1).unwrap_or(trimmed);
-    for token in after_label.split_whitespace() {
-        let digits: String = token.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() {
-            if let Ok(major) = digits.parse::<u32>() {
-                if major > 0 {
-                    return Some(major);
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn detect_postgres_install_major(pg_install: &Path) -> Option<u32> {
-    let postgres_bin = pg_install.join("bin").join("postgres");
-    let initdb_bin = pg_install.join("bin").join("initdb");
-    if !postgres_bin.is_file() || !initdb_bin.is_file() {
-        return None;
-    }
-    let mut cmd = Command::new(&postgres_bin);
-    apply_relocated_pg_env(&mut cmd, pg_install);
-    let out = cmd.arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    parse_postgres_version_major(&stdout).or_else(|| {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        parse_postgres_version_major(&stderr)
-    })
-}
-
 pub fn discover_postgres_install_dir(
     embedded_pg_dir: Option<&Path>,
     explicit_pg_dir: Option<&Path>,
@@ -596,14 +865,15 @@ pub fn discover_postgres_install_dir(
     }
 
     candidates.extend([
-        PathBuf::from("/opt/homebrew/opt/postgresql@19"),
         PathBuf::from("/opt/homebrew/opt/postgresql@18"),
+        PathBuf::from("/opt/homebrew/opt/postgresql@19"),
         PathBuf::from("/opt/homebrew/opt/postgresql"),
-        PathBuf::from("/usr/local/opt/postgresql@19"),
         PathBuf::from("/usr/local/opt/postgresql@18"),
         PathBuf::from("/usr/local/opt/postgresql"),
-        PathBuf::from("/usr/lib/postgresql/19"),
         PathBuf::from("/usr/lib/postgresql/18"),
+        PathBuf::from("/usr/lib/postgresql/17"),
+        PathBuf::from("/usr/lib/postgresql/16"),
+        PathBuf::from("/usr/lib/postgresql/15"),
     ]);
 
     if let Ok(path_var) = std::env::var("PATH") {
@@ -617,8 +887,7 @@ pub fn discover_postgres_install_dir(
     }
 
     candidates.into_iter().find(|dir| {
-        detect_postgres_install_major(dir)
-            .is_some_and(|major| major >= MIN_SUPPORTED_POSTGRES_MAJOR)
+        dir.join("bin").join("postgres").is_file() && dir.join("bin").join("initdb").is_file()
     })
 }
 
@@ -651,8 +920,8 @@ fn collect_relocated_lib_dirs(pg_install: &Path) -> Vec<PathBuf> {
         dirs.push(lib.clone());
         for sub_name in [
             "postgresql",
-            "postgresql@19",
             "postgresql@18",
+            "postgresql@19",
             "x86_64-linux-gnu",
             "aarch64-linux-gnu",
         ] {
@@ -736,24 +1005,20 @@ pub async fn start_or_connect_postgres(
             .get()
             .await
             .map_err(|e| format!("failed to connect to PostgreSQL ({dsn}): {e}"))?;
-        let version_num: i32 = client
-            .query_one("SELECT current_setting('server_version_num')::int", &[])
-            .await
-            .map_err(|e| format!("failed to inspect PostgreSQL server_version_num: {e}"))?
-            .get(0);
-        if version_num < MIN_SUPPORTED_POSTGRES_VERSION_NUM {
-            return Err(format!(
-                "SupaCloud requires PostgreSQL 18 or 19+ (server_version_num >= {MIN_SUPPORTED_POSTGRES_VERSION_NUM}); connected server reported {version_num}"
-            ));
-        }
-        client
-            .batch_execute(CORE_BOOTSTRAP_SQL)
-            .await
-            .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
-        crate::sql_modules::bootstrap_mainline_sql_modules(&client).await?;
+        execute_core_and_pgmq_bootstrap(&client).await?;
+        let ep = parse_pg_dsn_endpoint(dsn);
         return Ok(ManagedPostgresHandle {
             dsn: dsn.to_owned(),
             sqlx_uri: to_sqlx_compatible_uri(dsn),
+            tcp_host: if ep.host.starts_with('/') {
+                "127.0.0.1".to_owned()
+            } else {
+                ep.host
+            },
+            tcp_port: ep.port,
+            db_user: ep.user,
+            db_password: ep.password,
+            db_name: ep.dbname,
             pool,
             is_embedded: false,
             child: None,
@@ -763,41 +1028,13 @@ pub async fn start_or_connect_postgres(
 
     let pg_install = discover_postgres_install_dir(embedded_pg_dir, explicit_pg_dir, cache_dir)
         .ok_or_else(|| {
-            "No embedded or local PostgreSQL 18/19+ installation found (provide --db-url, --postgres-dir, install postgresql@19 or postgresql@18, or use a full-parity single-file build packed with --postgres-dir)".to_owned()
-        })?;
-    let bin_major = detect_postgres_install_major(&pg_install)
-        .filter(|&m| m >= MIN_SUPPORTED_POSTGRES_MAJOR)
-        .ok_or_else(|| {
-            format!(
-                "PostgreSQL at '{}' is unsupported; SupaCloud requires PostgreSQL 18 or 19+",
-                pg_install.display()
-            )
+            "No embedded or local PostgreSQL installation found (provide --db-url, --postgres-dir, install postgresql@18, or use a full-parity single-file build packed with --postgres-dir)".to_owned()
         })?;
     let initdb_bin = pg_install.join("bin").join("initdb");
     let postgres_bin = pg_install.join("bin").join("postgres");
     let relocated_bki_dir = find_relocated_bki_share_dir(&pg_install);
 
-    let pg_version_file = data_dir.join("PG_VERSION");
-    if pg_version_file.is_file() {
-        let data_major = fs::read_to_string(&pg_version_file)
-            .ok()
-            .and_then(|s| s.trim().split('.').next()?.parse::<u32>().ok());
-        match data_major {
-            Some(m) if m < MIN_SUPPORTED_POSTGRES_MAJOR => {
-                return Err(format!(
-                    "Existing PostgreSQL data directory at '{}' is PG {m}, which is below the minimum supported PostgreSQL {MIN_SUPPORTED_POSTGRES_MAJOR}; back up and run `supacloud-standalone db reset`",
-                    data_dir.display()
-                ));
-            }
-            Some(m) if m != bin_major => {
-                return Err(format!(
-                    "Existing PostgreSQL data directory at '{}' is PG {m}, but active binary is PG {bin_major}; point --postgres-dir to PG {m} or back up and run `supacloud-standalone db reset`",
-                    data_dir.display()
-                ));
-            }
-            _ => {}
-        }
-    } else {
+    if !data_dir.join("PG_VERSION").is_file() {
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
@@ -829,11 +1066,20 @@ pub async fn start_or_connect_postgres(
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
+        let major_ver: u32 = fs::read_to_string(data_dir.join("PG_VERSION"))
+            .ok()
+            .and_then(|s| s.trim().split('.').next()?.parse().ok())
+            .unwrap_or(18);
+        let reserved_line = if major_ver >= 16 {
+            "reserved_connections = 8\n"
+        } else {
+            ""
+        };
         let conf_path = data_dir.join("postgresql.conf");
         let existing_conf = fs::read_to_string(&conf_path).unwrap_or_default();
         fs::write(
             &conf_path,
-            format!("{existing_conf}{TUNED_POSTGRES_CONF_BASE}"),
+            format!("{existing_conf}{TUNED_POSTGRES_CONF_BASE}{reserved_line}"),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -850,6 +1096,11 @@ pub async fn start_or_connect_postgres(
         fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
     }
+    let tcp_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+        .ok_or_else(|| "failed to allocate ephemeral loopback port for embedded PostgreSQL".to_owned())?;
 
     let mut pg_cmd = Command::new(&postgres_bin);
     apply_relocated_pg_env(&mut pg_cmd, &pg_install);
@@ -858,9 +1109,11 @@ pub async fn start_or_connect_postgres(
         .arg(data_dir)
         .arg("-k")
         .arg(&socket_dir)
+        .arg("-p")
+        .arg(tcp_port.to_string())
         .args([
             "-c",
-            "listen_addresses=",
+            "listen_addresses=127.0.0.1",
             "-c",
             "timezone=UTC",
             "-c",
@@ -900,7 +1153,7 @@ pub async fn start_or_connect_postgres(
         .map_err(|e| format!("failed to spawn embedded postgres: {e}"))?;
 
     let dsn = format!(
-        "host={} user=postgres dbname=postgres",
+        "host={} port={tcp_port} user=postgres dbname=postgres",
         socket_dir.display()
     );
     let sqlx_uri = to_sqlx_compatible_uri(&dsn);
@@ -927,14 +1180,15 @@ pub async fn start_or_connect_postgres(
         }
         if let Ok(client) = pool.get().await {
             if client.simple_query("SELECT 1").await.is_ok() {
-                client
-                    .batch_execute(CORE_BOOTSTRAP_SQL)
-                    .await
-                    .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
-                crate::sql_modules::bootstrap_mainline_sql_modules(&client).await?;
+                execute_core_and_pgmq_bootstrap(&client).await?;
                 return Ok(ManagedPostgresHandle {
                     dsn,
                     sqlx_uri,
+                    tcp_host: "127.0.0.1".to_owned(),
+                    tcp_port,
+                    db_user: "postgres".to_owned(),
+                    db_password: String::new(),
+                    db_name: "postgres".to_owned(),
                     pool,
                     is_embedded: true,
                     child: Some(child),
@@ -1651,35 +1905,5 @@ mod tests {
     fn bootstrap_sql_enables_pgvector_when_available() {
         assert!(CORE_BOOTSTRAP_SQL.contains("pg_available_extensions WHERE name = 'vector'"));
         assert!(CORE_BOOTSTRAP_SQL.contains("CREATE EXTENSION IF NOT EXISTS vector;"));
-    }
-
-    #[test]
-    fn parses_and_enforces_postgres_18_19_minimum_major() {
-        assert_eq!(
-            parse_postgres_version_major("postgres (PostgreSQL) 19.0 (Ubuntu 19.0-2.pgdg24.04+1)"),
-            Some(19)
-        );
-        assert_eq!(
-            parse_postgres_version_major("postgres (PostgreSQL) 18.3"),
-            Some(18)
-        );
-        assert_eq!(
-            parse_postgres_version_major("postgres (PostgreSQL) 19beta2"),
-            Some(19)
-        );
-        assert!(parse_postgres_version_major("19.1").unwrap() >= MIN_SUPPORTED_POSTGRES_MAJOR);
-        assert!(
-            parse_postgres_version_major("postgres (PostgreSQL) 18.3").unwrap()
-                >= MIN_SUPPORTED_POSTGRES_MAJOR
-        );
-        assert!(
-            parse_postgres_version_major("postgres (PostgreSQL) 17.4").unwrap()
-                < MIN_SUPPORTED_POSTGRES_MAJOR
-        );
-        assert!(
-            parse_postgres_version_major("postgres (PostgreSQL) 16.8").unwrap()
-                < MIN_SUPPORTED_POSTGRES_MAJOR
-        );
-        assert_eq!(parse_postgres_version_major(""), None);
     }
 }

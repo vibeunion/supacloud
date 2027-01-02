@@ -336,6 +336,7 @@ pub async fn serve_native_object_download(
             &clean_key,
             &mime,
             &thumbor_path,
+            query,
             require_public_bucket,
         )
         .await;
@@ -545,12 +546,61 @@ pub(super) async fn invoke_image_gateway_transform(
     clean_key: &str,
     content_type: &str,
     target_endpoint_path: &str,
+    raw_query: Option<&str>,
     is_public: bool,
 ) -> Response {
     let bytes = match read_physical_bytes(state, project_ref, bucket, clean_key).await {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    if super::read_fallback_env_var("IMAGE_TRANSFORM_URL").is_none()
+        && !target_endpoint_path.starts_with("/media/")
+        && target_endpoint_path != "/meta/"
+    {
+        if let Some(hook) = state.storage_compat.in_process_image_transform() {
+            let ct_owned = content_type.to_owned();
+            let q_owned = raw_query.map(str::to_owned);
+            let raw_vec = bytes.to_vec();
+            let joined =
+                tokio::task::spawn_blocking(move || hook(&raw_vec, &ct_owned, q_owned.as_deref()))
+                    .await;
+            return match joined {
+                Ok(Ok((out_bytes, out_mime))) => {
+                    let out_len = out_bytes.len();
+                    let body = if *method == Method::HEAD {
+                        Body::empty()
+                    } else {
+                        Body::from(Bytes::from(out_bytes))
+                    };
+                    let mut out = Response::new(body);
+                    *out.status_mut() = StatusCode::OK;
+                    out.headers_mut().insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static(out_mime),
+                    );
+                    if let Ok(hv) = HeaderValue::from_str(&out_len.to_string()) {
+                        out.headers_mut()
+                            .insert(axum::http::header::CONTENT_LENGTH, hv);
+                    }
+                    out.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        HeaderValue::from_static(if is_public {
+                            "public, max-age=3600, stale-while-revalidate=86400"
+                        } else {
+                            "private, no-store"
+                        }),
+                    );
+                    out
+                }
+                Ok(Err(msg)) => storage_err(StatusCode::BAD_REQUEST, "InvalidImage", msg),
+                Err(_) => storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "TransformError",
+                    "In-process image transform worker panicked",
+                ),
+            };
+        }
+    }
     let target = format!("{}{target_endpoint_path}", image_transform_base_url());
     let mut req = state
         .http

@@ -17,6 +17,7 @@
 pub mod client;
 pub mod migration;
 pub mod oidc_bridge;
+pub mod session;
 pub mod sms_otp;
 pub mod webhook;
 
@@ -26,8 +27,9 @@ pub use client::{
     FerrisKeyAdminCredentials, FerrisKeyAegisMapperSpec, FerrisKeyBrokerClient,
     FerrisKeyBrokerError, FerrisKeyClientSpec, FerrisKeyProvisionBlueprint,
     FerrisKeyRealmSettingsSpec, FerrisKeyTokenExchangeRequest, FerrisKeyUserUpsertInput,
-    DEFAULT_FERRISKEY_ADMIN_CLIENT_ID, DEFAULT_FERRISKEY_ADMIN_REALM, DEFAULT_FERRISKEY_PORT,
-    RFC8693_ACCESS_TOKEN_TYPE, RFC8693_REFRESH_TOKEN_TYPE, RFC8693_TOKEN_EXCHANGE_GRANT,
+    ProvisionedFerrisKeyRealm, DEFAULT_FERRISKEY_ADMIN_CLIENT_ID, DEFAULT_FERRISKEY_ADMIN_REALM,
+    DEFAULT_FERRISKEY_PORT, RFC8693_ACCESS_TOKEN_TYPE, RFC8693_REFRESH_TOKEN_TYPE,
+    RFC8693_TOKEN_EXCHANGE_GRANT,
 };
 pub use migration::{
     build_ferris_ctl_import_command, classify_bcrypt_hash, export_gotrue_passwords_csv,
@@ -35,8 +37,10 @@ pub use migration::{
     FerrisCtlImportSpec, GoTrueSourceUserRecord, MigratedFerrisKeyUserPlan, MigrationBatchSummary,
 };
 pub use oidc_bridge::{
-    build_abyss_identity_provider_payload, handle_domestic_oidc_bridge_request,
-    is_oidc_bridge_subpath, DomesticOidcBridgeConfig, DomesticOidcProviderKind,
+    build_abyss_identity_provider_payload, build_internal_broker_idp_payload,
+    handle_domestic_oidc_bridge_request, handle_internal_broker_oidc_request,
+    internal_broker_issuer, is_oidc_bridge_subpath, mint_internal_broker_assertion_code,
+    DomesticOidcBridgeConfig, DomesticOidcProviderKind, INTERNAL_BROKER_IDP_ALIAS,
 };
 pub use sms_otp::{
     handle_native_sms_otp_request, is_native_sms_otp_subpath, NativeSmsOtpContext,

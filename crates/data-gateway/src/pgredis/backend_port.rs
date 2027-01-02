@@ -180,6 +180,10 @@ pub trait TenantBackendPort: Send + Sync {
         Box::pin(async move { None })
     }
 
+    fn raw_pg_pool(&self) -> Option<deadpool_postgres::Pool> {
+        None
+    }
+
     fn apply_invalidation_payload(&self, _payload: &str) -> bool {
         false
     }

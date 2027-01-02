@@ -10,6 +10,7 @@ pub mod function_auth;
 pub mod gateway;
 pub mod legacy_storage_compat_routes;
 pub mod locks;
+pub mod mqtt_ingress_core;
 pub mod pgredis;
 pub mod sdk_proxy;
 pub mod server;

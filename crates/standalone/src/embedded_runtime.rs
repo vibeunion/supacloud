@@ -2,8 +2,8 @@
 //!
 //! Solves single-file bundling of:
 //! - Compiled BunJS Edge Function + Studio Worker (`supacloud-standalone-worker`),
-//! - Embedded `postrust` (`v6.0.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`),
-//! - Embedded `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar),
+//! - Embedded `postrust` (`v6.0.0+supacloud.1` `/rest/v1/*` + `/graphql/v1`),
+//! - Embedded Zero-Fork `ferriskey` (`v0.10.2` `/realms/*` & `/auth/v1/*` OIDC 2.1 engine),
 //! - Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/` with SONAME symlinks,
 //!   `share/` with BKI & extensions such as `pgvector`, `pgmq`, `pgcrypto`, `pg_trgm`).
 //!
@@ -51,7 +51,6 @@ pub struct PackRuntimeInput {
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
     pub ferriskey_bin: Option<PathBuf>,
-    pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
     pub zstd_level: i32,
 }
@@ -63,7 +62,6 @@ pub struct ExtractedRuntimePaths {
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
     pub ferriskey_bin: Option<PathBuf>,
-    pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
 }
 
@@ -162,7 +160,6 @@ fn collect_postgres_tree(
         if meta.file_type().is_symlink() {
             if let Ok(target) = fs::read_link(&path) {
                 let target_str = target.to_string_lossy().replace('\\', "/");
-                // Preserve clean internal relative SONAME symlinks (e.g. libpq.so.5 -> libpq.so.5.18)
                 if validate_confined_symlink_target(&rel, &target_str).is_ok() {
                     if let Ok(resolved) = fs::canonicalize(&path) {
                         if resolved.is_file() && resolved.starts_with(&canonical_pg_root) {
@@ -177,8 +174,6 @@ fn collect_postgres_tree(
                         }
                     }
                 }
-                // External symlink pointing to a real shared library file (e.g. Homebrew Cellar dep):
-                // inline the target file bytes so the unpacked bundle is 100% standalone!
                 if let Ok(deref_meta) = fs::metadata(&path) {
                     if deref_meta.is_file() {
                         let is_exec = rel_under_pg.starts_with("bin/")
@@ -312,23 +307,6 @@ pub fn build_scr1_bundle(
         });
     }
 
-    if let Some(ref gotrue) = input.gotrue_bin {
-        let bytes = fs::read(gotrue)
-            .map_err(|e| format!("failed to read gotrue binary '{}': {e}", gotrue.display()))?;
-        let bin_name = if cfg!(windows) {
-            "bin/gotrue.exe"
-        } else {
-            "bin/gotrue"
-        };
-        raw_items.push(RawPackItem {
-            relative_path: bin_name.to_owned(),
-            role: "gotrue".to_owned(),
-            executable: true,
-            bytes,
-            symlink_target: None,
-        });
-    }
-
     if let Some(ref pg_dir) = input.postgres_dir {
         for sub in ["bin", "lib", "share"] {
             let candidate = pg_dir.join(sub);
@@ -340,7 +318,7 @@ pub fn build_scr1_bundle(
 
     if raw_items.is_empty() {
         return Err(
-            "pack requires at least one of --worker-bin, --postrust-bin, --ferriskey-bin, --gotrue-bin, or --postgres-dir"
+            "pack requires at least one of --worker-bin, --postrust-bin, --ferriskey-bin, or --postgres-dir"
                 .to_owned(),
         );
     }
@@ -640,7 +618,6 @@ fn verify_existing_extraction(
     let mut bun_worker_bin = None;
     let mut postrust_bin = None;
     let mut ferriskey_bin = None;
-    let mut gotrue_bin = None;
     let mut has_pg = false;
 
     for entry in &manifest.files {
@@ -694,7 +671,6 @@ fn verify_existing_extraction(
             "bun-worker" => bun_worker_bin = Some(full),
             "postrust" => postrust_bin = Some(full),
             "ferriskey" => ferriskey_bin = Some(full),
-            "gotrue" => gotrue_bin = Some(full),
             "postgres" => has_pg = true,
             _ => {}
         }
@@ -708,7 +684,6 @@ fn verify_existing_extraction(
         bun_worker_bin,
         postrust_bin,
         ferriskey_bin,
-        gotrue_bin,
         postgres_dir,
     })
 }
@@ -730,16 +705,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packs_zstd_scr1_with_worker_postrust_gotrue_and_pg_symlinks() {
+    fn packs_zstd_scr1_with_worker_postrust_ferriskey_and_pg_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_worker = tmp.path().join("worker-bin");
         let fake_postrust = tmp.path().join("postrust-bin");
         let fake_ferriskey = tmp.path().join("ferriskey-bin");
-        let fake_gotrue = tmp.path().join("gotrue-bin");
         fs::write(&fake_worker, b"#!/bin/sh\necho bun-worker\n").unwrap();
         fs::write(&fake_postrust, b"#!/bin/sh\necho postrust\n").unwrap();
         fs::write(&fake_ferriskey, b"#!/bin/sh\necho ferriskey\n").unwrap();
-        fs::write(&fake_gotrue, b"#!/bin/sh\necho gotrue\n").unwrap();
 
         let pg_dir = tmp.path().join("pg-stage");
         fs::create_dir_all(pg_dir.join("bin")).unwrap();
@@ -760,13 +733,11 @@ mod tests {
             bun_worker_bin: Some(fake_worker),
             postrust_bin: Some(fake_postrust),
             ferriskey_bin: Some(fake_ferriskey),
-            gotrue_bin: Some(fake_gotrue),
             postgres_dir: Some(pg_dir),
             zstd_level: 1,
         })
         .unwrap();
         assert!(manifest.files.iter().any(|f| f.role == "ferriskey"));
-        assert!(manifest.files.iter().any(|f| f.role == "gotrue"));
         assert!(manifest.files.iter().any(|f| f.role == "postrust"));
 
         let cache_dir = tmp.path().join("cache");
@@ -775,7 +746,6 @@ mod tests {
         assert!(worker_path.is_file());
         assert!(extracted.postrust_bin.expect("postrust").is_file());
         assert!(extracted.ferriskey_bin.expect("ferriskey").is_file());
-        assert!(extracted.gotrue_bin.expect("gotrue").is_file());
         let extracted_pg = extracted.postgres_dir.expect("postgres dir");
         assert_eq!(
             list_postgres_extensions_in_dir(&extracted_pg),
@@ -791,7 +761,6 @@ mod tests {
             assert_eq!(fs::read(&link).unwrap(), b"shared-libpq");
         }
 
-        // Tampering with cached executable must fail verification and force clean re-extraction.
         fs::write(&worker_path, b"corrupted!").unwrap();
         assert!(
             verify_existing_extraction(&extracted.extract_dir, &extracted.bundle_sha256).is_err()

@@ -182,6 +182,18 @@ pub fn normalize_verified_jwt_payload_for_rls(
         };
         obj.insert("aal".to_owned(), Value::String(inferred_aal.to_owned()));
     }
+    for meta_key in ["user_metadata", "app_metadata"] {
+        if let Some(parsed_obj) = obj
+            .get(meta_key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with('{'))
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .filter(Value::is_object)
+        {
+            obj.insert(meta_key.to_owned(), parsed_obj);
+        }
+    }
     raw_payload
 }
 

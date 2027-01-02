@@ -15,14 +15,13 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, time::Duration};
 use store::{Binding, Project};
 use tokio::{
-    sync::{mpsc, Semaphore},
+    sync::mpsc,
     time::{sleep, timeout_at, Instant},
 };
 
 const BATCH: usize = 500;
 const PACKET_BYTES: usize = 1024 * 1024;
 const QOS: QoS = QoS::AtLeastOnce;
-static WRITERS: Semaphore = Semaphore::const_new(16);
 
 struct Job {
     packet: Publish,
@@ -32,49 +31,30 @@ struct Job {
 }
 
 fn decode(project: &Project, packet: &Publish) -> Option<Job> {
-    if packet.qos != QOS || packet.retain {
-        return None;
-    }
     let topic = std::str::from_utf8(&packet.topic).ok()?;
-    let mut parts = topic.splitn(5, '/');
-    if parts.next()? != "tenants"
-        || parts.next()? != project.id
-        || !matches!(parts.next()?, "jobs" | "queues")
-    {
-        return None;
-    }
-    let queue = parts.next()?;
-    if !project.queues.contains(queue) {
-        return None;
-    }
     let props = &packet.properties.as_ref()?.user_properties;
-    let mut properties = BTreeMap::new();
+    let mut user_props = BTreeMap::new();
     for (name, value) in props {
-        if properties.insert(name.as_str(), value.as_str()).is_some() {
+        if user_props.insert(name.clone(), value.clone()).is_some() {
             return None;
         }
     }
-    let key = *properties.get("job_key")?;
-    if key.is_empty()
-        || key.len() > 195
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:@-".contains(&b))
-    {
-        return None;
-    }
-    let raw = std::str::from_utf8(&packet.payload).ok()?;
-    let data = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.into()));
-    // No packet IDs, DUP, timestamps or unverified publisher identities in the durable fingerprint.
-    let body = json!({
-        "source": "rmqtt", "topic": topic, "subtopic": parts.next(),
-        "qos": 1, "retain": false, "user_properties": properties, "data": data
-    });
+    let decoded = supacloud_data_gateway::mqtt_ingress_core::decode_mqtt_ingress_job(
+        &[project.id.as_str()],
+        Some(&project.queues),
+        topic,
+        packet.qos == QOS,
+        packet.retain,
+        &user_props,
+        &packet.payload,
+        false,
+    )
+    .ok()?;
     Some(Job {
         packet: packet.clone(),
-        queue: queue.into(),
-        key: format!("mqtt:{key}"),
-        body,
+        queue: decoded.queue,
+        key: decoded.key,
+        body: decoded.body,
     })
 }
 
