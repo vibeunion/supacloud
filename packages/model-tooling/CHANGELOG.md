@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.5.1...model-tooling-v0.5.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **db,model-tooling,cli:** admit db-zenstack 0.14 in peer and starter ranges ([#3750](https://github.com/vibeunion/supacloud/issues/3750)) ([337f5eb](https://github.com/vibeunion/supacloud/commit/337f5eb7d2839bb7a8dff986340bf42f8dd4a0b6))
+
 ## [0.5.1](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.5.0...model-tooling-v0.5.1) (2026-12-30)
 
 
