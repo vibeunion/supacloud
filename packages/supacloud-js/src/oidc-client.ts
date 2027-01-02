@@ -222,6 +222,24 @@ function decodeOidcTokenResponse(record: Record<string, unknown>): FerrisKeyOidc
   };
 }
 
+interface OidcClientState {
+  apikey: string | undefined;
+  fetch: FetchTransport;
+}
+
+const oidcClientStates = new WeakMap<object, OidcClientState>();
+
+function oidcClientState(client: SupaCloudFerrisKeyOidcClient): OidcClientState {
+  const state = oidcClientStates.get(client);
+  if (!state) throw new TypeError("SupaCloudFerrisKeyOidcClient is not initialized");
+  return state;
+}
+
+function withApiKey(state: OidcClientState, headers: Record<string, string>): Record<string, string> {
+  if (!state.apikey) return headers;
+  return { ...headers, apikey: state.apikey };
+}
+
 /**
  * Zero-Fork FerrisKey (`v0.10.x`) Multi-Realm OIDC PKCE & Domestic Identity Client.
  */
@@ -230,8 +248,6 @@ export class SupaCloudFerrisKeyOidcClient {
   readonly realm: string;
   readonly clientId: string;
   readonly routeStyle: "realm" | "gateway";
-  readonly #apikey: string | undefined;
-  readonly #fetch: FetchTransport;
 
   constructor(options: SupaCloudFerrisKeyOidcOptions) {
     const cleanBase = trimTrailingSlashes(options.baseUrl);
@@ -243,8 +259,10 @@ export class SupaCloudFerrisKeyOidcClient {
     this.realm = cleanRealm;
     this.clientId = options.clientId?.trim() || `${cleanRealm}-web`;
     this.routeStyle = options.routeStyle ?? "realm";
-    this.#apikey = options.apikey?.trim() || undefined;
-    this.#fetch = resolveFetchTransport(options.fetch);
+    oidcClientStates.set(this, {
+      apikey: options.apikey?.trim() || undefined,
+      fetch: resolveFetchTransport(options.fetch),
+    });
   }
 
   get issuer(): string {
@@ -332,9 +350,9 @@ export class SupaCloudFerrisKeyOidcClient {
     form.set("redirect_uri", input.redirectUri);
     form.set("code_verifier", input.codeVerifier);
 
-    const resp = await this.#fetch(this.tokenEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.tokenEndpoint, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
       }),
@@ -349,9 +367,9 @@ export class SupaCloudFerrisKeyOidcClient {
     form.set("client_id", this.clientId);
     form.set("refresh_token", refreshToken);
 
-    const resp = await this.#fetch(this.tokenEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.tokenEndpoint, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
       }),
@@ -361,9 +379,9 @@ export class SupaCloudFerrisKeyOidcClient {
   }
 
   async getUserInfo(accessToken: string): Promise<Record<string, unknown>> {
-    const resp = await this.#fetch(this.userinfoEndpoint, {
+    const resp = await oidcClientState(this).fetch(this.userinfoEndpoint, {
       method: "GET",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         authorization: `Bearer ${accessToken}`,
         accept: "application/json",
       }),
@@ -372,9 +390,9 @@ export class SupaCloudFerrisKeyOidcClient {
   }
 
   async getWechatCapabilities(): Promise<WechatAuthCapabilitiesResponse> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/wechat`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/wechat`, {
       method: "GET",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         accept: "application/json",
       }),
     });
@@ -407,9 +425,9 @@ export class SupaCloudFerrisKeyOidcClient {
       input.userInfo?.avatar_url?.trim() ||
       undefined;
 
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/wechat/miniprogram`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/wechat/miniprogram`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -450,9 +468,9 @@ export class SupaCloudFerrisKeyOidcClient {
   }
 
   async sendSmsOtp(input: SmsOtpSendInput): Promise<{ message_id: string; phone?: string }> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/otp`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/otp`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -470,9 +488,9 @@ export class SupaCloudFerrisKeyOidcClient {
   }
 
   async verifySmsOtp(input: SmsOtpVerifyInput): Promise<FerrisKeyOidcTokenResponse> {
-    const resp = await this.#fetch(`${this.baseUrl}/auth/v1/verify`, {
+    const resp = await oidcClientState(this).fetch(`${this.baseUrl}/auth/v1/verify`, {
       method: "POST",
-      headers: this.#withApiKey({
+      headers: withApiKey(oidcClientState(this), {
         "content-type": "application/json",
         accept: "application/json",
       }),
@@ -485,13 +503,6 @@ export class SupaCloudFerrisKeyOidcClient {
     return decodeOidcTokenResponse(await parseJsonOrThrow(resp, "SMS OTP verify"));
   }
 
-  #withApiKey(headers: Record<string, string>): Record<string, string> {
-    if (!this.#apikey) return headers;
-    return {
-      ...headers,
-      apikey: this.#apikey,
-    };
-  }
 }
 
 export function createFerrisKeyOidcClient(
