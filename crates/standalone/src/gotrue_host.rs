@@ -455,6 +455,7 @@ mod tests {
             control_token: "ctl-tok".to_owned(),
             publishable_key: String::new(),
             secret_key: String::new(),
+            jwks_store: None,
         }
         .with_derived_opaque_keys();
         let http = reqwest::Client::new();

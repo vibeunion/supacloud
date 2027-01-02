@@ -5,7 +5,7 @@
 use crate::embedded_runtime::sha256_hex;
 use crate::pg_engine::parse_pg_dsn_endpoint;
 use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential_async, ProjectSecrets,
 };
 use crate::worker_host::BunWorkerExecutable;
 use axum::body::Body;
@@ -38,6 +38,37 @@ const MAX_ARCHIVE_FILES: usize = 32 * 1024 + 4;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES: u64 = 500 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryTier {
+    Auto,
+    JsBundle,
+    NativeAot,
+}
+
+impl DeliveryTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::JsBundle => "js-bundle",
+            Self::NativeAot => "native-aot",
+        }
+    }
+
+    pub fn parse_flag(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "js-bundle" | "js" => Ok(Self::JsBundle),
+            "native-aot" | "aot" => Ok(Self::NativeAot),
+            retired @ ("bytecode" | "compatible" | "jit" | "interpreter") => Err(format!(
+                "delivery tier '{retired}' is retired; supported tiers are: auto, js-bundle, native-aot"
+            )),
+            other => Err(format!(
+                "unsupported --app-delivery-tier '{other}' (expected auto, js-bundle, or native-aot)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct VerifiedAppMigration {
     pub version: String,
@@ -53,6 +84,8 @@ pub struct VerifiedStandaloneAppBundle {
     pub object_id: String,
     pub object_dir: PathBuf,
     pub entrypoint_path: PathBuf,
+    pub delivery_tier: &'static str,
+    pub is_native_executable: bool,
     pub project_migrations: Vec<VerifiedAppMigration>,
     _staging_guard: Option<Arc<tempfile::TempDir>>,
 }
@@ -64,6 +97,7 @@ pub struct ManagedAppHostChild {
     pub route_prefix: String,
     pub strip_prefix: bool,
     pub upstream_url: String,
+    pub delivery_tier: &'static str,
     child: Child,
     _staging_guard: Option<Arc<tempfile::TempDir>>,
 }
@@ -80,6 +114,7 @@ pub struct AppProxyState {
     pub route_prefix: String,
     pub strip_prefix: bool,
     pub secrets: ProjectSecrets,
+    pub jwks_store: Option<Arc<crate::oidc_bridge::RuntimeJwksStore>>,
     pub http: reqwest::Client,
 }
 
@@ -494,6 +529,20 @@ pub fn load_verified_application_bundle(
     requested_target: Option<&str>,
     cache_dir: &Path,
 ) -> Result<VerifiedStandaloneAppBundle, String> {
+    load_verified_application_bundle_with_tier(
+        bundle_input,
+        requested_target,
+        cache_dir,
+        DeliveryTier::Auto,
+    )
+}
+
+pub fn load_verified_application_bundle_with_tier(
+    bundle_input: &Path,
+    requested_target: Option<&str>,
+    cache_dir: &Path,
+    requested_tier: DeliveryTier,
+) -> Result<VerifiedStandaloneAppBundle, String> {
     let meta = fs::symlink_metadata(bundle_input).map_err(|e| {
         format!(
             "cannot access --app-bundle '{}': {e}",
@@ -645,6 +694,7 @@ pub fn load_verified_application_bundle(
 
     let object_dir = root_dir.join("objects").join(&object_id);
     let mut verified_sizes = BTreeMap::new();
+    let mut target_meta_val: Option<Value> = None;
     for item in files_arr {
         let rel = item
             .get("path")
@@ -682,6 +732,7 @@ pub fn load_verified_application_bundle(
             if canonical_json(&actual_meta) != canonical_json(&expected_meta) {
                 return Err("bundle/target.json does not match planned target".to_owned());
             }
+            target_meta_val = Some(actual_meta);
         }
         if rel == "bundle/index.js" || rel == "bundle/index.aot.ts" {
             let src = std::str::from_utf8(&bytes)
@@ -692,9 +743,84 @@ pub fn load_verified_application_bundle(
         verified_sizes.insert(rel.to_owned(), exp_len);
     }
 
-    let entrypoint_path = object_dir.join(entrypoint_rel);
+    let mut aot_violation: Option<String> = None;
+    let check_meta = target_meta_val
+        .as_ref()
+        .and_then(|v| v.get("target"))
+        .unwrap_or(planned_target);
+    if let Some(adapter) = check_meta.get("adapter").and_then(Value::as_str) {
+        if adapter != "bun-native" {
+            aot_violation = Some(format!(
+                "native-aot requires adapter 'bun-native', got '{adapter}'"
+            ));
+        }
+    }
+    if aot_violation.is_none() && check_meta.get("pureAot").and_then(Value::as_bool) == Some(false)
+    {
+        aot_violation = Some("native-aot rejected bundle with pureAot=false".to_owned());
+    }
+    let fallback_count = selected
+        .get("aotFallbackCount")
+        .or_else(|| check_meta.get("aotFallbackCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if aot_violation.is_none() && fallback_count > 0 {
+        aot_violation = Some(format!(
+            "native-aot rejected bundle with aotFallbackCount={fallback_count}"
+        ));
+    }
+
+    let native_bin_cand = ["bundle/server", "bundle/app"]
+        .into_iter()
+        .find(|p| verified_sizes.contains_key(*p));
+    let native_src_cand = verified_sizes
+        .contains_key("bundle/index.aot.ts")
+        .then_some("bundle/index.aot.ts");
+
+    let (selected_entry_rel, delivery_tier, is_native_executable) = match requested_tier {
+        DeliveryTier::JsBundle => (entrypoint_rel, "js-bundle", false),
+        DeliveryTier::NativeAot => {
+            if let Some(reason) = aot_violation {
+                return Err(reason);
+            }
+            if let Some(bin_rel) = native_bin_cand {
+                (bin_rel, "native-aot", true)
+            } else if let Some(src_rel) = native_src_cand {
+                (src_rel, "native-aot", false)
+            } else {
+                return Err(
+                    "native-aot requested, but bundle lacks bundle/server, bundle/app, or bundle/index.aot.ts"
+                        .to_owned(),
+                );
+            }
+        }
+        DeliveryTier::Auto => {
+            if aot_violation.is_none() {
+                if let Some(bin_rel) = native_bin_cand {
+                    (bin_rel, "native-aot", true)
+                } else if let Some(src_rel) = native_src_cand {
+                    (src_rel, "native-aot", false)
+                } else {
+                    (entrypoint_rel, "js-bundle", false)
+                }
+            } else {
+                (entrypoint_rel, "js-bundle", false)
+            }
+        }
+    };
+
+    let entrypoint_path = object_dir.join(selected_entry_rel);
     if !entrypoint_path.is_file() {
-        return Err("verified bundle/index.js is missing".to_owned());
+        return Err(format!("verified {selected_entry_rel} is missing"));
+    }
+    #[cfg(unix)]
+    if is_native_executable {
+        if let Ok(m) = fs::metadata(&entrypoint_path) {
+            let mode = m.permissions().mode();
+            if mode & 0o111 == 0 {
+                let _ = fs::set_permissions(&entrypoint_path, fs::Permissions::from_mode(0o755));
+            }
+        }
     }
     let project_migrations = verify_object_migrations(&object_dir, &verified_sizes)?;
 
@@ -704,6 +830,8 @@ pub fn load_verified_application_bundle(
         object_id,
         object_dir,
         entrypoint_path,
+        delivery_tier,
+        is_native_executable,
         project_migrations,
         _staging_guard: staging_guard,
     })
@@ -779,24 +907,28 @@ pub async fn spawn_verified_app_bundle(
         .map(|a| a.port())
         .map_err(|e| format!("failed to allocate loopback port for app host: {e}"))?;
 
-    let mut cmd = match worker_exec {
-        Some(BunWorkerExecutable::SystemBunWithScript { bun_bin, .. }) => {
-            let mut c = Command::new(bun_bin);
-            c.arg("--no-env-file").arg(&bundle.entrypoint_path);
-            c
-        }
-        Some(BunWorkerExecutable::CompiledBinary(worker_bin)) => {
-            let mut c = Command::new(worker_bin);
-            c.env("BUN_BE_BUN", "1")
-                .arg("--no-env-file")
-                .arg(&bundle.entrypoint_path);
-            c
-        }
-        None => {
-            return Err(
-                "no embedded Bun runtime or system 'bun' binary available to execute --app-bundle"
-                    .to_owned(),
-            );
+    let mut cmd = if bundle.is_native_executable {
+        Command::new(&bundle.entrypoint_path)
+    } else {
+        match worker_exec {
+            Some(BunWorkerExecutable::SystemBunWithScript { bun_bin, .. }) => {
+                let mut c = Command::new(bun_bin);
+                c.arg("--no-env-file").arg(&bundle.entrypoint_path);
+                c
+            }
+            Some(BunWorkerExecutable::CompiledBinary(worker_bin)) => {
+                let mut c = Command::new(worker_bin);
+                c.env("BUN_BE_BUN", "1")
+                    .arg("--no-env-file")
+                    .arg(&bundle.entrypoint_path);
+                c
+            }
+            None => {
+                return Err(
+                    "no embedded Bun runtime or system 'bun' binary available to execute --app-bundle"
+                        .to_owned(),
+                );
+            }
         }
     };
 
@@ -817,6 +949,7 @@ pub async fn spawn_verified_app_bundle(
         .env("SUPACLOUD_ENVIRONMENT_ID", "standalone")
         .env("SUPACLOUD_TARGET", &bundle.target_name)
         .env("SUPACLOUD_OBJECT_ID", &bundle.object_id)
+        .env("SUPACLOUD_DELIVERY_TIER", bundle.delivery_tier)
         .env("SUPABASE_URL", base_url)
         .env("SUPABASE_ANON_KEY", anon_key)
         .env("SUPABASE_SERVICE_ROLE_KEY", service_role_key)
@@ -910,6 +1043,7 @@ pub async fn spawn_verified_app_bundle(
         route_prefix: clean_prefix,
         strip_prefix,
         upstream_url,
+        delivery_tier: bundle.delivery_tier,
         child,
         _staging_guard: bundle._staging_guard.take(),
     })
@@ -923,8 +1057,14 @@ async fn proxy_app_request(State(state): State<Arc<AppProxyState>>, req: Request
 
     let raw_tok = extract_raw_token_from_headers_or_query(&parts.headers, parts.uri.query());
     if let Some(ref tok) = raw_tok {
-        if is_opaque_api_key(tok) {
-            match resolve_standalone_credential(Some(tok), &state.secrets) {
+        if is_opaque_api_key(tok) || crate::oidc_bridge::is_asymmetric_jwt(tok) {
+            match resolve_standalone_credential_async(
+                Some(tok),
+                &state.secrets,
+                state.jwks_store.as_deref(),
+            )
+            .await
+            {
                 Ok(cred) => {
                     if let Ok(hv) = HeaderValue::from_str(&cred.translated_jwt) {
                         parts.headers.insert(HeaderName::from_static("apikey"), hv);
@@ -1183,5 +1323,139 @@ mod tests {
         assert!(normalize_route_prefix("/").is_err());
         assert!(normalize_route_prefix("/rest/v1").is_err());
         assert!(normalize_route_prefix("/auth").is_err());
+    }
+
+    fn build_dual_mode_bundle_tar_zst(
+        adapter: &str,
+        pure_aot: bool,
+        fallback_count: u64,
+    ) -> Vec<u8> {
+        let planned_target = json!({
+            "adapter": adapter,
+            "entrypoint": "bundle/index.js",
+            "kind": "http",
+            "name": "api",
+            "pureAot": pure_aot,
+            "aotFallbackCount": fallback_count,
+        });
+        let target_meta = canonical_json(&json!({
+            "deploymentReady": false,
+            "entryKind": "bun-http-application",
+            "target": planned_target,
+        }))
+        .into_bytes();
+        let js_bytes = b"export default { fetch() { return new Response('js'); } };\n".to_vec();
+        let aot_bytes = b"export default { fetch() { return new Response('aot'); } };\n".to_vec();
+        let files_meta = json!([
+            {
+                "bytes": aot_bytes.len(),
+                "path": "bundle/index.aot.ts",
+                "sha256": sha256_hex(&aot_bytes),
+            },
+            {
+                "bytes": js_bytes.len(),
+                "path": "bundle/index.js",
+                "sha256": sha256_hex(&js_bytes),
+            },
+            {
+                "bytes": target_meta.len(),
+                "path": "bundle/target.json",
+                "sha256": sha256_hex(&target_meta),
+            }
+        ]);
+        let input_digest = "c".repeat(64);
+        let object_id = delivery_object_digest(&input_digest, "bun-http-application", &files_meta);
+        let manifest = json!({
+            "deploymentReady": false,
+            "objects": [{
+                "aotFallbackCount": fallback_count,
+                "entryKind": "bun-http-application",
+                "entrypoint": "bundle/index.js",
+                "files": files_meta,
+                "inputDigest": input_digest,
+                "name": "api",
+                "objectId": object_id,
+            }],
+            "plan": { "targets": [planned_target] },
+            "producer": "@supacloud/compiler/delivery-build-v1",
+            "schemaVersion": 1
+        });
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "delivery.manifest.json".to_owned(),
+            canonical_json(&manifest).into_bytes(),
+        );
+        entries.insert(
+            "expected_objects.json".to_owned(),
+            canonical_json(&json!({ "api": object_id })).into_bytes(),
+        );
+        entries.insert(
+            format!("objects/{object_id}/bundle/index.aot.ts"),
+            aot_bytes,
+        );
+        entries.insert(format!("objects/{object_id}/bundle/index.js"), js_bytes);
+        entries.insert(
+            format!("objects/{object_id}/bundle/target.json"),
+            target_meta,
+        );
+        write_test_tar_zst(&entries)
+    }
+
+    #[test]
+    fn dual_mode_publish_aot_promotes_clean_and_guards_fallbacks() {
+        assert!(DeliveryTier::parse_flag("bytecode").is_err());
+        assert!(DeliveryTier::parse_flag("compatible").is_err());
+        assert_eq!(
+            DeliveryTier::parse_flag("auto").unwrap(),
+            DeliveryTier::Auto
+        );
+        assert_eq!(
+            DeliveryTier::parse_flag("native-aot").unwrap(),
+            DeliveryTier::NativeAot
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+
+        let clean_aot = tmp.path().join("clean-aot.tar.zst");
+        fs::write(
+            &clean_aot,
+            build_dual_mode_bundle_tar_zst("bun-native", true, 0),
+        )
+        .unwrap();
+        let promoted = load_verified_application_bundle_with_tier(
+            &clean_aot,
+            None,
+            &cache,
+            DeliveryTier::Auto,
+        )
+        .expect("clean native-aot auto promotion");
+        assert_eq!(promoted.delivery_tier, "native-aot");
+        assert!(promoted.entrypoint_path.ends_with("bundle/index.aot.ts"));
+
+        let fallback_aot = tmp.path().join("fallback-aot.tar.zst");
+        fs::write(
+            &fallback_aot,
+            build_dual_mode_bundle_tar_zst("bun-native", true, 1),
+        )
+        .unwrap();
+        let err = load_verified_application_bundle_with_tier(
+            &fallback_aot,
+            None,
+            &cache,
+            DeliveryTier::NativeAot,
+        )
+        .expect_err("native-aot must reject aotFallbackCount > 0");
+        assert!(err.contains("aotFallbackCount=1"));
+
+        let downgraded = load_verified_application_bundle_with_tier(
+            &fallback_aot,
+            None,
+            &cache,
+            DeliveryTier::Auto,
+        )
+        .expect("auto mode falls back to js-bundle");
+        assert_eq!(downgraded.delivery_tier, "js-bundle");
+        assert!(downgraded.entrypoint_path.ends_with("bundle/index.js"));
     }
 }

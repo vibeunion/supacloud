@@ -11,7 +11,7 @@
 //!    `Prefer: return=minimal`, `not.*`, `cs.`/`cd.`/`ov.`, `in.(...)`, and `or=(...)`.
 
 use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential_async, ProjectSecrets,
     ResolvedStandaloneCredential,
 };
 use axum::body::{Body, Bytes};
@@ -74,6 +74,7 @@ pub struct RestPlaneState {
     pub exposed_schemas: Vec<String>,
     pub catalog: RwLock<RestCatalogCache>,
     pub postrust: Option<ManagedPostrustChild>,
+    pub jwks_store: Option<Arc<crate::oidc_bridge::RuntimeJwksStore>>,
     pub http: reqwest::Client,
 }
 
@@ -91,6 +92,7 @@ pub async fn spawn_postrust_if_available(
 
     let mut child = Command::new(bin)
         .env("PGRST_DB_URI", pg_dsn)
+        .env("PGRST_DB_DIRECT_URI", pg_dsn)
         .env("PGRST_DB_SCHEMAS", schemas.join(","))
         .env("PGRST_DB_ANON_ROLE", "anon")
         .env("PGRST_COMPAT_MODE", "true")
@@ -253,13 +255,14 @@ fn quote_ident(s: &str) -> String {
     sqlparser::ast::Ident::with_quote('"', sanitized).to_string()
 }
 
-fn verify_rest_principal(
+async fn verify_rest_principal(
     headers: &HeaderMap,
     query: Option<&str>,
-    secrets: &ProjectSecrets,
+    state: &RestPlaneState,
 ) -> Result<ResolvedStandaloneCredential, String> {
     let raw = extract_raw_token_from_headers_or_query(headers, query);
-    resolve_standalone_credential(raw.as_deref(), secrets)
+    resolve_standalone_credential_async(raw.as_deref(), &state.secrets, state.jwks_store.as_deref())
+        .await
 }
 
 pub fn rest_cors_layer() -> tower_http::cors::CorsLayer {
@@ -289,6 +292,8 @@ pub fn rest_cors_layer() -> tower_http::cors::CorsLayer {
             RANGE,
             HeaderName::from_static("x-client-info"),
             HeaderName::from_static("x-supabase-api-version"),
+            HeaderName::from_static("x-supacloud-min-lsn"),
+            HeaderName::from_static("x-supacloud-prefer-primary"),
         ])
         .expose_headers([
             HeaderName::from_static("content-range"),
@@ -298,6 +303,9 @@ pub fn rest_cors_layer() -> tower_http::cors::CorsLayer {
             LINK,
             HeaderName::from_static("preference-applied"),
             HeaderName::from_static("x-supabase-api-version"),
+            HeaderName::from_static("x-supacloud-min-lsn"),
+            HeaderName::from_static("x-supacloud-lsn"),
+            HeaderName::from_static("x-supacloud-db-route"),
         ])
 }
 
@@ -310,12 +318,12 @@ fn with_cors(mut resp: Response) -> Response {
     });
     h.entry("access-control-allow-headers").or_insert_with(|| {
         HeaderValue::from_static(
-            "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, range, x-client-info, x-supabase-api-version",
+            "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, range, x-client-info, x-supabase-api-version, x-supacloud-min-lsn, x-supacloud-prefer-primary",
         )
     });
     h.entry("access-control-expose-headers").or_insert_with(|| {
         HeaderValue::from_static(
-            "content-range, range-unit, content-profile, etag, link, preference-applied, x-supabase-api-version",
+            "content-range, range-unit, content-profile, etag, link, preference-applied, x-supabase-api-version, x-supacloud-min-lsn, x-supacloud-lsn, x-supacloud-db-route",
         )
     });
     h.entry("x-supabase-api-version")
@@ -903,11 +911,17 @@ async fn proxy_to_postrust(
         return with_cors(StatusCode::NO_CONTENT.into_response());
     }
 
-    // Resolve and translate opaque sb_publishable_* / sb_secret_* keys for Postrust.
+    // Resolve and translate opaque sb_publishable_* / sb_secret_* keys or asymmetric OIDC JWTs for Postrust.
     let raw_tok = extract_raw_token_from_headers_or_query(&parts.headers, parts.uri.query());
     if let Some(ref tok) = raw_tok {
-        if is_opaque_api_key(tok) {
-            match resolve_standalone_credential(Some(tok), &state.secrets) {
+        if is_opaque_api_key(tok) || crate::oidc_bridge::is_asymmetric_jwt(tok) {
+            match resolve_standalone_credential_async(
+                Some(tok),
+                &state.secrets,
+                state.jwks_store.as_deref(),
+            )
+            .await
+            {
                 Ok(cred) => {
                     if let Ok(hv) = HeaderValue::from_str(&cred.translated_jwt) {
                         parts.headers.insert(HeaderName::from_static("apikey"), hv);
@@ -930,6 +944,14 @@ async fn proxy_to_postrust(
             }
         }
     }
+
+    let current_lsn =
+        match crate::rest_causal::enforce_causal_min_lsn(&parts.headers, &state.pool, with_cors)
+            .await
+        {
+            Ok(lsn) => lsn,
+            Err(resp) => return resp,
+        };
 
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
         return with_cors(StatusCode::PAYLOAD_TOO_LARGE.into_response());
@@ -1015,7 +1037,10 @@ async fn proxy_to_postrust(
                     }
                 }
             }
-            with_cors(out)
+            with_cors(crate::rest_causal::attach_causal_headers(
+                out,
+                current_lsn.as_deref(),
+            ))
         }
         Err(e) => with_cors(
             (
@@ -1053,65 +1078,8 @@ async fn apply_rest_tx_context(
 fn build_rpc_named_args(
     obj: &serde_json::Map<String, Value>,
     fn_arg_udts: &BTreeMap<String, (String, String)>,
-) -> Result<(Vec<String>, Vec<String>), ()> {
-    let mut named_args = Vec::new();
-    let mut bind_strings = Vec::new();
-    for (k, v) in obj {
-        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(());
-        }
-        match v {
-            Value::Null => named_args.push(format!("{} => NULL", quote_ident(k))),
-            Value::String(s) => {
-                bind_strings.push(s.clone());
-                named_args.push(format!("{} => ${}", quote_ident(k), bind_strings.len()));
-            }
-            Value::Bool(b) => {
-                named_args.push(format!(
-                    "{} => {}",
-                    quote_ident(k),
-                    if *b { "TRUE" } else { "FALSE" }
-                ));
-            }
-            Value::Number(n) => {
-                bind_strings.push(n.to_string());
-                named_args.push(format!(
-                    "{} => (${}::text)::numeric",
-                    quote_ident(k),
-                    bind_strings.len()
-                ));
-            }
-            Value::Array(_) => {
-                bind_strings.push(v.to_string());
-                if let Some((type_schema, udt)) = fn_arg_udts.get(k) {
-                    if matches!(udt.as_str(), "vector" | "halfvec") {
-                        named_args.push(format!(
-                            "{} => (${}::text)::{}.{}",
-                            quote_ident(k),
-                            bind_strings.len(),
-                            quote_ident(type_schema),
-                            quote_ident(udt)
-                        ));
-                        continue;
-                    }
-                }
-                named_args.push(format!(
-                    "{} => (${}::text)::jsonb",
-                    quote_ident(k),
-                    bind_strings.len()
-                ));
-            }
-            other => {
-                bind_strings.push(other.to_string());
-                named_args.push(format!(
-                    "{} => (${}::text)::jsonb",
-                    quote_ident(k),
-                    bind_strings.len()
-                ));
-            }
-        }
-    }
-    Ok((named_args, bind_strings))
+) -> Result<(Vec<String>, Vec<String>), &'static str> {
+    crate::rest_causal::build_rpc_named_args_typed(obj, fn_arg_udts)
 }
 
 async fn handle_rpc_args_sql(
@@ -1120,7 +1088,7 @@ async fn handle_rpc_args_sql(
     schema: &str,
     fn_name: &str,
     args_val: &Value,
-) -> Result<(Vec<String>, Vec<String>), ()> {
+) -> Result<(Vec<String>, Vec<String>), &'static str> {
     let Some(obj) = args_val.as_object() else {
         return Ok((Vec::new(), Vec::new()));
     };
@@ -1133,7 +1101,11 @@ async fn handle_rpc_args_sql(
             .map(|((_, _, a), ty)| (a.clone(), ty.clone()))
             .collect()
     };
-    if fn_arg_udts.is_empty() && obj.values().any(Value::is_array) {
+    if fn_arg_udts.is_empty()
+        && obj
+            .values()
+            .any(|v| v.is_array() || v.is_number() || v.is_string())
+    {
         if let Ok(rows) = tx
             .query(
                 "SELECT arg.arg_name, tn.nspname AS type_schema, t.typname
@@ -1197,7 +1169,7 @@ async fn handle_rpc(
                 .into_response(),
         );
     }
-    let cred = match verify_rest_principal(&parts.headers, parts.uri.query(), &state.secrets) {
+    let cred = match verify_rest_principal(&parts.headers, parts.uri.query(), &state).await {
         Ok(p) => p,
         Err(msg) => {
             return with_cors(
@@ -1209,6 +1181,13 @@ async fn handle_rpc(
             );
         }
     };
+    let current_lsn =
+        match crate::rest_causal::enforce_causal_min_lsn(&parts.headers, &state.pool, with_cors)
+            .await
+        {
+            Ok(lsn) => lsn,
+            Err(resp) => return resp,
+        };
     let schema = parts
         .headers
         .get("content-profile")
@@ -1258,10 +1237,17 @@ async fn handle_rpc(
         return with_cors(StatusCode::BAD_REQUEST.into_response());
     };
 
-    let sql = format!(
-        "SELECT to_json(res)::text FROM {fq_fn}({}) AS res",
-        named_args.join(", ")
-    );
+    let sql = if crate::rest_causal::is_rpc_set_returning(&tx, &schema, &fn_name).await {
+        format!(
+            "SELECT coalesce(json_agg(row_to_json(res)), '[]'::json)::text FROM (SELECT * FROM {fq_fn}({})) AS res",
+            named_args.join(", ")
+        )
+    } else {
+        format!(
+            "SELECT to_json(res)::text FROM {fq_fn}({}) AS res",
+            named_args.join(", ")
+        )
+    };
     let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = bind_strings
         .iter()
         .map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync))
@@ -1280,14 +1266,15 @@ async fn handle_rpc(
             } else {
                 payload
             };
-            with_cors(
+            with_cors(crate::rest_causal::attach_causal_headers(
                 (
                     StatusCode::OK,
                     [("content-type", "application/json; charset=utf-8")],
                     out_body,
                 )
                     .into_response(),
-            )
+                current_lsn.as_deref(),
+            ))
         }
         Err(e) => with_cors(
             (
@@ -1325,7 +1312,7 @@ async fn handle_table(
         }
     }
 
-    let cred = match verify_rest_principal(&headers, uri.query(), &state.secrets) {
+    let cred = match verify_rest_principal(&headers, uri.query(), &state).await {
         Ok(p) => p,
         Err(msg) => {
             return with_cors(
@@ -1337,6 +1324,11 @@ async fn handle_table(
             );
         }
     };
+    let current_lsn =
+        match crate::rest_causal::enforce_causal_min_lsn(&headers, &state.pool, with_cors).await {
+            Ok(lsn) => lsn,
+            Err(resp) => return resp,
+        };
 
     let schema = headers
         .get(if matches!(method, Method::GET | Method::HEAD) {
@@ -1576,7 +1568,10 @@ async fn handle_table(
             resp.headers_mut().insert("content-range", hv);
         }
     }
-    with_cors(resp)
+    with_cors(crate::rest_causal::attach_causal_headers(
+        resp,
+        current_lsn.as_deref(),
+    ))
 }
 
 async fn execute_insert_mutation(
@@ -1739,7 +1734,7 @@ async fn handle_rest_root(State(state): State<Arc<RestPlaneState>>, req: Request
     if parts.method == Method::OPTIONS {
         return with_cors(StatusCode::NO_CONTENT.into_response());
     }
-    let cred = match verify_rest_principal(&parts.headers, parts.uri.query(), &state.secrets) {
+    let cred = match verify_rest_principal(&parts.headers, parts.uri.query(), &state).await {
         Ok(p) => p,
         Err(msg) => {
             return with_cors(
@@ -1926,51 +1921,5 @@ mod tests {
         assert!(get_args.get("id").is_none());
 
         assert!(extract_rpc_args(&Method::POST, None, b"{bad json").is_err());
-    }
-
-    #[test]
-    fn build_rpc_named_args_casts_pgvector_arrays_and_keeps_jsonb_arrays() {
-        let mut obj = serde_json::Map::new();
-        obj.insert("query_embedding".to_owned(), json!([0.1, -0.2, 0.3]));
-        obj.insert("half_embedding".to_owned(), json!([1.0, 2.0]));
-        obj.insert("tags".to_owned(), json!(["a", "b"]));
-        obj.insert("match_count".to_owned(), json!(5));
-
-        let mut fn_arg_udts = BTreeMap::new();
-        fn_arg_udts.insert(
-            "query_embedding".to_owned(),
-            ("public".to_owned(), "vector".to_owned()),
-        );
-        fn_arg_udts.insert(
-            "half_embedding".to_owned(),
-            ("extensions".to_owned(), "halfvec".to_owned()),
-        );
-        fn_arg_udts.insert(
-            "tags".to_owned(),
-            ("pg_catalog".to_owned(), "jsonb".to_owned()),
-        );
-
-        let (named_args, binds) =
-            build_rpc_named_args(&obj, &fn_arg_udts).expect("valid rpc arguments");
-        assert!(
-            named_args
-                .contains(&"\"query_embedding\" => ($3::text)::\"public\".\"vector\"".to_owned())
-                || named_args
-                    .iter()
-                    .any(|s| s.starts_with("\"query_embedding\" => ($")
-                        && s.ends_with("::text)::\"public\".\"vector\""))
-        );
-        assert!(named_args
-            .iter()
-            .any(|s| s.starts_with("\"half_embedding\" => ($")
-                && s.ends_with("::text)::\"extensions\".\"halfvec\"")));
-        assert!(named_args
-            .iter()
-            .any(|s| s.starts_with("\"tags\" => ($") && s.ends_with("::text)::jsonb")));
-        assert!(named_args
-            .iter()
-            .any(|s| s.starts_with("\"match_count\" => ($") && s.ends_with("::text)::numeric")));
-        assert!(binds.contains(&"[0.1,-0.2,0.3]".to_owned()));
-        assert!(binds.contains(&"[1.0,2.0]".to_owned()));
     }
 }

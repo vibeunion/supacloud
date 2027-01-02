@@ -18,12 +18,16 @@ use tokio_postgres::NoTls;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+pub const MIN_SUPPORTED_POSTGRES_MAJOR: u32 = 18;
+pub const MIN_SUPPORTED_POSTGRES_VERSION_NUM: i32 = 180_000;
+
 const TUNED_POSTGRES_CONF_BASE: &str = "\n\
-# SupaCloud Standalone full-parity single-node PostgreSQL settings\n\
+# SupaCloud Standalone full-parity single-node PostgreSQL 18/19+ settings\n\
 listen_addresses = ''\n\
 shared_buffers = 32MB\n\
 dynamic_shared_memory_type = posix\n\
 max_connections = 96\n\
+reserved_connections = 8\n\
 wal_level = logical\n\
 max_wal_senders = 8\n\
 max_replication_slots = 8\n\
@@ -510,6 +514,44 @@ pub fn parse_pg_dsn_endpoint(dsn: &str) -> ParsedPgEndpoint {
     }
 }
 
+pub fn parse_postgres_version_major(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_label = trimmed.split("PostgreSQL)").nth(1).unwrap_or(trimmed);
+    for token in after_label.split_whitespace() {
+        let digits: String = token.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            if let Ok(major) = digits.parse::<u32>() {
+                if major > 0 {
+                    return Some(major);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_postgres_install_major(pg_install: &Path) -> Option<u32> {
+    let postgres_bin = pg_install.join("bin").join("postgres");
+    let initdb_bin = pg_install.join("bin").join("initdb");
+    if !postgres_bin.is_file() || !initdb_bin.is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(&postgres_bin);
+    apply_relocated_pg_env(&mut cmd, pg_install);
+    let out = cmd.arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_postgres_version_major(&stdout).or_else(|| {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        parse_postgres_version_major(&stderr)
+    })
+}
+
 pub fn discover_postgres_install_dir(
     embedded_pg_dir: Option<&Path>,
     explicit_pg_dir: Option<&Path>,
@@ -554,15 +596,14 @@ pub fn discover_postgres_install_dir(
     }
 
     candidates.extend([
-        PathBuf::from("/opt/homebrew/opt/postgresql@18"),
         PathBuf::from("/opt/homebrew/opt/postgresql@19"),
+        PathBuf::from("/opt/homebrew/opt/postgresql@18"),
         PathBuf::from("/opt/homebrew/opt/postgresql"),
+        PathBuf::from("/usr/local/opt/postgresql@19"),
         PathBuf::from("/usr/local/opt/postgresql@18"),
         PathBuf::from("/usr/local/opt/postgresql"),
+        PathBuf::from("/usr/lib/postgresql/19"),
         PathBuf::from("/usr/lib/postgresql/18"),
-        PathBuf::from("/usr/lib/postgresql/17"),
-        PathBuf::from("/usr/lib/postgresql/16"),
-        PathBuf::from("/usr/lib/postgresql/15"),
     ]);
 
     if let Ok(path_var) = std::env::var("PATH") {
@@ -576,7 +617,8 @@ pub fn discover_postgres_install_dir(
     }
 
     candidates.into_iter().find(|dir| {
-        dir.join("bin").join("postgres").is_file() && dir.join("bin").join("initdb").is_file()
+        detect_postgres_install_major(dir)
+            .is_some_and(|major| major >= MIN_SUPPORTED_POSTGRES_MAJOR)
     })
 }
 
@@ -609,8 +651,8 @@ fn collect_relocated_lib_dirs(pg_install: &Path) -> Vec<PathBuf> {
         dirs.push(lib.clone());
         for sub_name in [
             "postgresql",
-            "postgresql@18",
             "postgresql@19",
+            "postgresql@18",
             "x86_64-linux-gnu",
             "aarch64-linux-gnu",
         ] {
@@ -694,10 +736,21 @@ pub async fn start_or_connect_postgres(
             .get()
             .await
             .map_err(|e| format!("failed to connect to PostgreSQL ({dsn}): {e}"))?;
+        let version_num: i32 = client
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .await
+            .map_err(|e| format!("failed to inspect PostgreSQL server_version_num: {e}"))?
+            .get(0);
+        if version_num < MIN_SUPPORTED_POSTGRES_VERSION_NUM {
+            return Err(format!(
+                "SupaCloud requires PostgreSQL 18 or 19+ (server_version_num >= {MIN_SUPPORTED_POSTGRES_VERSION_NUM}); connected server reported {version_num}"
+            ));
+        }
         client
             .batch_execute(CORE_BOOTSTRAP_SQL)
             .await
             .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
+        crate::sql_modules::bootstrap_mainline_sql_modules(&client).await?;
         return Ok(ManagedPostgresHandle {
             dsn: dsn.to_owned(),
             sqlx_uri: to_sqlx_compatible_uri(dsn),
@@ -710,13 +763,41 @@ pub async fn start_or_connect_postgres(
 
     let pg_install = discover_postgres_install_dir(embedded_pg_dir, explicit_pg_dir, cache_dir)
         .ok_or_else(|| {
-            "No embedded or local PostgreSQL installation found (provide --db-url, --postgres-dir, install postgresql@18, or use a full-parity single-file build packed with --postgres-dir)".to_owned()
+            "No embedded or local PostgreSQL 18/19+ installation found (provide --db-url, --postgres-dir, install postgresql@19 or postgresql@18, or use a full-parity single-file build packed with --postgres-dir)".to_owned()
+        })?;
+    let bin_major = detect_postgres_install_major(&pg_install)
+        .filter(|&m| m >= MIN_SUPPORTED_POSTGRES_MAJOR)
+        .ok_or_else(|| {
+            format!(
+                "PostgreSQL at '{}' is unsupported; SupaCloud requires PostgreSQL 18 or 19+",
+                pg_install.display()
+            )
         })?;
     let initdb_bin = pg_install.join("bin").join("initdb");
     let postgres_bin = pg_install.join("bin").join("postgres");
     let relocated_bki_dir = find_relocated_bki_share_dir(&pg_install);
 
-    if !data_dir.join("PG_VERSION").is_file() {
+    let pg_version_file = data_dir.join("PG_VERSION");
+    if pg_version_file.is_file() {
+        let data_major = fs::read_to_string(&pg_version_file)
+            .ok()
+            .and_then(|s| s.trim().split('.').next()?.parse::<u32>().ok());
+        match data_major {
+            Some(m) if m < MIN_SUPPORTED_POSTGRES_MAJOR => {
+                return Err(format!(
+                    "Existing PostgreSQL data directory at '{}' is PG {m}, which is below the minimum supported PostgreSQL {MIN_SUPPORTED_POSTGRES_MAJOR}; back up and run `supacloud-standalone db reset`",
+                    data_dir.display()
+                ));
+            }
+            Some(m) if m != bin_major => {
+                return Err(format!(
+                    "Existing PostgreSQL data directory at '{}' is PG {m}, but active binary is PG {bin_major}; point --postgres-dir to PG {m} or back up and run `supacloud-standalone db reset`",
+                    data_dir.display()
+                ));
+            }
+            _ => {}
+        }
+    } else {
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
@@ -748,20 +829,11 @@ pub async fn start_or_connect_postgres(
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        let major_ver: u32 = fs::read_to_string(data_dir.join("PG_VERSION"))
-            .ok()
-            .and_then(|s| s.trim().split('.').next()?.parse().ok())
-            .unwrap_or(18);
-        let reserved_line = if major_ver >= 16 {
-            "reserved_connections = 8\n"
-        } else {
-            ""
-        };
         let conf_path = data_dir.join("postgresql.conf");
         let existing_conf = fs::read_to_string(&conf_path).unwrap_or_default();
         fs::write(
             &conf_path,
-            format!("{existing_conf}{TUNED_POSTGRES_CONF_BASE}{reserved_line}"),
+            format!("{existing_conf}{TUNED_POSTGRES_CONF_BASE}"),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -859,6 +931,7 @@ pub async fn start_or_connect_postgres(
                     .batch_execute(CORE_BOOTSTRAP_SQL)
                     .await
                     .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
+                crate::sql_modules::bootstrap_mainline_sql_modules(&client).await?;
                 return Ok(ManagedPostgresHandle {
                     dsn,
                     sqlx_uri,
@@ -1578,5 +1651,35 @@ mod tests {
     fn bootstrap_sql_enables_pgvector_when_available() {
         assert!(CORE_BOOTSTRAP_SQL.contains("pg_available_extensions WHERE name = 'vector'"));
         assert!(CORE_BOOTSTRAP_SQL.contains("CREATE EXTENSION IF NOT EXISTS vector;"));
+    }
+
+    #[test]
+    fn parses_and_enforces_postgres_18_19_minimum_major() {
+        assert_eq!(
+            parse_postgres_version_major("postgres (PostgreSQL) 19.0 (Ubuntu 19.0-2.pgdg24.04+1)"),
+            Some(19)
+        );
+        assert_eq!(
+            parse_postgres_version_major("postgres (PostgreSQL) 18.3"),
+            Some(18)
+        );
+        assert_eq!(
+            parse_postgres_version_major("postgres (PostgreSQL) 19beta2"),
+            Some(19)
+        );
+        assert!(parse_postgres_version_major("19.1").unwrap() >= MIN_SUPPORTED_POSTGRES_MAJOR);
+        assert!(
+            parse_postgres_version_major("postgres (PostgreSQL) 18.3").unwrap()
+                >= MIN_SUPPORTED_POSTGRES_MAJOR
+        );
+        assert!(
+            parse_postgres_version_major("postgres (PostgreSQL) 17.4").unwrap()
+                < MIN_SUPPORTED_POSTGRES_MAJOR
+        );
+        assert!(
+            parse_postgres_version_major("postgres (PostgreSQL) 16.8").unwrap()
+                < MIN_SUPPORTED_POSTGRES_MAJOR
+        );
+        assert_eq!(parse_postgres_version_major(""), None);
     }
 }

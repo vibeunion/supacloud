@@ -19,6 +19,7 @@ fn make_test_auth_state() -> Arc<DevAuthState> {
         control_token: "ctrl_test_token".to_owned(),
         publishable_key: String::new(),
         secret_key: String::new(),
+        jwks_store: None,
     };
     let mut state = DevAuthState::new(pool, secrets, None, None, reqwest::Client::new());
     state.test_in_memory_users = true;

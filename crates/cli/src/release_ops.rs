@@ -835,18 +835,47 @@ pub fn run_workspace_command(
     }))
 }
 
-pub fn run_lite_forwarding(sub_args: &[String]) -> i32 {
-    let mut candidates: Vec<(PathBuf, Vec<&str>)> = Vec::new();
-    if let Ok(explicit) = std::env::var("SUPACLOUD_STANDALONE_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() {
-            candidates.push((p, vec![]));
-        }
+fn push_env_bin_candidate(
+    candidates: &mut Vec<(PathBuf, Vec<&'static str>)>,
+    raw_val: Option<&str>,
+) {
+    let Some(raw) = raw_val else {
+        return;
+    };
+    if raw.contains('\0') {
+        return;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push((dir.join("supacloud-standalone"), vec![]));
-            candidates.push((dir.join("supacloud-platformd"), vec!["standalone"]));
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    candidates.push((PathBuf::from(trimmed), vec![]));
+}
+
+pub fn resolve_lite_forwarding_candidates(
+    standalone_env: Option<&str>,
+    lite_cli_env: Option<&str>,
+    current_exe: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<(PathBuf, Vec<&'static str>)> {
+    let mut candidates: Vec<(PathBuf, Vec<&'static str>)> = Vec::new();
+    push_env_bin_candidate(&mut candidates, standalone_env);
+    push_env_bin_candidate(&mut candidates, lite_cli_env);
+    if let Some(dir) = current_exe.and_then(Path::parent) {
+        candidates.push((dir.join("supacloud-standalone"), vec![]));
+        candidates.push((dir.join("supacloud-platformd"), vec!["standalone"]));
+    }
+    if let Some(path_var) = path_env {
+        for dir in std::env::split_paths(path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let cand = dir.join(if cfg!(windows) {
+                "supacloud-standalone.exe"
+            } else {
+                "supacloud-standalone"
+            });
+            candidates.push((cand, vec![]));
         }
     }
     for (p, prefix) in [
@@ -861,6 +890,20 @@ pub fn run_lite_forwarding(sub_args: &[String]) -> i32 {
     ] {
         candidates.push((PathBuf::from(p), prefix));
     }
+    candidates
+}
+
+pub fn run_lite_forwarding(sub_args: &[String]) -> i32 {
+    let standalone_env = std::env::var("SUPACLOUD_STANDALONE_BIN").ok();
+    let lite_cli_env = std::env::var("SUPACLOUD_LITE_CLI_BIN").ok();
+    let current_exe = std::env::current_exe().ok();
+    let path_env = std::env::var_os("PATH");
+    let candidates = resolve_lite_forwarding_candidates(
+        standalone_env.as_deref(),
+        lite_cli_env.as_deref(),
+        current_exe.as_deref(),
+        path_env.as_deref(),
+    );
     for (bin, prefix) in candidates {
         if bin.is_file() {
             let status = Command::new(&bin)
@@ -935,5 +978,53 @@ pub fn run_ai_command(sub_args: &[String], cwd: &Path) -> Result<Value, (i32, St
             }))
         }
         other => Err((2, format!("unsupported ai action '{other}'"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_lite_forwarding_candidates;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn standalone_bin_takes_precedence_over_lite_cli_bin_and_path_and_rejects_nul() {
+        let cands = resolve_lite_forwarding_candidates(
+            Some("/opt/primary/supacloud-standalone"),
+            Some("/opt/secondary/supacloud-standalone"),
+            Some(Path::new("/usr/bin/supacloud")),
+            Some(OsStr::new("/custom/bin:/another/bin")),
+        );
+        let paths: Vec<String> = cands
+            .iter()
+            .map(|(p, _)| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(paths[0], "/opt/primary/supacloud-standalone");
+        assert_eq!(paths[1], "/opt/secondary/supacloud-standalone");
+        assert_eq!(paths[2], "/usr/bin/supacloud-standalone");
+        assert_eq!(paths[3], "/usr/bin/supacloud-platformd");
+        let custom_idx = paths
+            .iter()
+            .position(|p| p == "/custom/bin/supacloud-standalone")
+            .expect("PATH candidate included");
+        let repo_idx = paths
+            .iter()
+            .position(|p| p == "crates/target/release/supacloud-standalone")
+            .expect("repo fallback included");
+        assert!(custom_idx < repo_idx);
+
+        let rejected = resolve_lite_forwarding_candidates(
+            Some("/bad\0path/supacloud-standalone"),
+            Some("/good/supacloud-standalone"),
+            None,
+            None,
+        );
+        assert_eq!(
+            rejected[0].0.to_string_lossy(),
+            "/good/supacloud-standalone"
+        );
+        assert!(rejected
+            .iter()
+            .all(|(p, _)| !p.to_string_lossy().contains('\0')));
     }
 }

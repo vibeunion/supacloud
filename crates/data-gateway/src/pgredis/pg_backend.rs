@@ -78,6 +78,34 @@ impl TenantPostgresBackend {
         Ok(backend)
     }
 
+    pub async fn from_pool(
+        pool: Pool,
+        l1_opts: TenantL1Options,
+        budget: Option<Arc<DatabaseBudget>>,
+        metrics: Arc<PgredisMetricsCollector>,
+    ) -> Result<Arc<Self>, PgredisError> {
+        let l1 = Arc::new(TenantL1Cache::new(l1_opts, false));
+        let lifecycle = DaemonLifecycle::new();
+        let backend = Arc::new(Self {
+            pool,
+            l1,
+            cross_instance: false,
+            budget,
+            metrics,
+            kv_ready: tokio::sync::OnceCell::new(),
+            counter_ready: tokio::sync::OnceCell::new(),
+            fixed_ready: tokio::sync::OnceCell::new(),
+            sliding_ready: tokio::sync::OnceCell::new(),
+            bucket_ready: tokio::sync::OnceCell::new(),
+            locks_ready: tokio::sync::OnceCell::new(),
+            lifecycle,
+            cluster_hook: parking_lot::RwLock::new(None),
+        });
+
+        backend.ensure_kv_schema().await?;
+        Ok(backend)
+    }
+
     pub fn raw_pool(&self) -> Pool {
         self.pool.clone()
     }

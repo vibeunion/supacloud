@@ -5,10 +5,10 @@
 //! `/storage/v1/render/image/*` transforms, TUS 1.0.0 resumable uploads, and
 //! stateless HMAC-SHA256 single/batch signed URLs.
 
-use crate::image_transform::transform_image_bytes;
+use crate::image_transform::{transform_media_bytes, MediaRenderParams};
 use crate::project_state::{
     anonymous_standalone_credential, extract_raw_token_from_headers_or_query,
-    resolve_standalone_credential, ProjectSecrets, ResolvedStandaloneCredential,
+    resolve_standalone_credential_with_jwks, ProjectSecrets, ResolvedStandaloneCredential,
 };
 use crate::storage_tus_sign::{attach_tus_and_signed_routes, StandaloneTusUpload};
 use axum::body::{Body, Bytes};
@@ -47,6 +47,7 @@ pub struct LocalStorageState {
     pub tus_spool_dir: PathBuf,
     pub tus_uploads: DashMap<String, StandaloneTusUpload>,
     pub external_image_gateway_url: Option<String>,
+    pub jwks_store: Option<Arc<crate::oidc_bridge::RuntimeJwksStore>>,
     pub http: reqwest::Client,
 }
 
@@ -76,6 +77,7 @@ impl LocalStorageState {
             tus_spool_dir,
             tus_uploads: DashMap::new(),
             external_image_gateway_url,
+            jwks_store: None,
             http: reqwest::Client::builder()
                 .no_proxy()
                 .build()
@@ -83,6 +85,11 @@ impl LocalStorageState {
         };
         crate::storage_tus_sign::hydrate_standalone_tus_uploads_sync(&state);
         state
+    }
+
+    pub fn with_jwks_store(mut self, store: Arc<crate::oidc_bridge::RuntimeJwksStore>) -> Self {
+        self.jwks_store = Some(store);
+        self
     }
 }
 
@@ -207,7 +214,7 @@ pub(crate) fn with_storage_cors(mut resp: Response) -> Response {
     });
     h.entry("access-control-expose-headers").or_insert_with(|| {
         HeaderValue::from_static(
-            "content-range, content-length, content-disposition, etag, location, tus-resumable, tus-version, tus-extension, tus-max-size, upload-offset, upload-length",
+            "content-range, content-length, content-disposition, etag, location, tus-resumable, tus-version, tus-extension, tus-max-size, upload-offset, upload-length, x-supacloud-pdf-pages, x-supacloud-source-colorspace, x-supacloud-c2pa",
         )
     });
     resp
@@ -218,8 +225,17 @@ pub(crate) fn verify_storage_principal(
     query: Option<&str>,
     secrets: &ProjectSecrets,
 ) -> Result<ResolvedStandaloneCredential, Response> {
+    verify_storage_principal_with_jwks(headers, query, secrets, None)
+}
+
+pub(crate) fn verify_storage_principal_with_jwks(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    secrets: &ProjectSecrets,
+    jwks: Option<&crate::oidc_bridge::RuntimeJwksStore>,
+) -> Result<ResolvedStandaloneCredential, Response> {
     let raw = extract_raw_token_from_headers_or_query(headers, query);
-    resolve_standalone_credential(raw.as_deref(), secrets)
+    resolve_standalone_credential_with_jwks(raw.as_deref(), secrets, jwks)
         .map_err(|msg| storage_err(StatusCode::UNAUTHORIZED, "Unauthorized", msg))
 }
 
@@ -764,8 +780,9 @@ pub(crate) async fn serve_object_download(
         };
         let mime_owned = mime.clone();
         let spec_owned = spec.clone();
+        let media_params = MediaRenderParams::from_query(query);
         let transformed = match tokio::task::spawn_blocking(move || {
-            transform_image_bytes(&raw_bytes, &mime_owned, &spec_owned)
+            transform_media_bytes(&raw_bytes, &mime_owned, &spec_owned, &media_params)
         })
         .await
         {
@@ -797,6 +814,21 @@ pub(crate) async fn serve_object_download(
             &clean_key,
             query,
         );
+        if let Some(pages) = transformed.pdf_pages {
+            if let Ok(hv) = HeaderValue::from_str(&pages.to_string()) {
+                resp.headers_mut().insert("x-supacloud-pdf-pages", hv);
+            }
+        }
+        if let Some(ref cs) = transformed.source_colorspace {
+            if let Ok(hv) = HeaderValue::from_str(cs) {
+                resp.headers_mut()
+                    .insert("x-supacloud-source-colorspace", hv);
+            }
+        }
+        if let Some(c2pa) = transformed.c2pa_status {
+            resp.headers_mut()
+                .insert("x-supacloud-c2pa", HeaderValue::from_static(c2pa));
+        }
         return with_storage_cors(resp);
     }
 
@@ -1596,6 +1628,27 @@ async fn authenticated_object_get(
     .await
 }
 
+fn resolve_media_render_spec(
+    key: &str,
+    query: Option<&str>,
+    force_pdf: bool,
+) -> Option<ImageTransformSpec> {
+    if let Some(spec) = ImageTransformSpec::from_query(query) {
+        return Some(spec);
+    }
+    let has_pdf_params = query.is_some_and(|q| q.contains("page=") || q.contains("dpi="));
+    if force_pdf || has_pdf_params || key.to_ascii_lowercase().ends_with(".pdf") {
+        return Some(ImageTransformSpec {
+            width: None,
+            height: None,
+            resize: supacloud_dataplane_core::storage_helpers::ImageResizeMode::Contain,
+            quality: Some(85),
+            format: Some("png".to_owned()),
+        });
+    }
+    None
+}
+
 async fn render_public_image(
     State(state): State<Arc<LocalStorageState>>,
     Path((bucket, key)): Path<(String, String)>,
@@ -1603,7 +1656,7 @@ async fn render_public_image(
 ) -> Response {
     let method = req.method().clone();
     let query = req.uri().query().map(ToOwned::to_owned);
-    let spec = ImageTransformSpec::from_query(query.as_deref());
+    let spec = resolve_media_render_spec(&key, query.as_deref(), false);
     let cred = anonymous_standalone_credential(&state.secrets).expect("anon fallback");
     serve_object_download(
         &state,
@@ -1631,7 +1684,58 @@ async fn render_authenticated_image(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let spec = ImageTransformSpec::from_query(query.as_deref());
+    let spec = resolve_media_render_spec(&key, query.as_deref(), false);
+    serve_object_download(
+        &state,
+        &method,
+        req.headers(),
+        &cred,
+        &bucket,
+        &key,
+        query.as_deref(),
+        false,
+        false,
+        spec,
+    )
+    .await
+}
+
+async fn render_public_pdf(
+    State(state): State<Arc<LocalStorageState>>,
+    Path((bucket, key)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let method = req.method().clone();
+    let query = req.uri().query().map(ToOwned::to_owned);
+    let spec = resolve_media_render_spec(&key, query.as_deref(), true);
+    let cred = anonymous_standalone_credential(&state.secrets).expect("anon fallback");
+    serve_object_download(
+        &state,
+        &method,
+        req.headers(),
+        &cred,
+        &bucket,
+        &key,
+        query.as_deref(),
+        true,
+        true,
+        spec,
+    )
+    .await
+}
+
+async fn render_authenticated_pdf(
+    State(state): State<Arc<LocalStorageState>>,
+    Path((bucket, key)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let method = req.method().clone();
+    let query = req.uri().query().map(ToOwned::to_owned);
+    let cred = match verify_storage_principal(req.headers(), query.as_deref(), &state.secrets) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let spec = resolve_media_render_spec(&key, query.as_deref(), true);
     serve_object_download(
         &state,
         &method,
@@ -1781,6 +1885,14 @@ pub fn build_local_storage_router(state: Arc<LocalStorageState>) -> Router {
         .route(
             "/storage/v1/render/image/authenticated/{bucket}/{*key}",
             get(render_authenticated_image).head(render_authenticated_image),
+        )
+        .route(
+            "/storage/v1/render/pdf/public/{bucket}/{*key}",
+            get(render_public_pdf).head(render_public_pdf),
+        )
+        .route(
+            "/storage/v1/render/pdf/authenticated/{bucket}/{*key}",
+            get(render_authenticated_pdf).head(render_authenticated_pdf),
         )
         .route("/storage/v1/object/{bucket}", delete(batch_delete_objects))
         .route(
