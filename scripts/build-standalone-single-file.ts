@@ -699,7 +699,20 @@ function buildPinnedFerriskeyFromSource(
     }
   }
 
-  const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
+  const hostRustTriple =
+    platform() === "linux"
+      ? arch() === "arm64"
+        ? "aarch64-unknown-linux-gnu"
+        : "x86_64-unknown-linux-gnu"
+      : platform() === "darwin"
+        ? arch() === "arm64"
+          ? "aarch64-apple-darwin"
+          : "x86_64-apple-darwin"
+        : undefined;
+  const cleanTarget = rustTargetTriple?.replace(/\.\d+\.\d+$/, "");
+  const isNativeFerriskeyTarget = !cleanTarget || cleanTarget === hostRustTriple;
+  const { useZigbuild: rawZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
+  const useZigbuild = rawZigbuild && !isNativeFerriskeyTarget;
   const cargoArgs = [
     "cargo",
     useZigbuild ? "zigbuild" : "build",
@@ -723,7 +736,19 @@ function buildPinnedFerriskeyFromSource(
   const buildEnv: NodeJS.ProcessEnv = {
     SQLX_OFFLINE: "true",
     CARGO_TARGET_DIR: isolatedTargetDir,
+    CARGO_PROFILE_RELEASE_LTO: "off",
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
   };
+  if (platform() === "darwin" && !process.env["OPENSSL_DIR"]) {
+    for (const cand of ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"]) {
+      if (existsSync(cand)) {
+        buildEnv["OPENSSL_DIR"] = cand;
+        buildEnv["OPENSSL_LIB_DIR"] = join(cand, "lib");
+        buildEnv["OPENSSL_INCLUDE_DIR"] = join(cand, "include");
+        break;
+      }
+    }
+  }
   const toolchain = process.env["RUSTUP_TOOLCHAIN"]?.trim() || pinnedRustToolchain(repoRoot);
   if (toolchain) buildEnv["RUSTUP_TOOLCHAIN"] = toolchain;
   runChecked(cargoArgs, srcDir, buildEnv);

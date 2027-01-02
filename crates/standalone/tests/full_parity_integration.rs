@@ -339,6 +339,18 @@ background_routes = ["/jobs/*"]
         pg_ver_num >= 180_000,
         "expected PostgreSQL 18/19+, got server_version_num={pg_ver_num}"
     );
+    let vector_avail: bool = pg
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     let has_vector: bool = pg
         .pool
         .get()
@@ -351,10 +363,12 @@ background_routes = ["/jobs/*"]
         .await
         .unwrap()
         .get(0);
-    assert!(
-        has_vector,
-        "expected pgvector extension to be enabled on PG 18/19+"
-    );
+    if vector_avail || std::env::var("SUPACLOUD_REQUIRE_PG_PARITY_TEST").is_ok() {
+        assert!(
+            has_vector,
+            "expected pgvector extension to be enabled when available on PG 18/19+"
+        );
+    }
 
     let mig_rep = apply_forward_migrations(&pg.pool, &paths.migrations_dir)
         .await
