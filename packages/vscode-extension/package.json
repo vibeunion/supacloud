@@ -76,6 +76,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "watch": "tsc -w -p tsconfig.json",
     "bundle": "bun build src/extension.ts --outfile dist/extension.js --target node --external vscode --format esm",
     "bundle:lsp": "bun build ../compiler/src/cli.ts --outfile dist/lsp-server.mjs --target node --format esm",

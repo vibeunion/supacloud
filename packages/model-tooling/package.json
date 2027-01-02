@@ -45,6 +45,10 @@
     "typescript": "7.1.2"
   },
   "overrides": {
-    "@supacloud/db-zenstack": "file:../db-zenstack"
+    "@supacloud/db-zenstack": "file:../db-zenstack",
+    "cross-spawn": "7.1.2",
+    "deepmerge-ts": "8.0.2",
+    "effect": "3.22.1",
+    "prisma": "6.19.3"
   }
 }

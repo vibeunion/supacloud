@@ -503,7 +503,7 @@ jobs:
               bun install --frozen-lockfile
               bun run typecheck
               bun run typecheck:test
-              bun test
+              bun run test
               bun run build
               bun run ../../scripts/audit_dependencies.ts
           - name: Delivery Contract
