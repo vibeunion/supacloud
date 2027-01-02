@@ -608,9 +608,373 @@ pub(crate) async fn sync_project_ferriskey_custom_hostname(
         .is_ok()
 }
 
+pub(crate) async fn resolve_live_ferriskey_client(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Option<(
+    LoadedProjectMaterial,
+    ResolvedFerrisKeyProjectConfig,
+    supacloud_auth_broker::ferriskey::FerrisKeyBrokerClient,
+)> {
+    let project = load_project_material(state, project_ref).await?;
+    let fk_cfg = resolve_ferriskey_project_config(state, &project)?;
+    if !is_ferriskey_target_reachable(&fk_cfg).await {
+        return None;
+    }
+    let client = fk_cfg.broker_client(state.http.clone());
+    Some((project, fk_cfg, client))
+}
+
+pub(crate) fn map_ferriskey_user_to_supabase_json(fk_user: &Value) -> Value {
+    let id = fk_user
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let email = fk_user.get("email").cloned().unwrap_or(Value::Null);
+    let email_verified = fk_user
+        .get("email_verified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let enabled = fk_user
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let attrs = fk_user.get("attributes").and_then(Value::as_object);
+    let phone = fk_user
+        .get("phone")
+        .or_else(|| attrs.and_then(|a| a.get("phone")))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let user_metadata = fk_user
+        .get("user_metadata")
+        .or_else(|| attrs.and_then(|a| a.get("user_metadata")))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let app_metadata = fk_user
+        .get("app_metadata")
+        .or_else(|| attrs.and_then(|a| a.get("app_metadata")))
+        .cloned()
+        .unwrap_or_else(|| json!({ "provider": "email" }));
+    let now = crate::state::now_utc_iso();
+    let created_at = fk_user
+        .get("created_at")
+        .and_then(Value::as_str)
+        .unwrap_or(&now)
+        .to_owned();
+    let updated_at = fk_user
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .unwrap_or(&created_at)
+        .to_owned();
+    json!({
+        "id": id,
+        "aud": "authenticated",
+        "role": "authenticated",
+        "email": email,
+        "email_confirmed_at": if email_verified { Value::String(created_at.clone()) } else { Value::Null },
+        "phone": phone,
+        "user_metadata": user_metadata,
+        "app_metadata": app_metadata,
+        "banned_until": if enabled { Value::Null } else { Value::String("2126-01-01T00:00:00Z".to_owned()) },
+        "created_at": created_at,
+        "updated_at": updated_at,
+    })
+}
+
+pub(crate) async fn sync_user_mirror_to_tenant_pg(
+    state: &ControlBffState,
+    project_ref: &str,
+    user_id: &str,
+    delete_mode: Option<bool>, // Some(true)=soft delete, Some(false)=hard delete, None=upsert
+    user_json: Option<&Value>,
+) {
+    let Ok(client) = crate::project_migrations::resolve_tenant_client(state, project_ref).await
+    else {
+        return;
+    };
+    let Ok(uid) = Uuid::parse_str(user_id) else {
+        return;
+    };
+    match delete_mode {
+        Some(true) => {
+            let _ = client
+                .execute(
+                    "UPDATE auth.users SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1",
+                    &[&uid],
+                )
+                .await;
+        }
+        Some(false) => {
+            let _ = client
+                .execute("DELETE FROM auth.users WHERE id = $1", &[&uid])
+                .await;
+        }
+        None => {
+            if let Some(u) = user_json {
+                let email = u.get("email").and_then(Value::as_str);
+                let phone = u.get("phone").and_then(Value::as_str);
+                let um = u.get("user_metadata").cloned().unwrap_or_else(|| json!({}));
+                let am = u.get("app_metadata").cloned().unwrap_or_else(|| json!({}));
+                let banned = u.get("banned_until").and_then(Value::as_str).is_some();
+                let _ = client
+                    .execute(
+                        "INSERT INTO auth.users (id, aud, role, email, phone, raw_user_meta_data, raw_app_meta_data, banned_until, created_at, updated_at)
+                         VALUES ($1, 'authenticated', 'authenticated', $2, $3, $4, $5,
+                                 CASE WHEN $6 THEN TIMESTAMPTZ '2126-01-01T00:00:00Z' ELSE NULL END, NOW(), NOW())
+                         ON CONFLICT (id) DO UPDATE SET
+                           email = COALESCE(EXCLUDED.email, auth.users.email),
+                           phone = COALESCE(EXCLUDED.phone, auth.users.phone),
+                           raw_user_meta_data = EXCLUDED.raw_user_meta_data,
+                           raw_app_meta_data = EXCLUDED.raw_app_meta_data,
+                           banned_until = EXCLUDED.banned_until,
+                           updated_at = NOW()",
+                        &[&uid, &email, &phone, &um, &am, &banned],
+                    )
+                    .await;
+            }
+        }
+    }
+}
+
+async fn build_standard_social_and_custom_ferriskey_idps(
+    state: &ControlBffState,
+    project: &LoadedProjectMaterial,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let project_ref = &project.project_ref;
+    let saved_ext = crate::wechat_auth::load_external_providers_map(state, project_ref).await;
+
+    let presets: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "github",
+            "GitHub",
+            "https://github.com/login/oauth/authorize",
+            "https://github.com/login/oauth/access_token",
+            "https://api.github.com/user",
+            "read:user user:email",
+        ),
+        (
+            "google",
+            "Google",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://oauth2.googleapis.com/token",
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            "openid email profile",
+        ),
+        (
+            "gitlab",
+            "GitLab",
+            "https://gitlab.com/oauth/authorize",
+            "https://gitlab.com/oauth/token",
+            "https://gitlab.com/api/v4/user",
+            "read_user openid email",
+        ),
+        (
+            "apple",
+            "Apple",
+            "https://appleid.apple.com/auth/authorize",
+            "https://appleid.apple.com/auth/token",
+            "",
+            "name email",
+        ),
+        (
+            "discord",
+            "Discord",
+            "https://discord.com/api/oauth2/authorize",
+            "https://discord.com/api/oauth2/token",
+            "https://discord.com/api/users/@me",
+            "identify email",
+        ),
+        (
+            "azure",
+            "Azure AD",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://graph.microsoft.com/oidc/userinfo",
+            "openid email profile",
+        ),
+    ];
+
+    for (key, display_name, auth_url, token_url, userinfo_url, default_scope) in presets {
+        let Some(entry) = saved_ext.get(*key) else {
+            continue;
+        };
+        let enabled = entry
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let client_id = entry
+            .get("client_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if client_id.is_empty() {
+            continue;
+        }
+        let client_secret = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+            state,
+            project_ref,
+            "oauth-provider",
+            &format!("{key}_client_secret"),
+        )
+        .await
+        .unwrap_or_default();
+        let mut cfg = serde_json::Map::new();
+        cfg.insert("client_id".to_owned(), Value::String(client_id.to_owned()));
+        cfg.insert("client_secret".to_owned(), Value::String(client_secret));
+        cfg.insert(
+            "authorization_url".to_owned(),
+            Value::String((*auth_url).to_owned()),
+        );
+        cfg.insert(
+            "token_url".to_owned(),
+            Value::String((*token_url).to_owned()),
+        );
+        if !userinfo_url.is_empty() {
+            cfg.insert(
+                "userinfo_url".to_owned(),
+                Value::String((*userinfo_url).to_owned()),
+            );
+        }
+        cfg.insert(
+            "default_scope".to_owned(),
+            Value::String((*default_scope).to_owned()),
+        );
+        out.push(json!({
+            "alias": *key,
+            "provider_id": if *key == "google" || *key == "azure" { "oidc" } else { "oauth2" },
+            "enabled": enabled,
+            "display_name": display_name,
+            "first_broker_login_flow_alias": "first broker login",
+            "config": cfg,
+        }));
+    }
+
+    let custom_list = project
+        .config
+        .pointer("/auth/custom_providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| {
+            state
+                .mem
+                .lock()
+                .auth_custom_providers
+                .get(project_ref)
+                .map(|m| m.values().cloned().collect())
+        })
+        .unwrap_or_default();
+    for cp in custom_list {
+        let Some(alias) = cp
+            .get("identifier")
+            .or_else(|| cp.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let client_id = cp
+            .get("client_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let client_secret = supacloud_auth_broker::tencent_sms::read_control_secret_plain(
+            state,
+            project_ref,
+            "oauth-provider",
+            &format!("custom_{alias}_client_secret"),
+        )
+        .await
+        .unwrap_or_default();
+        let mut cfg = serde_json::Map::new();
+        cfg.insert("client_id".to_owned(), Value::String(client_id.to_owned()));
+        cfg.insert("client_secret".to_owned(), Value::String(client_secret));
+        for (src_key, dst_key) in [
+            ("authorization_url", "authorization_url"),
+            ("token_url", "token_url"),
+            ("userinfo_url", "userinfo_url"),
+            ("issuer", "issuer"),
+        ] {
+            if let Some(v) = cp
+                .get(src_key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                cfg.insert(dst_key.to_owned(), Value::String(v.trim().to_owned()));
+            }
+        }
+        out.push(json!({
+            "alias": alias,
+            "provider_id": cp.get("provider_type").and_then(Value::as_str).unwrap_or("oidc"),
+            "enabled": cp.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            "display_name": cp.get("name").and_then(Value::as_str).unwrap_or(alias),
+            "first_broker_login_flow_alias": "first broker login",
+            "config": cfg,
+        }));
+    }
+
+    let sso_list = project
+        .config
+        .pointer("/auth/sso_providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| {
+            state
+                .mem
+                .lock()
+                .auth_sso_providers
+                .get(project_ref)
+                .map(|m| m.values().cloned().collect())
+        })
+        .unwrap_or_default();
+    for sso in sso_list {
+        let Some(id) = sso
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let alias = format!("sso-{id}");
+        let metadata_xml = sso
+            .pointer("/saml/metadata_xml")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let metadata_url = sso
+            .pointer("/saml/metadata_url")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let mut cfg = serde_json::Map::new();
+        if !metadata_url.is_empty() {
+            cfg.insert(
+                "metadata_url".to_owned(),
+                Value::String(metadata_url.to_owned()),
+            );
+        }
+        if !metadata_xml.is_empty() {
+            cfg.insert(
+                "metadata_xml".to_owned(),
+                Value::String(metadata_xml.to_owned()),
+            );
+        }
+        out.push(json!({
+            "alias": alias,
+            "provider_id": "saml",
+            "enabled": true,
+            "display_name": sso.get("resource_id").and_then(Value::as_str).unwrap_or(&alias),
+            "first_broker_login_flow_alias": "first broker login",
+            "config": cfg,
+        }));
+    }
+
+    out
+}
+
 /// Live-synchronizes configured Abyss domestic OIDC Federation providers (`wechat_open`,
-/// `wechat_mp`, `alipay`, `dingtalk`, `wecom`, `feishu`) into the project's FerrisKey
-/// realm whenever provider credentials are updated via Web Console or Management API.
+/// `wechat_mp`, `alipay`, `dingtalk`, `wecom`, `feishu`), international OAuth providers,
+/// custom OIDC/OAuth2 providers, and SAML SSO providers into the project's FerrisKey realm.
 pub(crate) async fn sync_project_ferriskey_abyss_providers(
     state: &ControlBffState,
     project_ref: &str,
@@ -624,7 +988,8 @@ pub(crate) async fn sync_project_ferriskey_abyss_providers(
     if !is_ferriskey_target_reachable(&fk_cfg).await {
         return false;
     }
-    let live_providers = build_project_abyss_providers(state, &project, false).await;
+    let mut live_providers = build_project_abyss_providers(state, &project, false).await;
+    live_providers.extend(build_standard_social_and_custom_ferriskey_idps(state, &project).await);
     fk_cfg
         .broker_client(state.http.clone())
         .sync_abyss_identity_providers(&live_providers)

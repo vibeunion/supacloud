@@ -404,6 +404,7 @@ async fn storage_security_endpoints_work_over_uds() {
         storage_upstream_url: format!("{}://127.0.0.1:9", "http"),
         storage_cfg: crate::storage_plane::StorageDataPlaneConfig::from_env(),
         auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        auth_broker_url: String::new(),
         auth_admin: crate::auth_admin::AuthAdmin::new(tmp.path().to_owned()),
         rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
         realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),

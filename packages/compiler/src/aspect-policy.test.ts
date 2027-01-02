@@ -374,7 +374,7 @@ describe("P1 declarative static aspectPolicies (Aspect Fabrics) & provenance/con
     const cfg = compileOptionsFromConfig(supacloudCfg, root);
     const compiled = await compileProject(cfg);
     expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(compiled.diagnostics.filter((d) => d.errorCode === "SC4032")).toEqual([]);
+    expect(compiled.diagnostics.filter((d) => d.errorCode === "SC4060")).toEqual([]);
     expect(compiled.written.some((p) => p.endsWith("application.ts"))).toBe(true);
 
     const checked = await checkProject(cfg);
@@ -557,7 +557,7 @@ describe("P1 declarative static aspectPolicies (Aspect Fabrics) & provenance/con
     ]);
   });
 
-  test("skipAspects recognizes policy-only aspect names without defaultAspects and flags unconfigured skips (SC4032)", async () => {
+  test("skipAspects recognizes policy-only aspect names without defaultAspects and flags unconfigured skips (SC4060)", async () => {
     const root = await makeTempDir("aspect-policy-skip-");
     await writeFixtureProject(root, {
       "tsconfig.json": FIXTURE_TSCONFIG,
@@ -619,7 +619,7 @@ export class AppModule {}
     );
 
     const compiled = await compileProject(cfg);
-    const sc4032 = compiled.diagnostics.filter((d) => d.errorCode === "SC4032");
+    const sc4032 = compiled.diagnostics.filter((d) => d.errorCode === "SC4060");
     expect(sc4032).toHaveLength(1);
     expect(sc4032[0]?.message).toContain("nonExistentPolicyAspect");
 

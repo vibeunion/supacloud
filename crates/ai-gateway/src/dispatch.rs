@@ -119,6 +119,25 @@ impl AiGatewayEngine {
             Some(dir) => Arc::new(AiGatewayRegistry::with_persist_dir(dir)),
             None => Arc::new(AiGatewayRegistry::from_env()),
         };
+        Self::from_registry(registry, http)
+    }
+
+    pub fn from_env_with_state_dir_and_resolver(
+        state_dir: Option<PathBuf>,
+        http: reqwest::Client,
+        secret_resolver: Arc<dyn crate::ports::SecretResolver>,
+    ) -> Self {
+        let registry = match state_dir {
+            Some(dir) => Arc::new(AiGatewayRegistry::with_persist_dir_and_resolver(
+                dir,
+                secret_resolver,
+            )),
+            None => Arc::new(AiGatewayRegistry::from_env()),
+        };
+        Self::from_registry(registry, http)
+    }
+
+    fn from_registry(registry: Arc<AiGatewayRegistry>, http: reqwest::Client) -> Self {
         let max_inflight = std::env::var("AI_GATEWAY_MAX_INFLIGHT")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())

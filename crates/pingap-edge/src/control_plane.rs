@@ -652,7 +652,7 @@ pub fn normalize_certificate_settings(
     }
 }
 
-fn iso_timestamp_now() -> String {
+pub(crate) fn iso_timestamp_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -660,7 +660,7 @@ fn iso_timestamp_now() -> String {
     format!("{secs}")
 }
 
-fn read_lego_certificate_files(
+pub(crate) fn read_lego_certificate_files(
     acme_dir: &Path,
     first_domain: &str,
 ) -> Result<(String, String), String> {
@@ -705,7 +705,7 @@ fn read_lego_certificate_files(
     Ok((cert, key))
 }
 
-fn json_resp(status: StatusCode, val: &Value) -> HttpResponse {
+pub(crate) fn json_resp(status: StatusCode, val: &Value) -> HttpResponse {
     let encoded = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
     HttpResponse::builder(status)
         .body(Bytes::from(encoded))
@@ -717,7 +717,7 @@ fn json_resp(status: StatusCode, val: &Value) -> HttpResponse {
         .finish()
 }
 
-async fn commit_project_config_and_reconcile(
+pub(crate) async fn commit_project_config_and_reconcile(
     reconciler: &EdgeReconcileCoordinator,
     project_ref: &str,
     previous_cfg: &Value,
@@ -1387,241 +1387,25 @@ pub async fn handle_control_plane_request(
                 }
             }
         }
-        let mut saved = normalize_certificate_settings(Some(&Value::Object(merged)), fb_domains);
-        if saved.email.trim().is_empty() {
-            return Some((
-                json_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &json!({ "success": false, "message": "ACME email is required", "code": "500" }),
-                ),
-                None,
-            ));
-        }
-        if saved.domains.is_empty() {
-            return Some((
-                json_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &json!({ "success": false, "message": "At least one certificate domain is required", "code": "500" }),
-                ),
-                None,
-            ));
-        }
-
-        let acme_state_dir = std::env::var("ACME_STATE_DIR")
-            .unwrap_or_else(|_| "/var/lib/supacloud/lego".to_owned());
-        let acme_webroot = std::env::var("ACME_HTTP_WEBROOT")
-            .unwrap_or_else(|_| "/var/lib/supacloud/acme-challenges".to_owned());
-        let explicit_lego_bin = std::env::var("LEGO_BIN")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let _ = std::fs::create_dir_all(&acme_state_dir);
-        let _ = std::fs::create_dir_all(&acme_webroot);
-
-        if saved.challenge == "dns-01" {
-            if saved.dns_provider.trim().is_empty() {
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({ "success": false, "message": "DNS provider is required for DNS-01", "code": "500" }),
-                    ),
-                    None,
-                ));
-            }
-            let missing: Vec<String> = saved
-                .dns_env
-                .iter()
-                .filter(|name| {
-                    std::env::var(name.as_str())
-                        .ok()
-                        .filter(|v| !v.is_empty())
-                        .is_none()
-                })
-                .cloned()
-                .collect();
-            if !missing.is_empty() {
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({
-                            "success": false,
-                            "message": format!("Missing DNS credential environment variables: {}", missing.join(", ")),
-                            "code": "500",
-                        }),
-                    ),
-                    None,
-                ));
-            }
-        }
-
-        let record_issue_err = |mut saved_err: ProjectCertificateSettings,
-                                err_msg: String,
-                                output: Option<String>| {
-            let settings_clone = settings_obj.clone();
-            async move {
-                saved_err.status = "error".to_owned();
-                saved_err.last_error = Some(
-                    err_msg
-                        .chars()
-                        .rev()
-                        .take(2000)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect(),
-                );
-                let mut err_obj = settings_clone;
-                err_obj.insert(
-                    "certificate".to_owned(),
-                    serde_json::to_value(&saved_err).unwrap_or_else(|_| json!({})),
-                );
-                let _ = reconciler
-                    .write_project_config_json(project_ref, &Value::Object(err_obj))
-                    .await;
-                let payload = match output {
-                    Some(out) => {
-                        json!({ "success": false, "message": err_msg, "output": out, "code": "500" })
-                    }
-                    None => json!({ "success": false, "message": err_msg, "code": "500" }),
-                };
-                (json_resp(StatusCode::INTERNAL_SERVER_ERROR, &payload), None)
-            }
-        };
-
-        let use_native_acme = explicit_lego_bin.is_none() && saved.challenge != "dns-01";
-        let (cert_pem, key_pem, output_str) = if use_native_acme {
-            match crate::acme_native::issue_certificate_native_http01(
-                Path::new(&acme_state_dir),
-                Path::new(&acme_webroot),
-                &saved.email,
-                &saved.domains,
-            )
-            .await
-            {
-                Ok(triple) => triple,
-                Err(err_msg) => {
-                    return Some(record_issue_err(saved, err_msg, None).await);
-                }
-            }
-        } else {
-            let lego_bin = explicit_lego_bin.unwrap_or_else(|| "lego".to_owned());
-            let mut args = vec![
-                "--path".to_owned(),
-                acme_state_dir.clone(),
-                "--accept-tos".to_owned(),
-                "--email".to_owned(),
-                saved.email.clone(),
-                "--pem".to_owned(),
-            ];
-            for d in &saved.domains {
-                args.push("--domains".to_owned());
-                args.push(d.clone());
-            }
-            if saved.challenge == "dns-01" {
-                args.push("--dns".to_owned());
-                args.push(saved.dns_provider.clone());
-            } else {
-                args.push("--http".to_owned());
-                args.push("--http.webroot".to_owned());
-                args.push(acme_webroot);
-            }
-            if renew {
-                args.push("renew".to_owned());
-                args.push("--days".to_owned());
-                args.push("30".to_owned());
-            } else {
-                args.push("run".to_owned());
-            }
-
-            let cmd_out = tokio::process::Command::new(&lego_bin)
-                .args(&args)
-                .output()
-                .await;
-            let output_str = match cmd_out {
-                Ok(out) if out.status.success() => format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-                .trim()
-                .to_owned(),
-                Ok(out) => {
-                    let combined = format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&out.stdout),
-                        String::from_utf8_lossy(&out.stderr)
-                    )
-                    .trim()
-                    .to_owned();
-                    let err_msg = if combined.is_empty() {
-                        format!("lego exited with {}", out.status)
-                    } else {
-                        combined.clone()
-                    };
-                    return Some(record_issue_err(saved, err_msg, Some(combined)).await);
-                }
-                Err(e) => {
-                    let err_msg = format!("failed to execute lego ({lego_bin}): {e}");
-                    return Some(record_issue_err(saved, err_msg, None).await);
-                }
-            };
-            match read_lego_certificate_files(Path::new(&acme_state_dir), &saved.domains[0]) {
-                Ok((c, k)) => (c, k, output_str),
-                Err(err) => {
-                    return Some(record_issue_err(saved, err, Some(output_str)).await);
-                }
-            }
-        };
-
-        let (cert_id, _, _) = match store_manual_certificate(
-            reconciler.state_dir(),
-            project_ref,
-            &saved.domains,
-            &cert_pem,
-            &key_pem,
-            saved.certificate_id.as_deref(),
-        ) {
-            Ok(r) => r,
-            Err(err) => {
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({ "success": false, "message": err, "output": output_str, "code": "500" }),
-                    ),
-                    None,
-                ));
-            }
-        };
-        reconciler
-            .publish_cluster_certificate(project_ref, &cert_id, &saved.domains, &cert_pem, &key_pem)
-            .await;
-
-        saved.mode = "lego".to_owned();
-        saved.certificate_id = Some(cert_id);
-        saved.status = "deployed".to_owned();
-        saved.issued_at = Some(iso_timestamp_now());
-        saved.last_error = None;
-        let mut next_obj = settings_obj.clone();
-        next_obj.insert(
-            "certificate".to_owned(),
-            serde_json::to_value(&saved).unwrap_or_else(|_| json!({})),
-        );
-        return match commit_project_config_and_reconcile(
+        let saved = normalize_certificate_settings(Some(&Value::Object(merged)), fb_domains);
+        return match crate::acme_renew::issue_or_renew_project_certificate(
             reconciler,
             project_ref,
             &current_cfg,
-            &Value::Object(next_obj),
+            &settings_obj,
+            saved,
+            renew,
         )
         .await
         {
-            Ok(hash) => Some((
+            Ok((saved, output_str, hash)) => Some((
                 json_resp(
                     StatusCode::OK,
                     &json!({ "success": true, "settings": saved, "output": output_str }),
                 ),
                 Some(hash),
             )),
-            Err(resp) => Some((resp, None)),
+            Err((status, payload)) => Some((json_resp(status, &payload), None)),
         };
     }
 

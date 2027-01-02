@@ -115,16 +115,16 @@ export interface SqlSourceFileInput {
 
 export const SQL_PREPARE_DIAGNOSTIC_CODES = {
   "sql-prepare-invalid": {
-    errorCode: "SC6009",
-    docsUrl: "https://supacloud.dev/errors/SC6009",
+    errorCode: "SC6029",
+    docsUrl: "https://supacloud.dev/errors/SC6029",
   },
   "sql-prepare-cache-miss": {
-    errorCode: "SC6010",
-    docsUrl: "https://supacloud.dev/errors/SC6010",
+    errorCode: "SC6030",
+    docsUrl: "https://supacloud.dev/errors/SC6030",
   },
   "sql-prepare-schema-drift": {
-    errorCode: "SC6011",
-    docsUrl: "https://supacloud.dev/errors/SC6011",
+    errorCode: "SC6031",
+    docsUrl: "https://supacloud.dev/errors/SC6031",
   },
 } as const;
 

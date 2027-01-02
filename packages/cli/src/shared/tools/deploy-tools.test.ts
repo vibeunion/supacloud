@@ -176,13 +176,19 @@ describe("current deployment only", () => {
         expect(api.requests).toEqual([]);
     });
 
-    test("does not silently discard standalone Function targets in an application", async () => {
+    test("runs two-phase deploy for edge_function targets and aborts before applicationRelease if phase 1 fails", async () => {
         const directory = await workspace({
-            application: { id: "orders" }, targets: { api: { type: "edge_function", root: "." } },
+            application: { id: "orders" },
+            targets: { api: { type: "edge_function", root: ".", slug: "api", entrypoint: "index.ts" } },
         });
-        const api = server();
-        await expect(deploy(api.http, directory).run()).rejects.toThrow("PROJECT_DEPLOYMENT_UNSUPPORTED");
-        expect(api.requests).toEqual([]);
+        await writeFile(join(directory, "index.ts"), "export default { fetch: () => new Response('ok') };\n");
+        const api = server(() =>
+            Response.json({ message: "function release unavailable" }, { status: 500 }),
+        );
+        const tool = deploy(api.http, directory);
+        await expect(tool.run()).rejects.toThrow("Two-phase deployment aborted");
+        expect(api.requests.some((r) => r.includes("/function-releases"))).toBe(true);
+        expect(tool.calls).toEqual([]);
     });
 
     test("rejects conflicting configuration sources before remote access", async () => {

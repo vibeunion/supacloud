@@ -360,6 +360,10 @@ pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
         .route("/internal/pool/status", get(pool_status_handler))
         .route("/internal/otlp/flush", post(otlp_flush_handler))
         .route(
+            "/internal/telemetry/compat-drain",
+            post(compat_drain_handler),
+        )
+        .route(
             "/internal/functions/activate",
             post(activate_function_handler),
         )
@@ -497,6 +501,24 @@ async fn otlp_flush_handler(
     }
     let payload = state.otlp.lock().drain_otlp_json();
     (StatusCode::OK, Json(payload)).into_response()
+}
+
+async fn compat_drain_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
+    let deltas = supacloud_contracts::drain_deprecated_contract_signal_deltas();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "plane": "edge-supervisor",
+            "deltas": deltas,
+        })),
+    )
+        .into_response()
 }
 
 async fn metrics_handler(

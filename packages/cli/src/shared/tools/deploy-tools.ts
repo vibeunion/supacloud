@@ -21,6 +21,7 @@ import {
     requireProjectDeploymentProtocol,
 } from "./project-deployment";
 import { initToolSchema, initializeProject } from "./developer-experience-tools";
+import { deployFunctionManifest } from "./project-function-release";
 
 const MAX_SOURCE_BYTES = 256 * 1024 * 1024;
 
@@ -1148,9 +1149,6 @@ export function registerDeployTools(
                 throw new Error(`${DEPLOYMENT_UPGRADE} Replace deploy-manifest.json with the current application delivery configuration; no remote mutation was performed.`);
             }
             if (application?.id) {
-                if (Object.values(config.targets ?? {}).some(target => target.type === "edge_function")) {
-                    throw new Error("PROJECT_DEPLOYMENT_UNSUPPORTED: Application deployment cannot yet include declared Edge Function targets. No partial deployment was performed.");
-                }
                 if (!options.applicationRelease) {
                     throw new Error("Application release support is unavailable in this CLI context");
                 }
@@ -1163,6 +1161,47 @@ export function registerDeployTools(
                 const configurationId = application.configurationId?.trim();
                 if (configurationPath && configurationId) {
                     throw new Error("Application profile must set only one of SUPACLOUD_APPLICATION_CONFIGURATION_PATH or SUPACLOUD_APPLICATION_CONFIGURATION_ID");
+                }
+                const edgeTargets = Object.entries(config.targets ?? {}).filter(
+                    (entry): entry is [string, DeployTargetConfig] => entry[1].type === "edge_function",
+                );
+                let functionReleaseResult: unknown;
+                if (edgeTargets.length > 0) {
+                    const manifestEntries = edgeTargets.map(([targetKey, fnTarget]) => {
+                        const slug = (fnTarget.slug ?? fnTarget.name ?? targetKey).trim();
+                        const relRoot = (fnTarget.root ?? ".").trim();
+                        const entry = (fnTarget.entrypoint ?? "index.ts").trim();
+                        const normalizedEntry = relRoot === "." ? entry : join(relRoot, entry).replaceAll("\\", "/");
+                        return {
+                            slug,
+                            entrypoint: normalizedEntry,
+                            ...(fnTarget.framework ? { framework: fnTarget.framework } : {}),
+                            ...(typeof fnTarget.verifyJwt === "boolean" ? { verify_jwt: fnTarget.verifyJwt } : {}),
+                        };
+                    });
+                    const tempDir = await mkdtemp(join(tmpdir(), "supacloud-fn-release-"));
+                    const manifestPath = join(tempDir, "functions-manifest.json");
+                    try {
+                        await writeFile(manifestPath, JSON.stringify({ functions: manifestEntries }, null, 2), "utf8");
+                        const fnDeployRes = await deployFunctionManifest(http, {
+                            atomic: true,
+                            ref: projectRef,
+                            manifest: manifestPath,
+                            cwd: configRoot,
+                        });
+                        if (fnDeployRes.isError) {
+                            const detail = fnDeployRes.content
+                                .map((item) => item.text)
+                                .join(" ")
+                                .trim();
+                            throw new Error(
+                                `Two-phase deployment aborted during Edge Function release phase: ${detail || "unknown error"}. Application release was not executed.`,
+                            );
+                        }
+                        functionReleaseResult = fnDeployRes;
+                    } finally {
+                        await rm(tempDir, { recursive: true, force: true });
+                    }
                 }
                 await requireProjectDeploymentProtocol(http, projectRef, environmentId);
                 await ensureApplicationRuntimeReady(http, {
@@ -1183,6 +1222,9 @@ export function registerDeployTools(
                     ...(args.skip_build === true ? { skip_build: true } : {}),
                     ...(args.format === "json" ? { format: "json" } : {}),
                 });
+                if (functionReleaseResult && result && typeof result === "object") {
+                    return { ...result, edge_function_release: functionReleaseResult };
+                }
                 return result;
             }
 

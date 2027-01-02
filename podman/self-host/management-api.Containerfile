@@ -12,13 +12,15 @@ RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supaclou
 
 FROM ${DEBIAN_IMAGE}
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /etc/supabase/pgredis-tenants /opt/supacloud
 
 COPY --from=builder /build/crates/target/release/supacloud-platformd /usr/local/bin/supacloud-platformd
-RUN ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud
+RUN ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud \
+    && ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud-opsd \
+    && ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud-worker-supervisor
 
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_executor.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh

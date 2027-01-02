@@ -22,6 +22,7 @@ use supacloud_runtime_core::proxy_stream::{
 
 pub struct ManagedGotrueChild {
     pub upstream_url: String,
+    pub jwks_json: Option<String>,
     child: Child,
 }
 
@@ -88,7 +89,7 @@ pub async fn spawn_ferriskey_if_requested(
         .env("PORT", port.to_string())
         .env("DATABASE_URL", pg_sqlx_uri)
         .env("ADMIN_USERNAME", "admin")
-        .env("ADMIN_PASSWORD", admin_pw)
+        .env("ADMIN_PASSWORD", &admin_pw)
         .env("ADMIN_EMAIL", "admin@supacloud.local")
         .env("WEBHOOK_ALLOW_PRIVATE_ENDPOINTS", "true")
         .stdin(Stdio::null())
@@ -114,8 +115,43 @@ pub async fn spawn_ferriskey_if_requested(
         ] {
             if let Ok(resp) = probe.get(format!("{base}{ep}")).send().await {
                 if resp.status().as_u16() < 500 {
+                    let provision_client = reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(5))
+                        .build()
+                        .unwrap_or_else(|_| probe.clone());
+                    let endpoints = supacloud_auth_broker::ferriskey::FerrisKeyRealmEndpoints::new(
+                        &base, realm,
+                    );
+                    let creds = supacloud_auth_broker::ferriskey::FerrisKeyAdminCredentials {
+                        username: Some("admin".to_owned()),
+                        password: Some(admin_pw.clone()),
+                        ..supacloud_auth_broker::ferriskey::FerrisKeyAdminCredentials::default()
+                    };
+                    let broker = supacloud_auth_broker::ferriskey::FerrisKeyBrokerClient::with_admin_credentials(
+                        provision_client.clone(),
+                        endpoints,
+                        creds,
+                    );
+                    let blueprint =
+                        supacloud_auth_broker::ferriskey::FerrisKeyProvisionBlueprint::for_project(
+                            realm,
+                            vec!["/*".to_owned()],
+                            "http://127.0.0.1:54321/auth/webhooks/ferriskey",
+                        );
+                    let _ = broker
+                        .ensure_realm_provisioned(&blueprint, "standalone-webhook-secret")
+                        .await;
+                    let jwks_url = format!("{base}/realms/{realm}/protocol/openid-connect/certs");
+                    let jwks_json = match provision_client.get(&jwks_url).send().await {
+                        Ok(r) if r.status().is_success() => {
+                            r.text().await.ok().filter(|s| !s.trim().is_empty())
+                        }
+                        _ => None,
+                    };
                     return Some(ManagedGotrueChild {
                         upstream_url: format!("{base}/realms/{realm}"),
+                        jwks_json,
                         child,
                     });
                 }
@@ -224,6 +260,7 @@ pub async fn spawn_gotrue_if_requested(
             if resp.status().is_success() {
                 return Some(ManagedGotrueChild {
                     upstream_url: base,
+                    jwks_json: None,
                     child,
                 });
             }

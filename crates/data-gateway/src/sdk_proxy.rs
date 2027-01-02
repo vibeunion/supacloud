@@ -1160,7 +1160,12 @@ async fn forward_upstream(
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
             if is_native_broker {
-                let base = upstream_for(state, kind).trim_end_matches('/');
+                let base = if state.auth_broker_url.trim().is_empty() {
+                    upstream_for(state, kind)
+                } else {
+                    state.auth_broker_url.as_str()
+                }
+                .trim_end_matches('/');
                 (
                     &state.http,
                     build_target_for_base(base, kind, suffix, false),

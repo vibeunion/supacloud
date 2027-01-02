@@ -30,13 +30,15 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4049", // outbox-job-schema-mismatch
   "SC4050", // invalid-image-preset
   "SC4054", // unused-static-aspect
+  "SC4060", // unknown-skip-aspect
   "SC4101", // aot-codec-unsupported
-  "SC4102", // aot-schema-fallback / sql-unknown-table
+  "SC4102", // aot-schema-fallback
   "SC4103", // sql-unknown-column
   "SC4104", // sql-param-count-mismatch
   "SC4106", // aspect-telemetry-order
   "SC4107", // effect-error-governance
   "SC4108", // aot-incompatible-dependency
+  "SC4110", // sql-unknown-table
   "SC4201", // arch-rule forbid-import
   "SC4202", // arch-rule require-command-governance
   "SC4204", // arch-rule forbid-shared-business-io
@@ -46,7 +48,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4209", // arch-rule forbid-unguarded-mutation-route
   "SC4210", // env-undeclared-variable
   "SC4211", // env-missing-required
-  "SC4212", // env-invalid-enum / env-invalid-pattern
+  "SC4212", // env-invalid-enum / env-invalid-pattern / env-placeholder-value
   "SC4213", // env-secret-in-client
   "SC4216", // arch-require-naming-convention
   "SC4217", // arch-module-dependency
@@ -72,15 +74,6 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4256", // arch-syntax-pattern-violation
   "SC4257", // internal-dependency-usage
   "SC5001", // unused-root-provider
-  "SC9001",
-  "SC9002",
-  "SC9003",
-  "SC9004",
-  "SC9005",
-  "SC9006",
-  "SC9007",
-  "SC9008",
-  "SC9009",
 ]);
 
 function normalizeDeclaredDiagnosticCode(raw: string): string {

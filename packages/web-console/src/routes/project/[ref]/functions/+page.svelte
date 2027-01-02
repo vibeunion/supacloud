@@ -17,6 +17,7 @@
   import FunctionBackgroundGuide from "./FunctionBackgroundGuide.svelte";
   import FunctionCreatePanel from "./FunctionCreatePanel.svelte";
   import FunctionDetailDrawer from "./FunctionDetailDrawer.svelte";
+  import FunctionStudioPanels from "./FunctionStudioPanels.svelte";
   import type {
     EdgeFunction,
     EdgeFunctionVersion,
@@ -37,7 +38,7 @@
 
   function requiredProjectRef(): string {
     if (typeof projectRef !== "string" || projectRef.length === 0) {
-      throw new Error("当前项目标识无效，请刷新后重试");
+      throw new Error($t("Functions.invalid_project_ref"));
     }
     return projectRef;
   }
@@ -96,9 +97,9 @@
   async function copySnippet(content: string, label: string) {
     try {
       await navigator.clipboard.writeText(content);
-      toast.success(`${label} 已复制`);
+      toast.success($t("Functions.copied_label", { values: { label } }));
     } catch {
-      toast.error(`无法复制 ${label}`);
+      toast.error($t("Functions.copy_failed_label", { values: { label } }));
     }
   }
 
@@ -108,11 +109,11 @@
     try {
       const res = await apiClient(buildFunctionTasksPath(String(projectRef), slug, 8, version));
       const payload = await res.json().catch(() => []);
-      if (!res.ok) throw new Error(payload?.message || "获取函数任务失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.load_tasks_failed"));
       functionTasks = Array.isArray(payload) ? payload : [];
     } catch (error) {
       functionTasks = [];
-      tasksError = error instanceof Error ? error.message : "获取函数任务失败";
+      tasksError = error instanceof Error ? error.message : $t("Functions.load_tasks_failed");
     } finally {
       tasksLoading = false;
     }
@@ -128,11 +129,11 @@
         `/v1/projects/${projectRef}/functions/${encodeURIComponent(slug)}/logs?${queryParams.toString()}`,
       );
       const payload = await res.json().catch(() => ({ logs: [] }));
-      if (!res.ok) throw new Error(payload?.message || "获取函数日志失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.load_logs_failed"));
       functionRuntimeLogs = Array.isArray(payload?.logs) ? payload.logs : [];
     } catch (error) {
       functionRuntimeLogs = [];
-      functionLogsError = error instanceof Error ? error.message : "获取函数日志失败";
+      functionLogsError = error instanceof Error ? error.message : $t("Functions.load_logs_failed");
     } finally {
       functionLogsLoading = false;
     }
@@ -144,11 +145,11 @@
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/functions/${encodeURIComponent(slug)}/versions`);
       const payload = await res.json().catch(() => []);
-      if (!res.ok) throw new Error(payload?.message || "获取函数版本失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.load_versions_failed"));
       functionVersions = Array.isArray(payload) ? payload : [];
     } catch (error) {
       functionVersions = [];
-      versionsError = error instanceof Error ? error.message : "获取函数版本失败";
+      versionsError = error instanceof Error ? error.message : $t("Functions.load_versions_failed");
     } finally {
       versionsLoading = false;
     }
@@ -162,11 +163,11 @@
       if (res === null) {
         selectedVersion = null;
         selectedVersionKey = null;
-        versionDetailError = "兼容版本 v0 仅作为并发控制标记，不提供不可变版本详情";
+        versionDetailError = $t("Functions.v0_compat_notice");
         return;
       }
       const payload = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(payload?.message || "获取函数版本详情失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.load_version_detail_failed"));
       selectedVersion = payload;
       selectedVersionKey = version;
       await Promise.all([
@@ -174,7 +175,7 @@
         loadFunctionRuntimeLogs(slug, runtimeLogLimit, version),
       ]);
     } catch (error) {
-      versionDetailError = error instanceof Error ? error.message : "获取函数版本详情失败";
+      versionDetailError = error instanceof Error ? error.message : $t("Functions.load_version_detail_failed");
     } finally {
       versionDetailLoading = null;
     }
@@ -183,7 +184,7 @@
   function activeVersionForSlug(slug: string): string {
     const activeVersion = functions.find((fn) => fn.slug === slug)?.version;
     if (typeof activeVersion !== "number" || !Number.isSafeInteger(activeVersion) || activeVersion < 0) {
-      throw new Error("当前函数激活版本无效，请刷新后重试");
+      throw new Error($t("Functions.invalid_active_version"));
     }
     return String(activeVersion);
   }
@@ -191,7 +192,7 @@
   function activationIdForSlug(slug: string): string {
     const activationId = functions.find((fn) => fn.slug === slug)?.activation_id;
     if (!isObservedFunctionActivationId(activationId)) {
-      throw new Error("当前函数激活标识无效，请刷新后重试");
+      throw new Error($t("Functions.invalid_activation_id"));
     }
     return activationId;
   }
@@ -211,7 +212,7 @@
         }),
       });
       const payload = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(payload?.message || "切换函数版本失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.switch_version_failed"));
       const receipt = parseFunctionActivationReceipt(payload, {
         projectRef: functionProjectRef,
         slug,
@@ -220,7 +221,7 @@
         targetVersion: version,
       });
 
-      toast.success(`${slug} 已切换到 v${version}`);
+      toast.success($t("Functions.switched_version", { values: { slug, version } }));
       if (selectedFunction?.slug === slug) {
         selectedFunction = {
           ...selectedFunction,
@@ -234,7 +235,7 @@
         loadVersionDetail(slug, version),
       ]);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "切换函数版本失败");
+      toast.error(error instanceof Error ? error.message : $t("Functions.switch_version_failed"));
     } finally {
       versionSwitching = null;
     }
@@ -246,10 +247,10 @@
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/tasks/${encodeURIComponent(taskId)}`);
       const payload = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(payload?.message || "获取任务详情失败");
+      if (!res.ok) throw new Error(payload?.message || $t("Functions.load_task_detail_failed"));
       taskDetails = { ...taskDetails, [taskId]: payload };
     } catch (error) {
-      taskDetailError = error instanceof Error ? error.message : "获取任务详情失败";
+      taskDetailError = error instanceof Error ? error.message : $t("Functions.load_task_detail_failed");
     } finally {
       taskDetailLoadingId = null;
     }
@@ -310,7 +311,7 @@
       const identityResponse = await apiClient(`${resourcePath}/config`);
       const identityPayload = await identityResponse.json().catch(() => null);
       if (!identityResponse.ok) {
-        throw new Error(identityPayload?.message || "读取函数激活标识失败");
+        throw new Error(identityPayload?.message || $t("Functions.read_activation_failed"));
       }
       const identity = parseAbsentFunctionIdentity(identityPayload, {
         projectRef: functionProjectRef,
@@ -337,21 +338,21 @@
       return { slug, receipt };
     },
     onSuccess: ({ slug }) => {
-      deployMsg = `✅ 函数 "${slug}" 部署成功`;
+      deployMsg = $t("Functions.deploy_success", { values: { slug } });
       showCreate = false;
       newSlug = "";
       query.refetch();
       setTimeout(() => (deployMsg = null), 4000);
     },
     onError: (err: unknown) => {
-      deployMsg = `❌ 部署失败: ${(err instanceof Error ? err.message : String(err))}`;
+      deployMsg = $t("Functions.deploy_failed", { values: { message: err instanceof Error ? err.message : String(err) } });
       setTimeout(() => (deployMsg = null), 4000);
     },
   }));
 
   function deployFunction() {
     if (!newSlug.trim()) {
-      deployMsg = "❌ 请输入函数名称（slug）";
+      deployMsg = $t("Functions.slug_required");
       setTimeout(() => (deployMsg = null), 3000);
       return;
     }
@@ -380,13 +381,13 @@
     },
     onSuccess: (data) => {
       confirmDeleteSlug = null;
-      deployMsg = `函数 "${data.slug}" 已删除`;
+      deployMsg = $t("Functions.deleted_success", { values: { slug: data.slug } });
       setTimeout(() => (deployMsg = null), 3000);
       query.refetch();
     },
     onError: () => {
       confirmDeleteSlug = null;
-      toast.error("无法删除函数");
+      toast.error($t("Functions.delete_failed"));
     },
   }));
 
@@ -574,6 +575,8 @@
       </Table.Root>
     {/if}
   </DataPanel>
+
+  <FunctionStudioPanels projectRef={String(projectRef ?? "")} {functions} />
 </div>
 
 {#if selectedFunction}

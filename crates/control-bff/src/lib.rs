@@ -20,6 +20,7 @@ pub mod platform_ops;
 pub mod project_ai_gateway;
 mod project_api_key_helpers;
 pub mod project_applications;
+pub mod project_database_checks;
 pub mod project_database_compat;
 pub mod project_frontend;
 pub mod project_functions;

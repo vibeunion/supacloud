@@ -23,6 +23,7 @@
   import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import SqlEditorHeader from "./SqlEditorHeader.svelte";
   import SqlResultsPane from "./SqlResultsPane.svelte";
+  import MonacoEditor from "$lib/components/MonacoEditor.svelte";
   import type { QueryTab } from "./sql-templates";
 
   interface SqlMutationVariables {
@@ -302,10 +303,10 @@
       if (disposed || operation !== notebookOperation || requestProjectRef !== projectRef) return;
       notebooks = offset ? [...new Map([...notebooks, ...next.items].map(item => [item.id, item])).values()] : next.items;
       nextNotebookOffset = next.next_offset;
-      if (showToast) toast.success(`已读取 ${notebooks.length} 个笔记本`);
+      if (showToast) toast.success($t("SqlEditor.notebook_loaded_count", { values: { count: notebooks.length } }));
     } catch (cause) {
       if (!disposed && operation === notebookOperation && requestProjectRef === projectRef) {
-        notebookError = cause instanceof Error ? cause.message : "笔记本读取失败";
+        notebookError = cause instanceof Error ? cause.message : $t("SqlEditor.notebook_list_failed");
       }
     } finally {
       if (!disposed && operation === notebookOperation && requestProjectRef === projectRef) notebooksLoading = false;
@@ -321,7 +322,7 @@
     const name = tab.notebookTitle.trim() || binding?.name || tab.name;
     if (!name) return;
     if (new TextEncoder().encode(tab.sql).byteLength > 1_000_000) {
-      toast.error("笔记本不能超过 1 MB");
+      toast.error($t("SqlEditor.notebook_size_limit"));
       return;
     }
     notebookBusy = true;
@@ -345,9 +346,9 @@
         tabs = tabs.map(item => item.id === targetTabId ? { ...item, notebookTitle: nextBinding.name } : item);
       }
       await loadNotebookList(false);
-      if (!disposed) toast.success("笔记本已保存");
+      if (!disposed) toast.success($t("SqlEditor.notebook_saved"));
     } catch (cause) {
-      if (!disposed) toast.error(cause instanceof Error ? cause.message : "笔记本保存失败");
+      if (!disposed) toast.error(cause instanceof Error ? cause.message : $t("SqlEditor.notebook_save_failed"));
     } finally { if (!disposed) notebookBusy = false; }
   }
 
@@ -355,7 +356,7 @@
     if (notebookBusy) return;
     const summary = notebooks.find((item) => item.id === selectedNotebookId);
     if (!summary) {
-      toast.error("请选择要加载的笔记本");
+      toast.error($t("SqlEditor.notebook_select_required"));
       return;
     }
     const requestProjectRef = projectRef;
@@ -374,9 +375,9 @@
         ...notebookBindings,
         [tab.id]: { id: summary.id, name: payload.name, revision: payload.revision },
       };
-      toast.success("笔记本已加载");
+      toast.success($t("SqlEditor.notebook_loaded"));
     } catch (cause) {
-      if (!disposed) toast.error(cause instanceof Error ? cause.message : "笔记本加载失败");
+      if (!disposed) toast.error(cause instanceof Error ? cause.message : $t("SqlEditor.notebook_load_failed"));
     } finally { if (!disposed) notebookBusy = false; }
   }
 
@@ -392,7 +393,7 @@
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : "笔记本下载失败");
+      toast.error(cause instanceof Error ? cause.message : $t("SqlEditor.notebook_download_failed"));
     }
   }
 
@@ -403,7 +404,7 @@
     notebookBusy = true;
     try {
       await notebookRequest(`/v1/projects/${encodeURIComponent(ref)}/notebooks/${encodeURIComponent(binding.id)}`, value => {
-        if (!value || typeof value !== "object" || !("deleted" in value) || value.deleted !== true) throw new Error("笔记本删除失败");
+        if (!value || typeof value !== "object" || !("deleted" in value) || value.deleted !== true) throw new Error($t("SqlEditor.notebook_delete_failed"));
       }, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -414,9 +415,9 @@
       notebookDelete = null;
       selectedNotebookId = "";
       await loadNotebookList(false);
-      if (!disposed) toast.success("笔记本已删除");
+      if (!disposed) toast.success($t("SqlEditor.notebook_deleted"));
     } catch (cause) {
-      if (!disposed) toast.error(cause instanceof Error ? cause.message : "笔记本删除失败");
+      if (!disposed) toast.error(cause instanceof Error ? cause.message : $t("SqlEditor.notebook_delete_failed"));
     } finally { if (!disposed) notebookBusy = false; }
   }
 
@@ -427,7 +428,7 @@
     input.value = "";
     if (!file) return;
     if (file.size > 1_000_000 || !file.name.toLowerCase().endsWith(".sql")) {
-      toast.error("请选择 1 MB 以内的 SQL 文件");
+      toast.error($t("SqlEditor.notebook_import_limit"));
       return;
     }
     const ref = projectRef;
@@ -438,7 +439,7 @@
       tab.notebookTitle = tab.name;
       tabs = [...tabs, tab];
       activeTabId = tab.id;
-    } catch { if (!disposed) toast.error("SQL 文件编码无效"); }
+    } catch { if (!disposed) toast.error($t("SqlEditor.notebook_import_encoding")); }
   }
 
   const runQueryMutation = createMutation(() => ({
@@ -600,38 +601,38 @@
           bind:value={activeTab.notebookTitle}
           maxlength="160"
           placeholder={activeTab.name}
-          aria-label="笔记本名称"
+          aria-label={$t("SqlEditor.notebook_name_aria")}
           class="w-32 px-2 py-1.5 text-xs border rounded-md bg-background"
         />
       {/if}
-      <button onclick={() => saveNotebook()} disabled={notebookBusy || !activeTab} class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title="保存当前 SQL 笔记本">
+      <button onclick={() => saveNotebook()} disabled={notebookBusy || !activeTab} class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title={$t("SqlEditor.notebook_save_title")}>
         <Save size={13} />
-        保存
+        {$t("Common.save")}
       </button>
       <NativeCustomizableSelect
         bind:value={selectedNotebookId}
-        ariaLabel="选择 SQL 笔记本"
+        ariaLabel={$t("SqlEditor.notebook_select_aria")}
         disabled={notebooksLoading || notebooks.length === 0}
-        options={[{ value: "", label: "选择笔记本" }, ...notebooks.map((notebook) => ({ value: notebook.id, label: notebook.name }))]}
+        options={[{ value: "", label: $t("SqlEditor.notebook_select_placeholder") }, ...notebooks.map((notebook) => ({ value: notebook.id, label: notebook.name }))]}
         class="max-w-44 text-xs"
       />
-      <button onclick={loadNotebook} disabled={notebookBusy || notebooksLoading || !selectedNotebookId} class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title="加载 SQL 笔记本">
+      <button onclick={loadNotebook} disabled={notebookBusy || notebooksLoading || !selectedNotebookId} class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title={$t("SqlEditor.notebook_load_title")}>
         <FolderOpen size={13} />
-        加载
+        {$t("SqlEditor.notebook_load")}
       </button>
-      <button onclick={() => loadNotebookList()} disabled={notebooksLoading} class="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-50" title="刷新笔记本" aria-label="刷新笔记本">
+      <button onclick={() => loadNotebookList()} disabled={notebooksLoading} class="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-50" title={$t("SqlEditor.notebook_refresh_title")} aria-label={$t("SqlEditor.notebook_refresh_title")}>
         <RefreshCw size={13} class={notebooksLoading ? "animate-spin" : ""} />
       </button>
       {#if nextNotebookOffset !== null}
-        <button onclick={() => loadNotebookList(false, nextNotebookOffset ?? 0)} disabled={notebooksLoading} class="text-xs px-2 py-1">更多</button>
+        <button onclick={() => loadNotebookList(false, nextNotebookOffset ?? 0)} disabled={notebooksLoading} class="text-xs px-2 py-1">{$t("SqlEditor.notebook_more")}</button>
       {/if}
-      <button onclick={() => saveNotebook(true)} disabled={notebookBusy || !activeTab} class="text-xs px-2 py-1.5 disabled:opacity-50">另存</button>
-      <button onclick={() => notebookDelete = activeTab ? notebookBindings[activeTab.id] ?? null : null} disabled={notebookBusy || !activeTab || !notebookBindings[activeTab.id]} class="p-1.5 text-muted-foreground hover:text-destructive disabled:opacity-50" title="删除当前 SQL 笔记本" aria-label="删除当前 SQL 笔记本">
+      <button onclick={() => saveNotebook(true)} disabled={notebookBusy || !activeTab} class="text-xs px-2 py-1.5 disabled:opacity-50">{$t("SqlEditor.notebook_save_as")}</button>
+      <button onclick={() => notebookDelete = activeTab ? notebookBindings[activeTab.id] ?? null : null} disabled={notebookBusy || !activeTab || !notebookBindings[activeTab.id]} class="p-1.5 text-muted-foreground hover:text-destructive disabled:opacity-50" title={$t("SqlEditor.notebook_delete_title")} aria-label={$t("SqlEditor.notebook_delete_title")}>
         <Trash2 size={13} />
       </button>
-      <input type="file" accept=".sql" bind:this={importInput} onchange={importNotebook} class="hidden" aria-label="导入 SQL 文件" />
-      <button onclick={() => importInput.click()} class="p-1.5 text-muted-foreground hover:text-foreground" title="导入 SQL 文件" aria-label="导入 SQL 文件"><Upload size={13} /></button>
-      <button onclick={downloadNotebook} disabled={!activeTab} class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title="下载当前 SQL 笔记本" aria-label="下载当前 SQL 笔记本">
+      <input type="file" accept=".sql" bind:this={importInput} onchange={importNotebook} class="hidden" aria-label={$t("SqlEditor.notebook_import_title")} />
+      <button onclick={() => importInput.click()} class="p-1.5 text-muted-foreground hover:text-foreground" title={$t("SqlEditor.notebook_import_title")} aria-label={$t("SqlEditor.notebook_import_title")}><Upload size={13} /></button>
+      <button onclick={downloadNotebook} disabled={!activeTab} class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title={$t("SqlEditor.notebook_download_title")} aria-label={$t("SqlEditor.notebook_download_title")}>
         <Download size={13} />
       </button>
       {#if runQueryMutation.isPending}
@@ -664,16 +665,16 @@
     <div role="status" class="text-xs text-destructive">{notebookError}</div>
   {/if}
   {#if notebookDelete}
-    <div role="alertdialog" aria-label="确认删除笔记本" class="flex flex-wrap gap-3 items-center border-y py-3 text-sm">
-      <span class="break-all">删除“{notebookDelete.name}”？</span>
-      <button onclick={deleteNotebook} disabled={notebookBusy} class="text-destructive px-3 py-1">确认删除</button>
-      <button onclick={() => notebookDelete = null} disabled={notebookBusy} class="px-3 py-1">取消</button>
+    <div role="alertdialog" aria-label={$t("SqlEditor.notebook_delete_dialog_aria")} class="flex flex-wrap gap-3 items-center border-y py-3 text-sm">
+      <span class="break-all">{$t("SqlEditor.notebook_delete_prompt", { values: { name: notebookDelete.name } })}</span>
+      <button onclick={deleteNotebook} disabled={notebookBusy} class="text-destructive px-3 py-1">{$t("SqlEditor.notebook_confirm_delete")}</button>
+      <button onclick={() => notebookDelete = null} disabled={notebookBusy} class="px-3 py-1">{$t("Common.cancel")}</button>
     </div>
   {/if}
 
   <!-- Tab Bar -->
   <div class="flex items-center gap-0.5 border-b border-border/50 overflow-x-auto">
-    <button onclick={() => showExplorer = !showExplorer} aria-pressed={showExplorer} title="数据库目录" aria-label="数据库目录" class="p-2 shrink-0 hover:bg-muted">
+    <button onclick={() => showExplorer = !showExplorer} aria-pressed={showExplorer} title={$t("SqlEditor.explorer_toggle_title")} aria-label={$t("SqlEditor.explorer_toggle_title")} class="p-2 shrink-0 hover:bg-muted">
       <Database size={14} />
     </button>
     {#each tabs as tab (tab.id)}
@@ -738,13 +739,12 @@
       {/if}
       <div class="flex-1 relative min-w-0">
       {#if activeTab}
-        <textarea
+        <MonacoEditor
           bind:value={activeTab.sql}
-          spellcheck="false"
+          language="sql"
           placeholder={$t("SqlEditor.placeholder")}
-          class="absolute inset-0 w-full h-full p-6 bg-transparent font-mono text-sm resize-none focus:outline-none leading-relaxed selection:bg-primary/20"
-          onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runQuery(); } }}
-        ></textarea>
+          onRun={runQuery}
+        />
       {/if}
       </div>
     </div>

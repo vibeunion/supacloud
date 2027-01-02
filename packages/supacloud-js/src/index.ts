@@ -137,6 +137,7 @@ export {
   type PostrustInsertOptions,
   type PostrustMaybeSingleResponse,
   type PostrustMutationOptions,
+  stripSelectWhitespaceOutsideQuotes,
   type PostrustResponse,
   type PostrustRpcOptions,
   type PostrustSelectOptions,
@@ -165,6 +166,7 @@ export {
   SupaCloudFunctionsInvokeClient,
   type FunctionInvokeMethod,
   type FunctionInvokeOptions,
+  type FunctionResponseType,
   type FunctionsResponse,
 } from "./functions-client.js";
 export {
@@ -175,7 +177,9 @@ export {
   type StorageFileObject,
   type StorageFileUploadOptions,
   type StorageListOptions,
+  type StorageResumableUploadOptions,
   type StorageResult,
+  type StorageTransformOptions,
 } from "./storage-client.js";
 
 export {

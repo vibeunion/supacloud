@@ -12,29 +12,30 @@
   import { untrack } from "svelte";
   import { Loader2, Save } from "lucide-svelte";
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import { t } from "svelte-i18n";
 
   interface SmtpField {
     key: string;
     label: string;
-    description: string;
+    descriptionKey: string;
     value: string;
     type: "text" | "number" | "password";
   }
 
   const SMTP_FIELDS: SmtpField[] = [
-    { key: "SMTP_HOST", label: "SMTP Host", description: "SMTP 服务器地址", value: "", type: "text" },
-    { key: "SMTP_PORT", label: "SMTP Port", description: "SMTP 服务器端口", value: "587", type: "number" },
-    { key: "SMTP_USER", label: "SMTP Username", description: "SMTP 认证用户名", value: "", type: "text" },
-    { key: "SMTP_PASS", label: "SMTP Password", description: "SMTP 认证密码", value: "", type: "password" },
-    { key: "SMTP_ADMIN_EMAIL", label: "Sender Email", description: "发件人邮箱地址", value: "", type: "text" },
-    { key: "SMTP_SENDER_NAME", label: "Sender Name", description: "发件人显示名称", value: "SupaCloud", type: "text" },
-    { key: "MAILER_SECURE_EMAIL_CHANGE_ENABLED", label: "Secure Email Change", description: "变更邮箱时要求双重确认", value: "true", type: "text" },
-    { key: "RATE_LIMIT_EMAIL_SENT", label: "Rate Limit (per hour)", description: "每小时最大发送量", value: "30", type: "number" },
+    { key: "SMTP_HOST", label: "SMTP Host", descriptionKey: "AuthSmtp.desc_host", value: "", type: "text" },
+    { key: "SMTP_PORT", label: "SMTP Port", descriptionKey: "AuthSmtp.desc_port", value: "587", type: "number" },
+    { key: "SMTP_USER", label: "SMTP Username", descriptionKey: "AuthSmtp.desc_user", value: "", type: "text" },
+    { key: "SMTP_PASS", label: "SMTP Password", descriptionKey: "AuthSmtp.desc_pass", value: "", type: "password" },
+    { key: "SMTP_ADMIN_EMAIL", label: "Sender Email", descriptionKey: "AuthSmtp.desc_sender_email", value: "", type: "text" },
+    { key: "SMTP_SENDER_NAME", label: "Sender Name", descriptionKey: "AuthSmtp.desc_sender_name", value: "SupaCloud", type: "text" },
+    { key: "MAILER_SECURE_EMAIL_CHANGE_ENABLED", label: "Secure Email Change", descriptionKey: "AuthSmtp.desc_secure_change", value: "true", type: "text" },
+    { key: "RATE_LIMIT_EMAIL_SENT", label: "Rate Limit (per hour)", descriptionKey: "AuthSmtp.desc_rate_limit", value: "30", type: "number" },
   ];
 
   let fields = $state<SmtpField[]>(SMTP_FIELDS.map((f) => ({ ...f })));
   let smtpEnabled = $state(false);
-  let saveMsg = $state<string | null>(null);
+  let saveMsg = $state<{ tone: "info" | "danger"; text: string } | null>(null);
 
   const projectRef = $derived(page.params.ref);
   const queryClient = useQueryClient();
@@ -79,11 +80,11 @@
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["auth_config", projectRef] });
-      saveMsg = "✅ SMTP 配置已保存（GoTrue 服务已重启）";
+      saveMsg = { tone: "info", text: $t("AuthSmtp.saved") };
       setTimeout(() => (saveMsg = null), 4000);
     },
     onError: (err: unknown) => {
-      saveMsg = `❌ 保存失败: ${err instanceof Error ? err.message : String(err)}`;
+      saveMsg = { tone: "danger", text: $t("AuthSmtp.save_failed", { values: { message: err instanceof Error ? err.message : String(err) } }) };
       setTimeout(() => (saveMsg = null), 4000);
     },
   }));
@@ -97,8 +98,8 @@
 <PagePattern
   kind="form"
   width="wide"
-  title="SMTP 设置"
-  description="配置自定义 SMTP 服务器，用于发送认证相关邮件"
+  title={$t("AuthSmtp.title")}
+  description={$t("AuthSmtp.description")}
   state={isLoading ? "loading" : "ready"}
 >
   {#snippet actions()}
@@ -109,28 +110,28 @@
       disabled={saveMutation.isPending || (smtpEnabled && fields.some((f) => !f.value && f.key !== "SMTP_PASS"))}
     >
       {#if saveMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
-      保存配置
+      {$t("AuthSmtp.save")}
     </Button>
   {/snippet}
 
   {#if saveMsg}
-    <FeedbackNotice tone={saveMsg.startsWith("❌") ? "danger" : "info"} message={saveMsg} />
+    <FeedbackNotice tone={saveMsg.tone} message={saveMsg.text} />
   {/if}
 
   <FeedbackNotice
     tone="warning"
-    message="启用自定义 SMTP 后，所有认证邮件（确认、重置密码、Magic Link 等）将通过你配置的 SMTP 服务器发送。保存即自动重启 GoTrue 服务。"
+    message={$t("AuthSmtp.restart_notice")}
   />
 
-  <DataPanel title="SMTP 服务器参数">
+  <DataPanel title={$t("AuthSmtp.panel_title")}>
     <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={saveConfig}>
-      <ProFormSwitch name="smtp_enabled" label="启用自定义 SMTP" tooltip="使用自己的邮件服务器替代默认内置邮件" bind:checked={smtpEnabled} colProps={{ span: 24 }} />
+      <ProFormSwitch name="smtp_enabled" label={$t("AuthSmtp.enable_label")} tooltip={$t("AuthSmtp.enable_tooltip")} bind:checked={smtpEnabled} colProps={{ span: 24 }} />
       {#each fields as cfg (cfg.key)}
         {#if cfg.type === "password"}
           <ProFormPassword
             name={cfg.key}
             label={cfg.label}
-            tooltip={cfg.description}
+            tooltip={$t(cfg.descriptionKey)}
             bind:value={cfg.value}
             placeholder={cfg.label}
             disabled={!smtpEnabled}
@@ -140,7 +141,7 @@
           <ProFormText
             name={cfg.key}
             label={cfg.label}
-            tooltip={cfg.description}
+            tooltip={$t(cfg.descriptionKey)}
             bind:value={cfg.value}
             placeholder={cfg.label}
             disabled={!smtpEnabled}

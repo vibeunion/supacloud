@@ -136,6 +136,36 @@ pub async fn store_uploaded_file_from_disk(
     )
     .await?;
 
+    if let Some(ref control_pool) = state.control_db {
+        if let Some(budget) =
+            crate::gateway::load_project_capacity_budget(control_pool, project_ref).await
+        {
+            if budget.get("pressure").and_then(Value::as_str) == Some("exhausted") {
+                return Err(storage_err(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "CapacityExhausted",
+                    "Project capacity budget is exhausted",
+                ));
+            }
+            if let Some(max_storage) = budget.get("max_storage_bytes").and_then(Value::as_u64) {
+                let used = crate::gateway::query_usage_dimension_total(
+                    control_pool,
+                    project_ref,
+                    "storage",
+                )
+                .await
+                .max(0) as u64;
+                if used.saturating_add(file_len) > max_storage {
+                    return Err(storage_err(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "EntityTooLarge",
+                        "Project storage capacity budget exceeded",
+                    ));
+                }
+            }
+        }
+    }
+
     let mut obj_id = Uuid::new_v4().to_string();
     if let Some(pool) = checkout_tenant_pool(state, project_ref).await? {
         let mut conn = checkout_tenant_conn(&pool).await?;
@@ -185,6 +215,147 @@ pub async fn store_uploaded_file_from_disk(
         }
     } else {
         write_physical_from_path(state, project_ref, bucket, &clean_key, spool_path).await?;
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if file_len > 0 {
+        if let Some(ref control_pool) = state.control_db {
+            let obs_id = format!("storage:{obj_id}:{now_ms}");
+            let qty = i64::try_from(file_len).unwrap_or(i64::MAX);
+            crate::gateway::record_project_usage_receipt(
+                control_pool,
+                project_ref,
+                "storage",
+                "storage_bytes",
+                qty,
+                &obs_id,
+                Some(bucket),
+            )
+            .await;
+        }
+    }
+
+    let postprocess_cfg: Option<Value> = supacloud_fs_authority::tenant_env::read_tenant_env(
+        state.auth_admin.tenants_dir(),
+        project_ref,
+    )
+    .ok()
+    .and_then(|env| env.get("SUPACLOUD_STORAGE_POSTPROCESS_CONFIG").cloned())
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let postprocess_cfg = match postprocess_cfg {
+        Some(cfg) => Some(cfg),
+        None => {
+            if let Some(ref control_pool) = state.control_db {
+                if let Ok(client) = control_pool.get().await {
+                    client
+                        .query_opt(
+                            "SELECT COALESCE(config->'storage'->'postprocess', config->'storage_postprocess')
+                             FROM public.projects WHERE ref = $1 AND deleted_at IS NULL LIMIT 1",
+                            &[&project_ref],
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|r| r.get::<_, Option<Value>>(0))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(cfg) = postprocess_cfg {
+        if cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+            let bucket_ok = cfg
+                .get("buckets")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.is_empty() || arr.iter().filter_map(Value::as_str).any(|b| b == bucket)
+                })
+                .unwrap_or(true);
+            let mut matched_rule_fn: Option<String> = None;
+            let rule_ok = match cfg.get("rules").and_then(Value::as_array) {
+                Some(rules) if !rules.is_empty() => {
+                    let mut hit = false;
+                    for rule in rules {
+                        let rb_ok = rule
+                            .get("bucket")
+                            .and_then(Value::as_str)
+                            .is_none_or(|b| b.is_empty() || b == bucket);
+                        let rp_ok = rule
+                            .get("prefix")
+                            .and_then(Value::as_str)
+                            .is_none_or(|p| p.is_empty() || clean_key.starts_with(p));
+                        let rm_ok =
+                            rule.get("mime_types")
+                                .and_then(Value::as_array)
+                                .is_none_or(|mimes| {
+                                    mimes.is_empty()
+                                        || mimes
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .any(|m| mime_allowed(content_type, &[m.to_owned()]))
+                                });
+                        if rb_ok && rp_ok && rm_ok {
+                            hit = true;
+                            matched_rule_fn = rule
+                                .get("function_slug")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_owned);
+                            break;
+                        }
+                    }
+                    hit
+                }
+                _ => true,
+            };
+            if bucket_ok && rule_ok {
+                if let Some(ref control_pool) = state.control_db {
+                    if let Ok(client) = control_pool.get().await {
+                        let size_i64 = i64::try_from(file_len).unwrap_or(i64::MAX);
+                        let _ = client
+                            .execute(
+                                "INSERT INTO public.storage_postprocess_jobs
+                                   (project_ref, bucket_id, object_path, status, security_status, declared_mime, size_bytes)
+                                 VALUES ($1, $2, $3, 'pending', 'pending', $4, $5)",
+                                &[&project_ref, &bucket, &clean_key, &content_type, &size_i64],
+                            )
+                            .await;
+                    }
+                }
+                if matched_rule_fn.is_some() || state.control_db.is_none() {
+                    let payload = json!({
+                        "bucket": bucket,
+                        "key": clean_key,
+                        "content_type": content_type,
+                        "size": file_len,
+                        "object_id": obj_id,
+                    });
+                    let _ = state
+                        .queue
+                        .enqueue_background_invocation(
+                            crate::gateway::BackgroundQueueItem {
+                                task_id: Uuid::new_v4().to_string(),
+                                project_ref: project_ref.to_owned(),
+                                function_slug: matched_rule_fn
+                                    .unwrap_or_else(|| "storage-postprocess".to_owned()),
+                                method: "POST".to_owned(),
+                                path: "/storage/postprocess".to_owned(),
+                                role: role.as_claim_str().to_owned(),
+                                enqueued_at_ms: now_ms,
+                                preferred_region: state.snapshots.local_region(),
+                            },
+                            payload.to_string(),
+                        )
+                        .await;
+                }
+            }
+        }
     }
 
     Ok(json!({

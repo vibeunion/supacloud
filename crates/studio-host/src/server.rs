@@ -365,6 +365,12 @@ pub async fn run_studio_host_with_ops(
         }
     }
 
+    if state.bff_state.meta_pool.is_some() {
+        supacloud_control_bff::platform_cutover::spawn_compat_telemetry_flush_loop(Arc::clone(
+            &state.bff_state,
+        ));
+    }
+
     let app = build_studio_host_router(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(&config.bind_addr)
         .await

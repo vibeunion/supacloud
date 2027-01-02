@@ -120,7 +120,8 @@ pub async fn list_organizations(
         if let Ok(client) = pool.inner().get().await {
             if let Ok(rows) = client
                 .query(
-                    "SELECT id::text AS id, name, slug, plan, owner_id
+                    "SELECT id::text AS id, name, slug, plan, owner_id,
+                            COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso
                      FROM organizations
                      ORDER BY created_at ASC",
                     &[],
@@ -135,7 +136,7 @@ pub async fn list_organizations(
                         slug: r.get("slug"),
                         plan: r.get("plan"),
                         owner_id: r.get("owner_id"),
-                        created_at: now_utc_iso(),
+                        created_at: r.get("created_at_iso"),
                     })
                     .collect();
                 return Json(items).into_response();
@@ -171,12 +172,63 @@ pub async fn create_organization(
         .map(slugify)
         .unwrap_or_else(|| slugify(name));
     let plan = body.plan.unwrap_or_else(|| "free".to_owned());
+    let owner_id = principal.principal_id().to_owned();
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        let row = match client
+            .query_one(
+                "INSERT INTO organizations (name, slug, plan, owner_id)
+                 VALUES ($1, $2, $3, $4)
+                 RETURNING id::text AS id, name, slug, plan, owner_id,
+                           COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso",
+                &[&name, &slug, &plan, &owner_id],
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if e.as_db_error()
+                    .is_some_and(|db| db.code().code() == "23505")
+                {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "409",
+                        format!("Organization slug '{slug}' already exists"),
+                    );
+                }
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to create organization: {e}"),
+                );
+            }
+        };
+        let org = OrganizationItem {
+            id: row.get("id"),
+            name: row.get("name"),
+            slug: row.get("slug"),
+            plan: row.get("plan"),
+            owner_id: row.get("owner_id"),
+            created_at: row.get("created_at_iso"),
+        };
+        state.mem.lock().organizations.insert(slug, org.clone());
+        return (StatusCode::CREATED, Json(org)).into_response();
+    }
     let org = OrganizationItem {
         id: Uuid::new_v4().to_string(),
         name: name.to_owned(),
         slug: slug.clone(),
         plan,
-        owner_id: Some(principal.principal_id().to_owned()),
+        owner_id: Some(owner_id),
         created_at: now_utc_iso(),
     };
     let mut guard = state.mem.lock();
@@ -201,6 +253,43 @@ pub async fn get_organization(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        return match client
+            .query_opt(
+                "SELECT id::text AS id, name, slug, plan, owner_id,
+                        COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso
+                 FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
+            .await
+        {
+            Ok(Some(r)) => Json(OrganizationItem {
+                id: r.get("id"),
+                name: r.get("name"),
+                slug: r.get("slug"),
+                plan: r.get("plan"),
+                owner_id: r.get("owner_id"),
+                created_at: r.get("created_at_iso"),
+            })
+            .into_response(),
+            Ok(None) => json_error(StatusCode::NOT_FOUND, "404", "Organization not found"),
+            Err(e) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to load organization: {e}"),
+            ),
+        };
+    }
     let guard = state.mem.lock();
     match guard.organizations.get(&slug) {
         Some(org) => Json(org.clone()).into_response(),
@@ -219,22 +308,66 @@ pub async fn patch_organization(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    let next_name = body
+        .name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let next_plan = body
+        .plan
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        return match client
+            .query_opt(
+                "UPDATE organizations
+                 SET name = COALESCE($2, name),
+                     plan = COALESCE($3, plan),
+                     updated_at = NOW()
+                 WHERE slug = $1
+                 RETURNING id::text AS id, name, slug, plan, owner_id,
+                           COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso",
+                &[&slug, &next_name, &next_plan],
+            )
+            .await
+        {
+            Ok(Some(r)) => {
+                let org = OrganizationItem {
+                    id: r.get("id"),
+                    name: r.get("name"),
+                    slug: r.get("slug"),
+                    plan: r.get("plan"),
+                    owner_id: r.get("owner_id"),
+                    created_at: r.get("created_at_iso"),
+                };
+                state.mem.lock().organizations.insert(slug, org.clone());
+                Json(org).into_response()
+            }
+            Ok(None) => json_error(StatusCode::NOT_FOUND, "404", "Organization not found"),
+            Err(e) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to update organization: {e}"),
+            ),
+        };
+    }
     let mut guard = state.mem.lock();
     let Some(org) = guard.organizations.get_mut(&slug) else {
         return json_error(StatusCode::NOT_FOUND, "404", "Organization not found");
     };
-    if let Some(name) = body
-        .name
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(name) = next_name {
         org.name = name;
     }
-    if let Some(plan) = body
-        .plan
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(plan) = next_plan {
         org.plan = plan;
     }
     Json(org.clone()).into_response()
@@ -249,6 +382,65 @@ pub async fn list_org_members(
 ) -> Response {
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
+    }
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        let org_id: Option<Uuid> = match client
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
+            .await
+        {
+            Ok(Some(r)) => Some(r.get(0)),
+            Ok(None) => None,
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to lookup organization: {e}"),
+                )
+            }
+        };
+        let Some(org_id) = org_id else {
+            return json_error(StatusCode::NOT_FOUND, "404", "Organization not found");
+        };
+        return match client
+            .query(
+                "SELECT id::text AS id, email, role,
+                        COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso
+                 FROM organization_members WHERE organization_id = $1 ORDER BY created_at ASC",
+                &[&org_id],
+            )
+            .await
+        {
+            Ok(rows) => {
+                let items: Vec<OrganizationMemberItem> = rows
+                    .iter()
+                    .map(|r| OrganizationMemberItem {
+                        id: r.get("id"),
+                        email: r.get("email"),
+                        role: r.get("role"),
+                        created_at: r.get("created_at_iso"),
+                    })
+                    .collect();
+                Json(items).into_response()
+            }
+            Err(e) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to list organization members: {e}"),
+            ),
+        };
     }
     let guard = state.mem.lock();
     let members = guard.org_members.get(&slug).cloned().unwrap_or_default();
@@ -270,10 +462,70 @@ pub async fn add_org_member(
     if !email.contains('@') {
         return json_error(StatusCode::BAD_REQUEST, "400", "Valid email is required");
     }
+    let role = body.role.unwrap_or_else(|| "member".to_owned());
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        let org_id: Option<Uuid> = match client
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
+            .await
+        {
+            Ok(Some(r)) => Some(r.get(0)),
+            Ok(None) => None,
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to lookup organization: {e}"),
+                )
+            }
+        };
+        let Some(org_id) = org_id else {
+            return json_error(StatusCode::NOT_FOUND, "404", "Organization not found");
+        };
+        return match client
+            .query_one(
+                "INSERT INTO organization_members (organization_id, email, role)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (organization_id, lower(email))
+                 DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()
+                 RETURNING id::text AS id, email, role,
+                           COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso",
+                &[&org_id, &email, &role],
+            )
+            .await
+        {
+            Ok(r) => {
+                let item = OrganizationMemberItem {
+                    id: r.get("id"),
+                    email: r.get("email"),
+                    role: r.get("role"),
+                    created_at: r.get("created_at_iso"),
+                };
+                (StatusCode::CREATED, Json(item)).into_response()
+            }
+            Err(e) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to add organization member: {e}"),
+            ),
+        };
+    }
     let item = OrganizationMemberItem {
         id: Uuid::new_v4().to_string(),
         email,
-        role: body.role.unwrap_or_else(|| "member".to_owned()),
+        role,
         created_at: now_utc_iso(),
     };
     state
@@ -296,6 +548,66 @@ pub async fn list_org_teams(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        let org_id: Option<Uuid> = match client
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
+            .await
+        {
+            Ok(Some(r)) => Some(r.get(0)),
+            Ok(None) => None,
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to lookup organization: {e}"),
+                )
+            }
+        };
+        let Some(org_id) = org_id else {
+            return json_error(StatusCode::NOT_FOUND, "404", "Organization not found");
+        };
+        return match client
+            .query(
+                "SELECT id::text AS id, name, slug, description,
+                        COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso
+                 FROM organization_teams WHERE organization_id = $1 ORDER BY created_at ASC",
+                &[&org_id],
+            )
+            .await
+        {
+            Ok(rows) => {
+                let items: Vec<OrganizationTeamItem> = rows
+                    .iter()
+                    .map(|r| OrganizationTeamItem {
+                        id: r.get("id"),
+                        name: r.get("name"),
+                        slug: r.get("slug"),
+                        description: r.get("description"),
+                        created_at: r.get("created_at_iso"),
+                    })
+                    .collect();
+                Json(items).into_response()
+            }
+            Err(e) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to list organization teams: {e}"),
+            ),
+        };
+    }
     let teams = state
         .mem
         .lock()
@@ -317,14 +629,87 @@ pub async fn create_org_team(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    let team_name = body.name.trim();
+    if team_name.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "400", "Team name is required");
+    }
     let team_slug = body
         .slug
         .as_deref()
         .map(slugify)
-        .unwrap_or_else(|| slugify(&body.name));
+        .unwrap_or_else(|| slugify(team_name));
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        let org_id: Option<Uuid> = match client
+            .query_opt(
+                "SELECT id FROM organizations WHERE slug = $1 LIMIT 1",
+                &[&slug],
+            )
+            .await
+        {
+            Ok(Some(r)) => Some(r.get(0)),
+            Ok(None) => None,
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to lookup organization: {e}"),
+                )
+            }
+        };
+        let Some(org_id) = org_id else {
+            return json_error(StatusCode::NOT_FOUND, "404", "Organization not found");
+        };
+        return match client
+            .query_one(
+                "INSERT INTO organization_teams (organization_id, name, slug, description)
+                 VALUES ($1, $2, $3, $4)
+                 RETURNING id::text AS id, name, slug, description,
+                           COALESCE(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS created_at_iso",
+                &[&org_id, &team_name, &team_slug, &body.description],
+            )
+            .await
+        {
+            Ok(r) => {
+                let item = OrganizationTeamItem {
+                    id: r.get("id"),
+                    name: r.get("name"),
+                    slug: r.get("slug"),
+                    description: r.get("description"),
+                    created_at: r.get("created_at_iso"),
+                };
+                (StatusCode::CREATED, Json(item)).into_response()
+            }
+            Err(e) => {
+                if e.as_db_error()
+                    .is_some_and(|db| db.code().code() == "23505")
+                {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "409",
+                        format!("Team slug '{team_slug}' already exists in organization"),
+                    );
+                }
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to create organization team: {e}"),
+                )
+            }
+        };
+    }
     let item = OrganizationTeamItem {
         id: Uuid::new_v4().to_string(),
-        name: body.name.trim().to_owned(),
+        name: team_name.to_owned(),
         slug: team_slug,
         description: body.description,
         created_at: now_utc_iso(),

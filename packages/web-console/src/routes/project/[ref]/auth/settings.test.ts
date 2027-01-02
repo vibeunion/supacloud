@@ -21,7 +21,7 @@ function compiler(): BunPlugin {
       builder.onResolve({ filter: /^\$lib\/auth-settings$/ }, () => ({ path: localFile("../../../../lib/auth-settings.ts") }));
       builder.onResolve({ filter: /^svelte-i18n$/ }, () => ({ path: "i18n", namespace: "fixture" }));
       builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-        contents: "export const t = { subscribe(run) { run(key => key); return () => {}; } };", loader: "js",
+        contents: "export const t = { subscribe(run) { run((key, options) => options?.values ? `${key} ${Object.values(options.values).join(' ')}` : key); return () => {}; } };", loader: "js",
       }));
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });

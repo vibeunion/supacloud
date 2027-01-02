@@ -25,6 +25,11 @@
       "types": "./dist/PermissionBoundary.svelte.d.ts",
       "svelte": "./dist/PermissionBoundary.svelte",
       "default": "./dist/PermissionBoundary.svelte"
+    },
+    "./vibecoding": {
+      "types": "./dist/vibecoding.d.ts",
+      "import": "./dist/vibecoding.js",
+      "default": "./dist/vibecoding.js"
     }
   },
   "files": [
@@ -35,7 +40,7 @@
   ],
   "scripts": {
     "build": "bun run build:js && bun run build:types && bun run build:svelte",
-    "build:js": "bun build src/index.ts src/authz.ts src/query.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client --external @supacloud/query --external @tanstack/query-core",
+    "build:js": "bun build src/index.ts src/authz.ts src/query.ts src/vibecoding.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client --external @supacloud/query --external @tanstack/query-core",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "build:svelte": "node scripts/build-svelte.mjs",
     "typecheck": "bun check --no-script -i -p tsconfig.json",

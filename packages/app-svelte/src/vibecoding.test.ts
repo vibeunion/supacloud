@@ -350,4 +350,108 @@ describe("@supacloud/app-svelte Vibecoding zero-glue bindings", () => {
     const statusField = editFields.find((f) => f.name === "status");
     expect(statusField?.enumOptions?.map((o) => o.value)).toEqual(["draft", "submitted"]);
   });
+
+  test("createVibecodingSvadminDataProvider executes governed CRUD and invalidates realtime tags without raw fetch", async () => {
+    const { createVibecodingSvadminDataProvider } = await import("./vibecoding");
+    const realtimeStore = createVibecodingRealtimeStore({
+      bindings: {
+        "public.expense_claims": {
+          model: "ExpenseClaim",
+          schema: "public",
+          table: "expense_claims",
+          primaryKeyColumns: ["id"],
+          channelPattern: "table:expense_claims",
+          invalidateTags: ["expense_claims"],
+        },
+      },
+    });
+    const uiSpec: VibecodingUiResourceSpec = {
+      model: "ExpenseClaim",
+      schema: "public",
+      table: "expense_claims",
+      label: "Expense Claim",
+      primaryKeyColumns: ["id"],
+      capabilities: {
+        canRead: true,
+        canCreate: true,
+        canUpdate: true,
+        canDelete: false,
+        allowAnonRead: false,
+      },
+      fields: [],
+    };
+    const calls: string[] = [];
+    const makeBuilder = (table: string, result: { data: unknown; count?: number | null; error: null }) => {
+      const builder = {
+        select(cols?: string) {
+          calls.push(`select:${table}:${cols ?? "*"}`);
+          return builder;
+        },
+        eq(col: string, val: unknown) {
+          calls.push(`eq:${col}=${String(val)}`);
+          return builder;
+        },
+        order(col: string, opts?: { ascending?: boolean }) {
+          calls.push(`order:${col}:${opts?.ascending === false ? "desc" : "asc"}`);
+          return builder;
+        },
+        range(from: number, to: number) {
+          calls.push(`range:${from}-${to}`);
+          return builder;
+        },
+        insert(values: Record<string, unknown>) {
+          calls.push(`insert:${String(values["id"] ?? "")}`);
+          return builder;
+        },
+        update(values: Record<string, unknown>) {
+          calls.push(`update:${String(values["status"] ?? "")}`);
+          return builder;
+        },
+        delete() {
+          calls.push(`delete:${table}`);
+          return builder;
+        },
+        single() {
+          return Promise.resolve({
+            data: Array.isArray(result.data) ? result.data[0] : result.data,
+            error: null,
+          });
+        },
+        then<TResult1 = typeof result, TResult2 = never>(
+          onfulfilled?: ((value: typeof result) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) {
+          return Promise.resolve(result).then(onfulfilled, onrejected);
+        },
+      };
+      return builder;
+    };
+    const provider = createVibecodingSvadminDataProvider({
+      client: {
+        from: (table) => makeBuilder(table, { data: [{ id: "c1", status: "draft" }], count: 1, error: null }),
+      },
+      resources: { ExpenseClaim: uiSpec },
+      realtimeStore,
+    });
+    const listRes = await provider.getList({
+      resource: "ExpenseClaim",
+      pagination: { current: 2, pageSize: 10 },
+      sorters: [{ field: "id", order: "desc" }],
+      filters: [{ field: "status", operator: "eq", value: "draft" }],
+    });
+    expect(listRes.total).toBe(1);
+    expect(listRes.data).toEqual([{ id: "c1", status: "draft" }]);
+    expect(calls).toContain("select:expense_claims:*");
+    expect(calls).toContain("eq:status=draft");
+    expect(calls).toContain("order:id:desc");
+    expect(calls).toContain("range:10-19");
+
+    const updated = await provider.update({
+      resource: "ExpenseClaim",
+      id: "c1",
+      variables: { status: "submitted" },
+    });
+    expect(updated.data).toEqual({ id: "c1", status: "draft" });
+    expect(realtimeStore.getSnapshot().lastInvalidatedTags).toContain("expense_claims:c1");
+  });
 });

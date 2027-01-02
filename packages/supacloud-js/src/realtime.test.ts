@@ -3,6 +3,8 @@ import {
   createRealtimeAdapter,
   MemoryRealtimeTransport,
   SupaCloudRealtimeChannel,
+  WebSocketRealtimeTransport,
+  type RealtimeWebSocketLike,
   type TableInvalidationTick,
 } from "./realtime.js";
 
@@ -248,5 +250,100 @@ describe("Realtime Adapter — Broadcast & Presence", () => {
     const channel = adapter.channel("room-factory");
     expect(channel).toBeInstanceOf(SupaCloudRealtimeChannel);
     expect(channel.topic).toBe("room-factory");
+  });
+});
+
+describe("WebSocketRealtimeTransport — Phoenix v1 handshake", () => {
+  it("awaits phx_join reply, handles presence_state/diff, and sends phx_leave on unsubscribe", async () => {
+    const sentFrames: Array<{ topic: string; event: string; payload: Record<string, unknown>; ref?: string }> = [];
+    let lastSocket: RealtimeWebSocketLike | null = null;
+    let openedUrl = "";
+
+    class FakeWebSocket implements RealtimeWebSocketLike {
+      readyState = 0;
+      onopen: ((ev: Event) => unknown) | null = null;
+      onmessage: ((ev: MessageEvent) => unknown) | null = null;
+      onerror: ((ev: Event) => unknown) | null = null;
+      onclose: ((ev: CloseEvent) => unknown) | null = null;
+      constructor(url: string | URL) {
+        openedUrl = String(url);
+        lastSocket = this;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.(new Event("open"));
+        });
+      }
+      send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+        const frame = JSON.parse(String(data)) as {
+          topic: string;
+          event: string;
+          payload: Record<string, unknown>;
+          ref?: string;
+        };
+        sentFrames.push(frame);
+        if (frame.event === "phx_join") {
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                topic: frame.topic,
+                event: "phx_reply",
+                payload: { status: "ok", response: {} },
+                ref: frame.ref ?? null,
+              }),
+            } as MessageEvent);
+          });
+        }
+      }
+      close(): void {
+        this.readyState = 3;
+        this.onclose?.({} as CloseEvent);
+      }
+    }
+
+    const transport = new WebSocketRealtimeTransport({
+      url: "https://api.supacloud.example",
+      apikey: "sb_pub_1",
+      getAccessToken: () => "jwt_tok_1",
+      WebSocketImpl: FakeWebSocket,
+      heartbeatIntervalMs: 0,
+    });
+    const channel = new SupaCloudRealtimeChannel("realtime:room-1", transport, {
+      presence: { key: "u1" },
+    });
+
+    const statuses: string[] = [];
+    await new Promise<void>((resolve) => {
+      channel.subscribe((status) => {
+        statuses.push(status);
+        if (status === "SUBSCRIBED") resolve();
+      });
+    });
+
+    expect(openedUrl).toBe("wss://api.supacloud.example/realtime/v1/websocket?apikey=sb_pub_1&vsn=1.0.0");
+    expect(statuses).toEqual(["SUBSCRIBED"]);
+    expect(sentFrames[0]?.event).toBe("phx_join");
+    expect(sentFrames[0]?.payload["access_token"]).toBe("jwt_tok_1");
+
+    lastSocket?.onmessage?.({
+      data: JSON.stringify({
+        topic: "realtime:room-1",
+        event: "presence_state",
+        payload: { u2: { metas: [{ presence_ref: "r2", name: "Bob" }] } },
+      }),
+    } as MessageEvent);
+    expect(channel.presenceState<{ name: string }>()["u2"]?.[0]?.name).toBe("Bob");
+
+    lastSocket?.onmessage?.({
+      data: JSON.stringify({
+        topic: "realtime:room-1",
+        event: "presence_diff",
+        payload: { joins: {}, leaves: { u2: { metas: [{ presence_ref: "r2" }] } } },
+      }),
+    } as MessageEvent);
+    expect(channel.presenceState()["u2"]).toBeUndefined();
+
+    await channel.unsubscribe();
+    expect(sentFrames.some((f) => f.event === "phx_leave")).toBe(true);
+    transport.disconnect();
   });
 });

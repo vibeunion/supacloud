@@ -22,19 +22,57 @@
   import { createQuery } from "@tanstack/svelte-query";
 
   type BackupRow = ReturnType<typeof toPhysicalBackupViewModel> & BaseRecord;
+  type ProjectOption = { value: string; label: string };
 
-  async function fetchBackupInventory(): Promise<PhysicalBackupRecord[]> {
-    const response = await apiClient("/v1/projects/default/database/backups");
+  let selectedScope = $state("platform");
+
+  const projectsQuery = createQuery(() => ({
+    queryKey: ["platform-backup-projects"],
+    queryFn: async (): Promise<ProjectOption[]> => {
+      const response = await apiClient("/v1/projects");
+      if (!response.ok) return [];
+      const payload: unknown = await response.json().catch(() => []);
+      const list = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === "object" && Array.isArray((payload as { data?: unknown }).data)
+          ? (payload as { data: unknown[] }).data
+          : [];
+      return list.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const rec = entry as { ref?: unknown; name?: unknown };
+        if (typeof rec.ref !== "string" || !rec.ref) return [];
+        return [{ value: rec.ref, label: typeof rec.name === "string" && rec.name ? `${rec.name} (${rec.ref})` : rec.ref }];
+      });
+    },
+    retry: false,
+  }));
+
+  const scopeOptions = $derived<ProjectOption[]>([
+    { value: "platform", label: $t("PlatformBackups.scope_platform") },
+    ...(projectsQuery.data ?? []),
+  ]);
+
+  async function fetchBackupInventory(scope: string): Promise<PhysicalBackupRecord[]> {
+    const endpoint =
+      scope === "platform"
+        ? "/v1/system/backups"
+        : `/v1/projects/${encodeURIComponent(scope)}/database/backups`;
+    const response = await apiClient(endpoint);
     if (!response.ok) throw new BackupInventoryError(response.status);
 
     const payload: unknown = await response.json();
-    if (!Array.isArray(payload)) throw new Error("备份清单返回格式无效，请稍后重试。");
-    return payload as PhysicalBackupRecord[];
+    const arr = Array.isArray(payload)
+      ? payload
+      : payload && typeof payload === "object" && Array.isArray((payload as { backups?: unknown }).backups)
+        ? (payload as { backups: unknown[] }).backups
+        : null;
+    if (!arr) throw new Error($t("PlatformBackups.invalid_response"));
+    return arr as PhysicalBackupRecord[];
   }
 
   const backupHistoryQuery = createQuery(() => ({
-    queryKey: ["platform-backup-history"],
-    queryFn: fetchBackupInventory,
+    queryKey: ["platform-backup-history", selectedScope],
+    queryFn: () => fetchBackupInventory(selectedScope),
     retry: false,
   }));
   const backupRecords = $derived(backupHistoryQuery.data || []);
@@ -52,17 +90,17 @@
   let isRestoring = $state(false);
 
   const backupTypes = $derived([
-    { value: "full", label: $t("PlatformBackups.full") || "Full", desc: $t("PlatformBackups.full_desc") || "Full backup of the whole cluster, slowest but fastest restore." },
-    { value: "incr", label: $t("PlatformBackups.incr") || "Incremental", desc: $t("PlatformBackups.incr_desc") || "Back up only data changed since the last backup, fastest to run." },
-    { value: "diff", label: $t("PlatformBackups.diff") || "Differential", desc: $t("PlatformBackups.diff_desc") || "Back up all changes since the last full backup." },
+    { value: "full", label: $t("PlatformBackups.full"), desc: $t("PlatformBackups.full_desc") },
+    { value: "incr", label: $t("PlatformBackups.incr"), desc: $t("PlatformBackups.incr_desc") },
+    { value: "diff", label: $t("PlatformBackups.diff"), desc: $t("PlatformBackups.diff_desc") },
   ]);
 
   const fieldDefs = $derived<FieldDefinition[]>([
-    { key: "label", label: $t("PlatformBackups.label") || "Label", type: "code", sortable: true },
-    { key: "type", label: $t("PlatformBackups.type") || "Type", type: "code", sortable: true },
-    { key: "status", label: $t("PlatformBackups.status") || "Status", type: "text" },
-    { key: "timestamp", label: $t("PlatformBackups.time") || "Time", type: "text", sortable: true },
-    { key: "size", label: $t("PlatformBackups.size") || "Size", type: "code" },
+    { key: "label", label: $t("PlatformBackups.label"), type: "code", sortable: true },
+    { key: "type", label: $t("PlatformBackups.type"), type: "code", sortable: true },
+    { key: "status", label: $t("PlatformBackups.status"), type: "text" },
+    { key: "timestamp", label: $t("PlatformBackups.time"), type: "text", sortable: true },
+    { key: "size", label: $t("PlatformBackups.size"), type: "code" },
   ]);
 
   function backupLabel(value: string) {
@@ -99,14 +137,18 @@
     isCreating = true;
     actionMsg = null;
     try {
-      const res = await apiClient("/v1/projects/default/database/backups", {
+      const endpoint =
+        selectedScope === "platform"
+          ? "/v1/system/backups"
+          : `/v1/projects/${encodeURIComponent(selectedScope)}/database/backups`;
+      const res = await apiClient(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ type: backupType }),
       });
       const data = await readActionResponse(res);
       if (!res.ok) {
-        throw new Error(responseMessage(data, $t("PlatformBackups.backup_failed") || "Backup failed"));
+        throw new Error(responseMessage(data, $t("PlatformBackups.backup_failed")));
       }
       actionMsg = {
         tone: "info",
@@ -123,16 +165,16 @@
 
   async function restorePitr() {
     if (!pitrDate || !pitrTime) {
-      actionMsg = { tone: "danger", text: $t("PlatformBackups.choose_datetime") || "Please choose a date and time" };
+      actionMsg = { tone: "danger", text: $t("PlatformBackups.choose_datetime") };
       return;
     }
     const target = buildPitrTargetIso();
     if (!target) {
-      actionMsg = { tone: "danger", text: $t("PlatformBackups.choose_datetime") || "Please choose a date and time" };
+      actionMsg = { tone: "danger", text: $t("PlatformBackups.choose_datetime") };
       return;
     }
     const displayTarget = `${pitrDate} ${pitrTime}`;
-    if (!confirm(`${$t("PlatformBackups.restore_confirm", { values: { target: displayTarget } }) || `Restore database to ${displayTarget}?`}\n\n${$t("PlatformBackups.restore_warning") || "This will stop the database and roll back all later data. Continue?"}`)) return;
+    if (!confirm(`${$t("PlatformBackups.restore_confirm", { values: { target: displayTarget } })}\n\n${$t("PlatformBackups.restore_warning")}`)) return;
 
     isRestoring = true;
     actionMsg = null;
@@ -144,9 +186,9 @@
       });
       const data = await readActionResponse(res);
       if (!res.ok) {
-        throw new Error(responseMessage(data, "PITR restore failed"));
+        throw new Error(responseMessage(data, $t("PlatformBackups.restore_failed")));
       }
-      actionMsg = { tone: "info", text: responseMessage(data, $t("PlatformBackups.restore_sent") || "PITR restore completed") };
+      actionMsg = { tone: "info", text: responseMessage(data, $t("PlatformBackups.restore_sent")) };
     } catch (err: unknown) {
       actionMsg = { tone: "danger", text: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -177,14 +219,14 @@
 {#snippet backupEmpty()}
   <div class="flex flex-col items-center justify-center gap-2 py-12 text-muted-foreground">
     <Calendar size={32} class="opacity-25" />
-    <p class="text-xs">{$t("PlatformBackups.no_history") || "No backup history yet. Run a backup above and it will appear here."}</p>
+    <p class="text-xs">{$t("PlatformBackups.no_history")}</p>
   </div>
 {/snippet}
 
 <PagePattern
   kind="list"
-  title={$t("PlatformBackups.title") || "Physical Backups & PITR"}
-  description={$t("PlatformBackups.subtitle") || "pgBackRest based full/incremental backups and point-in-time recovery"}
+  title={$t("PlatformBackups.title")}
+  description={$t("PlatformBackups.subtitle")}
 >
   {#snippet actions()}
     <Button variant="outline" size="sm" type="button" onclick={() => void backupHistoryQuery.refetch()} disabled={backupHistoryQuery.isFetching}>
@@ -197,17 +239,25 @@
     <FeedbackNotice tone={actionMsg.tone} message={actionMsg.text} />
   {/if}
 
-  <DataPanel title={$t("PlatformBackups.create_backup") || "Create Backup"} description={backupDesc(backupType)}>
+  <DataPanel title={$t("PlatformBackups.create_backup")} description={backupDesc(backupType)}>
     <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void createBackup()}>
       <ProFormSelect
+        name="backup_scope"
+        label={$t("PlatformBackups.scope_label")}
+        value={selectedScope}
+        onchange={(next) => { if (next) selectedScope = String(next); }}
+        options={scopeOptions}
+        colProps={{ span: 9 }}
+      />
+      <ProFormSelect
         name="backup_type"
-        label={$t("PlatformBackups.backup_type") || "Backup Type"}
+        label={$t("PlatformBackups.backup_type")}
         value={backupType}
         onchange={(next) => { if (next) backupType = String(next); }}
         options={backupTypes.map((opt) => ({ value: opt.value, label: opt.label }))}
-        colProps={{ span: 16 }}
+        colProps={{ span: 9 }}
       />
-      <div class="col-span-8 flex items-end justify-end pb-0.5">
+      <div class="col-span-6 flex items-end justify-end pb-0.5">
         <Button
           type="submit"
           size="sm"
@@ -215,7 +265,7 @@
           title={backupServiceUnavailable ? $t("PlatformBackups.backup_disabled_tooltip") : undefined}
         >
           {#if isCreating}<Loader2 size={14} class="animate-spin" />{:else}<Play size={14} />{/if}
-          {$t("PlatformBackups.execute_backup") || "Run Backup"}
+          {$t("PlatformBackups.execute_backup")}
         </Button>
       </div>
     </ProForm>
@@ -223,26 +273,26 @@
 
   <DataPanel>
     <ProFormGroup
-      title={$t("PlatformBackups.pitr_title") || "Point-in-Time Recovery (PITR)"}
+      title={$t("PlatformBackups.pitr_title")}
       collapsible={true}
       defaultCollapsed={true}
     >
       <div class="space-y-4">
         <FeedbackNotice
           tone="danger"
-          message={$t("PlatformBackups.restore_warning") || "This is extremely dangerous. The database will be stopped and restored to the selected point in time, and all changes after that point will be permanently lost."}
+          message={$t("PlatformBackups.restore_warning")}
         />
         <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void restorePitr()}>
           <ProFormText
             name="pitr_date"
-            label={$t("PlatformBackups.restore_to_date") || "Restore to Date (YYYY-MM-DD)"}
+            label={$t("PlatformBackups.restore_to_date")}
             bind:value={pitrDate}
             placeholder="2026-12-25"
             colProps={{ span: 9 }}
           />
           <ProFormText
             name="pitr_time"
-            label={$t("Common.time") || "Time (HH:MM:SS)"}
+            label={$t("Common.time")}
             bind:value={pitrTime}
             placeholder="12:00:00"
             colProps={{ span: 9 }}
@@ -250,7 +300,7 @@
           <div class="col-span-6 flex items-end justify-end pb-0.5">
             <Button variant="destructive" type="submit" size="sm" disabled={isRestoring}>
               {#if isRestoring}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
-              {$t("PlatformBackups.execute_restore") || "Run Restore"}
+              {$t("PlatformBackups.execute_restore")}
             </Button>
           </div>
         </ProForm>
@@ -258,7 +308,7 @@
     </ProFormGroup>
   </DataPanel>
 
-  <DataPanel title={$t("PlatformBackups.history") || "Backup History"}>
+  <DataPanel title={$t("PlatformBackups.history")}>
     {#if backupHistoryQuery.isLoading}
       <div class="flex items-center justify-center py-12">
         <Loader2 size={24} class="animate-spin text-primary opacity-50" />

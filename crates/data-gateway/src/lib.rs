@@ -87,11 +87,70 @@ pub async fn run_data_gateway_from_env() {
             DataPlaneSnapshot::unsigned(0, "2026-12-19T00:00:00.000Z", false, BTreeMap::new())
         });
 
+    let control_db_dsn = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let control_db = control_db_dsn
+        .as_deref()
+        .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 4).ok());
+
+    let mut ai_secret_resolver = supacloud_ai_gateway::DefaultSecretResolver::from_env();
+    if let Some(dsn_for_loader) = control_db_dsn.clone() {
+        type SecretLookupReq = (
+            String,
+            String,
+            std::sync::mpsc::SyncSender<Result<Option<String>, String>>,
+        );
+        let (tx, rx) = std::sync::mpsc::sync_channel::<SecretLookupReq>(64);
+        let _ = std::thread::Builder::new()
+            .name("ai-secret-loader".to_owned())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                let Ok(pool) = supacloud_runtime_core::pg_pool::build_pg_pool(&dsn_for_loader, 2)
+                else {
+                    return;
+                };
+                rt.block_on(async move {
+                    while let Ok((proj, name, reply)) = rx.recv() {
+                        let res = match pool.get().await {
+                            Ok(client) => client
+                                .query_opt(
+                                    "SELECT value FROM public.project_secrets
+                                     WHERE project_ref = $1 AND name = $2 LIMIT 1",
+                                    &[&proj, &name],
+                                )
+                                .await
+                                .map(|row| row.map(|r| r.get::<_, String>(0)))
+                                .map_err(|e| format!("project_secrets query failed: {e}")),
+                            Err(e) => Err(format!("control_db checkout failed: {e}")),
+                        };
+                        let _ = reply.send(res);
+                    }
+                });
+            });
+        ai_secret_resolver = ai_secret_resolver.with_fallback_loader(move |proj, name| {
+            let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+            tx.try_send((proj.to_owned(), name.to_owned(), reply_tx))
+                .map_err(|e| format!("ai-secret-loader channel error: {e}"))?;
+            reply_rx
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(|e| format!("ai-secret-loader timeout: {e}"))?
+        });
+    }
+
     let ai_http_client = ai_gateway::build_ai_http_client();
-    let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir(
-        Some(state_dir.join("ai-gateway")),
-        ai_http_client,
-    ));
+    let ai_engine = Arc::new(
+        ai_gateway::AiGatewayEngine::from_env_with_state_dir_and_resolver(
+            Some(state_dir.join("ai-gateway")),
+            ai_http_client,
+            Arc::new(ai_secret_resolver),
+        ),
+    );
     let ai_gateway = Arc::clone(&ai_engine.registry);
     let tenants_config_dir = std::env::var_os("TENANT_CONFIG_DIR")
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
@@ -101,10 +160,6 @@ pub async fn run_data_gateway_from_env() {
             .with_tenants_dir(tenants_config_dir.clone())
             .with_ai_gateway_registry(Arc::clone(&ai_gateway)),
     );
-
-    let control_db_dsn = std::env::var("DATABASE_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
 
     let pg_queue_handle = control_db_dsn
         .as_deref()
@@ -159,9 +214,6 @@ pub async fn run_data_gateway_from_env() {
     )
     .expect("invalid DATA_GATEWAY bind address");
 
-    let control_db = control_db_dsn
-        .as_deref()
-        .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 4).ok());
     snapshots.causal_lsn().set_primary_pool(control_db.clone());
     if let Some(read_replica_pool) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
         .ok()
@@ -228,6 +280,22 @@ pub async fn run_data_gateway_from_env() {
             .or_else(|_| std::env::var("FERRISKEY_UPSTREAM_URL"))
             .or_else(|_| std::env::var("GOTRUE_UPSTREAM_URL"))
             .unwrap_or_else(|_| format!("{}://127.0.0.1:9090", "http")),
+        auth_broker_url: {
+            let raw = std::env::var("SUPACLOUD_AUTH_BROKER_URL")
+                .or_else(|_| std::env::var("CONTROL_BFF_URL"))
+                .or_else(|_| std::env::var("MANAGEMENT_API_URL"))
+                .or_else(|_| std::env::var("MANAGEMENT_API_INTERNAL_URL"))
+                .or_else(|_| std::env::var("MANAGEMENT_API_INTERNAL"))
+                .or_else(|_| std::env::var("AUTH_UPSTREAM_URL"))
+                .ok()
+                .map(|s| s.trim().trim_end_matches('/').to_owned())
+                .filter(|s| !s.is_empty());
+            match raw {
+                Some(v) if v.starts_with("http://") || v.starts_with("https://") => v,
+                Some(v) => format!("http://{v}"),
+                None => format!("{}://127.0.0.1:9090", "http"),
+            }
+        },
         auth_admin: auth_admin::AuthAdmin::new(tenants_config_dir),
         rest_upstream_url: std::env::var("REST_UPSTREAM_URL")
             .or_else(|_| std::env::var("POSTRUST_UPSTREAM_URL"))

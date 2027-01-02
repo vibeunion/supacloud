@@ -77,7 +77,7 @@ jobs:
           bun-version: '1.5.0'
       - name: Build candidate packages in dependency order
         run: |
-          for package in contracts db delivery app query supacloud-js compiler; do
+          for package in contracts db delivery app query supacloud-js commands host approval testing function-adapter compiler; do
             (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
           done
       - name: Archive candidate build outputs
@@ -89,6 +89,11 @@ jobs:
             packages/app/dist \
             packages/query/dist \
             packages/supacloud-js/dist \
+            packages/commands/dist \
+            packages/host/dist \
+            packages/approval/dist \
+            packages/testing/dist \
+            packages/function-adapter/dist \
             packages/compiler/dist \
             packages/app/node_modules/.bin/tsc \
             packages/app/node_modules/@types/node \
@@ -153,6 +158,11 @@ jobs:
             packages/supacloud-js/node_modules packages/supacloud-js/dist \
             packages/contracts/dist \
             packages/app/node_modules packages/app/dist \
+            packages/commands/dist \
+            packages/host/dist \
+            packages/approval/dist \
+            packages/testing/dist \
+            packages/function-adapter/dist \
             packages/delivery/dist \
             packages/compiler/dist
           cp "$RUNNER_TEMP/esm-candidate-build/esm-candidate-build.tar.gz" "$evidence/candidate-build.tar.gz"

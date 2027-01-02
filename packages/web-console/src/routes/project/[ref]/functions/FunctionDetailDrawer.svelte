@@ -92,7 +92,7 @@
   {#snippet title()}
     <div>
       <div class="font-mono text-base font-semibold">{selectedFunction.slug}</div>
-      <p class="mt-0.5 text-xs font-normal text-muted-foreground">版本切换、调用示例、关联后台任务与原始运行日志</p>
+      <p class="mt-0.5 text-xs font-normal text-muted-foreground">{$t("Functions.drawer_subtitle")}</p>
     </div>
   {/snippet}
 
@@ -128,9 +128,9 @@
       <div>
         <div class="flex items-center gap-2 text-sm font-semibold">
           <GitBranch size={15} class="text-primary" />
-          函数版本管理
+          {$t("Functions.drawer_versions_title")}
         </div>
-        <p class="mt-1 text-xs text-muted-foreground">查看历史版本、检查源码/编译产物，并将当前激活版本切换到任意历史版本。</p>
+        <p class="mt-1 text-xs text-muted-foreground">{$t("Functions.drawer_versions_desc")}</p>
       </div>
       <div class="text-[11px] text-muted-foreground">
         {$t("Functions.active_version", { values: { version: selectedFunction.version } })}
@@ -140,7 +140,7 @@
     {#if versionsLoading}
       <div class="flex flex-col items-center justify-center gap-3 rounded-xl border border-border/50 bg-muted/20 py-10 text-muted-foreground">
         <Loader2 size={24} class="animate-spin" />
-        <p class="font-mono text-xs uppercase tracking-[0.16em]">正在加载函数版本...</p>
+        <p class="font-mono text-xs uppercase tracking-[0.16em]">{$t("Functions.drawer_versions_loading")}</p>
       </div>
     {:else if versionsError}
       <div class="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-700">
@@ -151,7 +151,7 @@
         <div class="space-y-3">
           {#if functionVersions.length === 0}
             <div class="rounded-xl border border-border/50 bg-muted/20 py-8 text-center text-sm text-muted-foreground">
-              暂时没有可用的版本快照。
+              {$t("Functions.drawer_versions_empty")}
             </div>
           {:else}
             {#each functionVersions as versionRecord (versionRecord.version)}
@@ -177,17 +177,17 @@
                       type="button"
                       onclick={() => onLoadVersionDetail(currentDrawerSlug, versionRecord.version)}
                       disabled={versionRecord.version === "0"}
-                      title={versionRecord.version === "0" ? "兼容版本 v0 不提供不可变版本详情" : "查看版本详情"}
+                      title={versionRecord.version === "0" ? $t("Functions.v0_no_detail_title") : $t("Functions.view_version_detail")}
                       class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted/40 disabled:opacity-50"
                     >
                       <Bug size={13} />
-                      查看详情
+                      {$t("Functions.view_version_detail")}
                     </button>
                     <button
                       type="button"
                       onclick={() => onActivateVersion(currentDrawerSlug, versionRecord.version)}
                       disabled={versionRecord.version === "0" || versionRecord.is_active || versionSwitching === versionRecord.version}
-                      title={versionRecord.version === "0" ? "兼容版本 v0 仅供服务内部恢复" : "切换到此版本"}
+                      title={versionRecord.version === "0" ? $t("Functions.v0_internal_only_title") : $t("Functions.switch_to_version")}
                       class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted/40 disabled:opacity-50"
                     >
                       {#if versionSwitching === versionRecord.version}
@@ -195,7 +195,7 @@
                       {:else}
                         <RotateCcw size={13} />
                       {/if}
-                      切换到此版本
+                      {$t("Functions.switch_to_version")}
                     </button>
                   </div>
                 </div>

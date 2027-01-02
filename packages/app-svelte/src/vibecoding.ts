@@ -878,3 +878,211 @@ export function resolveUiFormFields(
       };
     });
 }
+
+// ============================================================================
+// 5. Governed SVAdmin DataProvider Adapter (Zero Raw fetch)
+// ============================================================================
+
+export interface VibecodingSvadminListParams {
+  readonly resource: string;
+  readonly pagination?: { readonly current?: number; readonly pageSize?: number };
+  readonly sorters?: ReadonlyArray<{ readonly field: string; readonly order: "asc" | "desc" }>;
+  readonly filters?: ReadonlyArray<{
+    readonly field: string;
+    readonly operator?: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains";
+    readonly value: unknown;
+  }>;
+}
+
+export interface VibecodingSvadminQueryBuilderLike
+  extends PromiseLike<{
+    readonly data: unknown;
+    readonly count?: number | null;
+    readonly error: { readonly message: string } | null;
+  }> {
+  select(
+    columns?: string,
+    options?: { readonly count?: "exact" | "planned" | "estimated" },
+  ): VibecodingSvadminQueryBuilderLike;
+  eq(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  neq?(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  gt?(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  gte?(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  lt?(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  lte?(column: string, value: unknown): VibecodingSvadminQueryBuilderLike;
+  ilike?(column: string, pattern: string): VibecodingSvadminQueryBuilderLike;
+  order(column: string, options?: { readonly ascending?: boolean }): VibecodingSvadminQueryBuilderLike;
+  range(from: number, to: number): VibecodingSvadminQueryBuilderLike;
+  insert?(values: Record<string, unknown>): VibecodingSvadminQueryBuilderLike;
+  update?(values: Record<string, unknown>): VibecodingSvadminQueryBuilderLike;
+  delete?(): VibecodingSvadminQueryBuilderLike;
+  single?(): PromiseLike<{ readonly data: unknown; readonly error: { readonly message: string } | null }>;
+}
+
+export interface VibecodingSvadminDataClientLike {
+  from(table: string): VibecodingSvadminQueryBuilderLike;
+}
+
+export interface VibecodingSvadminCommandHandlers {
+  readonly create?: (resource: string, variables: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  readonly update?: (resource: string, id: string | number, variables: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  readonly deleteOne?: (resource: string, id: string | number) => Promise<Record<string, unknown>>;
+}
+
+export interface VibecodingSvadminDataProvider {
+  getList<TRow extends Record<string, unknown> = Record<string, unknown>>(
+    params: VibecodingSvadminListParams,
+  ): Promise<{ readonly data: TRow[]; readonly total: number }>;
+  getOne<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+    readonly resource: string;
+    readonly id: string | number;
+  }): Promise<{ readonly data: TRow }>;
+  create<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+    readonly resource: string;
+    readonly variables: Record<string, unknown>;
+  }): Promise<{ readonly data: TRow }>;
+  update<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+    readonly resource: string;
+    readonly id: string | number;
+    readonly variables: Record<string, unknown>;
+  }): Promise<{ readonly data: TRow }>;
+  deleteOne<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+    readonly resource: string;
+    readonly id: string | number;
+  }): Promise<{ readonly data: TRow }>;
+}
+
+export interface CreateVibecodingSvadminDataProviderOptions {
+  readonly client: VibecodingSvadminDataClientLike;
+  readonly resources?: Readonly<Record<string, VibecodingUiResourceSpec>>;
+  readonly commands?: VibecodingSvadminCommandHandlers;
+  readonly realtimeStore?: Pick<VibecodingRealtimeStore, "dispatchCommandConfirmed">;
+}
+
+/**
+ * Creates a governed SVAdmin DataProvider backed by a typed SupaCloud Postrust/Data client
+ * and optional Command mutation handlers (zero raw `fetch()` calls).
+ */
+export function createVibecodingSvadminDataProvider(
+  options: CreateVibecodingSvadminDataProviderOptions,
+): VibecodingSvadminDataProvider {
+  const resolveResource = (resource: string): { table: string; pk: string } => {
+    const spec = options.resources?.[resource];
+    if (spec) {
+      return {
+        table: spec.table,
+        pk: spec.primaryKeyColumns[0] ?? "id",
+      };
+    }
+    return { table: resource, pk: "id" };
+  };
+
+  const unwrap = async <T>(
+    promise: PromiseLike<{ readonly data: unknown; readonly count?: number | null; readonly error: { readonly message: string } | null }>,
+  ): Promise<{ data: T; total: number }> => {
+    const res = await promise;
+    if (res.error) {
+      throw new Error(res.error.message);
+    }
+    const rows = Array.isArray(res.data) ? res.data : [];
+    return {
+      data: res.data as T,
+      total: typeof res.count === "number" ? res.count : rows.length,
+    };
+  };
+
+  return {
+    async getList<TRow extends Record<string, unknown> = Record<string, unknown>>(params: VibecodingSvadminListParams) {
+      const { table } = resolveResource(params.resource);
+      let query = options.client.from(table).select("*", { count: "exact" });
+      for (const filter of params.filters ?? []) {
+        const op = filter.operator ?? "eq";
+        if (op === "eq") query = query.eq(filter.field, filter.value);
+        else if (op === "ne" && query.neq) query = query.neq(filter.field, filter.value);
+        else if (op === "gt" && query.gt) query = query.gt(filter.field, filter.value);
+        else if (op === "gte" && query.gte) query = query.gte(filter.field, filter.value);
+        else if (op === "lt" && query.lt) query = query.lt(filter.field, filter.value);
+        else if (op === "lte" && query.lte) query = query.lte(filter.field, filter.value);
+        else if (op === "contains" && query.ilike) query = query.ilike(filter.field, `%${String(filter.value)}%`);
+      }
+      for (const sorter of params.sorters ?? []) {
+        query = query.order(sorter.field, { ascending: sorter.order !== "desc" });
+      }
+      const current = Math.max(1, params.pagination?.current ?? 1);
+      const pageSize = Math.max(1, params.pagination?.pageSize ?? 25);
+      const from = (current - 1) * pageSize;
+      query = query.range(from, from + pageSize - 1);
+      const result = await unwrap<TRow[]>(query);
+      return { data: result.data ?? [], total: result.total };
+    },
+    async getOne<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+      readonly resource: string;
+      readonly id: string | number;
+    }) {
+      const { table, pk } = resolveResource(params.resource);
+      const query = options.client.from(table).select("*").eq(pk, params.id);
+      const result = await (query.single ? query.single() : query);
+      if (result.error) throw new Error(result.error.message);
+      const data = Array.isArray(result.data) ? result.data[0] : result.data;
+      return { data: data as TRow };
+    },
+    async create<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+      readonly resource: string;
+      readonly variables: Record<string, unknown>;
+    }) {
+      const { table } = resolveResource(params.resource);
+      if (options.commands?.create) {
+        const data = await options.commands.create(params.resource, params.variables);
+        options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.create`, [table]);
+        return { data: data as TRow };
+      }
+      const builder = options.client.from(table);
+      if (!builder.insert) throw new Error(`Client does not support insert for resource ${params.resource}`);
+      const inserted = builder.insert(params.variables).select("*");
+      const result = await (inserted.single ? inserted.single() : inserted);
+      if (result.error) throw new Error(result.error.message);
+      options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.create`, [table]);
+      const data = Array.isArray(result.data) ? result.data[0] : result.data;
+      return { data: data as TRow };
+    },
+    async update<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+      readonly resource: string;
+      readonly id: string | number;
+      readonly variables: Record<string, unknown>;
+    }) {
+      const { table, pk } = resolveResource(params.resource);
+      if (options.commands?.update) {
+        const data = await options.commands.update(params.resource, params.id, params.variables);
+        options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.update`, [table, `${table}:${params.id}`]);
+        return { data: data as TRow };
+      }
+      const builder = options.client.from(table);
+      if (!builder.update) throw new Error(`Client does not support update for resource ${params.resource}`);
+      const updated = builder.update(params.variables).eq(pk, params.id).select("*");
+      const result = await (updated.single ? updated.single() : updated);
+      if (result.error) throw new Error(result.error.message);
+      options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.update`, [table, `${table}:${params.id}`]);
+      const data = Array.isArray(result.data) ? result.data[0] : result.data;
+      return { data: data as TRow };
+    },
+    async deleteOne<TRow extends Record<string, unknown> = Record<string, unknown>>(params: {
+      readonly resource: string;
+      readonly id: string | number;
+    }) {
+      const { table, pk } = resolveResource(params.resource);
+      if (options.commands?.deleteOne) {
+        const data = await options.commands.deleteOne(params.resource, params.id);
+        options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.delete`, [table, `${table}:${params.id}`]);
+        return { data: data as TRow };
+      }
+      const builder = options.client.from(table);
+      if (!builder.delete) throw new Error(`Client does not support delete for resource ${params.resource}`);
+      const removed = builder.delete().eq(pk, params.id).select("*");
+      const result = await (removed.single ? removed.single() : removed);
+      if (result.error) throw new Error(result.error.message);
+      options.realtimeStore?.dispatchCommandConfirmed(`${params.resource}.delete`, [table, `${table}:${params.id}`]);
+      const data = Array.isArray(result.data) ? result.data[0] : result.data;
+      return { data: data as TRow };
+    },
+  };
+}

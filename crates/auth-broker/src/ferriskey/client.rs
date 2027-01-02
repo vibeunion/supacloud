@@ -1421,6 +1421,193 @@ impl FerrisKeyBrokerClient {
         Ok(final_body)
     }
 
+    pub async fn get_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Value>, FerrisKeyBrokerError> {
+        let url = self.endpoints.user_by_id_url(user_id);
+        let realm = self.endpoints.realm.clone();
+        let resp = self
+            .send_admin("FerrisKey get user failed", |http, tok| {
+                http.get(&url)
+                    .bearer_auth(tok)
+                    .header("x-supacloud-project-ref", &realm)
+            })
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_USER_GET_FAILED",
+                format!("FerrisKey get user returned HTTP {}", resp.status()),
+            ));
+        }
+        let body: Value = resp.json().await.map_err(|_| {
+            FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_USER_GET_INVALID_JSON",
+                "FerrisKey get user returned invalid JSON",
+            )
+        })?;
+        Ok(Some(body))
+    }
+
+    pub async fn delete_user_by_id(&self, user_id: &str) -> Result<bool, FerrisKeyBrokerError> {
+        let url = self.endpoints.user_by_id_url(user_id);
+        let realm = self.endpoints.realm.clone();
+        let resp = self
+            .send_admin("FerrisKey delete user failed", |http, tok| {
+                http.delete(&url)
+                    .bearer_auth(tok)
+                    .header("x-supacloud-project-ref", &realm)
+            })
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !resp.status().is_success() {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_USER_DELETE_FAILED",
+                format!("FerrisKey delete user returned HTTP {}", resp.status()),
+            ));
+        }
+        Ok(true)
+    }
+
+    pub async fn patch_user_fields(
+        &self,
+        user_id: &str,
+        patch: &Map<String, Value>,
+    ) -> Result<Value, FerrisKeyBrokerError> {
+        let existing = self.get_user_by_id(user_id).await?.ok_or_else(|| {
+            FerrisKeyBrokerError::new(
+                StatusCode::NOT_FOUND,
+                "USER_NOT_FOUND",
+                format!("FerrisKey user '{user_id}' not found"),
+            )
+        })?;
+        let mut merged = existing.as_object().cloned().unwrap_or_default();
+        if let Some(email) = patch.get("email").and_then(Value::as_str) {
+            merged.insert("email".to_owned(), Value::String(email.trim().to_owned()));
+        }
+        if let Some(ev) = patch
+            .get("email_confirm")
+            .or_else(|| patch.get("email_verified"))
+            .and_then(Value::as_bool)
+        {
+            merged.insert("email_verified".to_owned(), Value::Bool(ev));
+        }
+        if let Some(enabled) = patch.get("enabled").and_then(Value::as_bool) {
+            merged.insert("enabled".to_owned(), Value::Bool(enabled));
+        } else if let Some(ban_dur) = patch.get("ban_duration").and_then(Value::as_str) {
+            let trimmed = ban_dur.trim().to_ascii_lowercase();
+            let banned =
+                !trimmed.is_empty() && trimmed != "none" && trimmed != "0" && trimmed != "0s";
+            merged.insert("enabled".to_owned(), Value::Bool(!banned));
+        } else if let Some(banned_until) = patch.get("banned_until") {
+            let banned = banned_until.as_str().is_some_and(|s| !s.trim().is_empty());
+            merged.insert("enabled".to_owned(), Value::Bool(!banned));
+        }
+        let mut attrs = merged
+            .get("attributes")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(phone) = patch.get("phone").and_then(Value::as_str) {
+            attrs.insert("phone".to_owned(), Value::String(phone.trim().to_owned()));
+            merged.insert("phone".to_owned(), Value::String(phone.trim().to_owned()));
+        }
+        if let Some(um) = patch.get("user_metadata") {
+            merged.insert("user_metadata".to_owned(), um.clone());
+            attrs.insert("user_metadata".to_owned(), um.clone());
+        }
+        if let Some(am) = patch.get("app_metadata") {
+            merged.insert("app_metadata".to_owned(), am.clone());
+            attrs.insert("app_metadata".to_owned(), am.clone());
+        }
+        if !attrs.is_empty() {
+            merged.insert("attributes".to_owned(), Value::Object(attrs));
+        }
+
+        let url = self.endpoints.user_by_id_url(user_id);
+        let realm = self.endpoints.realm.clone();
+        let body_val = Value::Object(merged.clone());
+        let resp = self
+            .send_admin("FerrisKey update user failed", |http, tok| {
+                http.put(&url)
+                    .bearer_auth(tok)
+                    .header("x-supacloud-project-ref", &realm)
+                    .json(&body_val)
+            })
+            .await?;
+        if !resp.status().is_success() {
+            return Err(FerrisKeyBrokerError::new(
+                StatusCode::BAD_GATEWAY,
+                "FERRISKEY_USER_UPDATE_FAILED",
+                format!("FerrisKey update user returned HTTP {}", resp.status()),
+            ));
+        }
+        let updated: Value = resp.json().await.unwrap_or(body_val);
+
+        if let Some(pw) = patch
+            .get("password")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let cred_url = format!("{url}/credentials/password");
+            let cred_payload = json!({
+                "type": "password",
+                "value": pw,
+                "temporary": false,
+            });
+            let _ = self
+                .send_admin("FerrisKey password update", |http, tok| {
+                    http.put(&cred_url)
+                        .bearer_auth(tok)
+                        .header("x-supacloud-project-ref", &realm)
+                        .json(&cred_payload)
+                })
+                .await;
+        }
+        Ok(updated)
+    }
+
+    pub async fn delete_identity_provider(&self, alias: &str) -> Result<(), FerrisKeyBrokerError> {
+        let base = self.endpoints.identity_providers_url();
+        let url = match url::Url::parse(base.trim_end_matches('/')) {
+            Ok(mut parsed) => {
+                if let Ok(mut segs) = parsed.path_segments_mut() {
+                    segs.push(alias);
+                }
+                parsed.to_string()
+            }
+            Err(_) => format!("{}/{}", base.trim_end_matches('/'), alias),
+        };
+        let realm = self.endpoints.realm.clone();
+        let resp = self
+            .send_admin("FerrisKey delete identity provider failed", |http, tok| {
+                http.delete(&url)
+                    .bearer_auth(tok)
+                    .header("x-supacloud-project-ref", &realm)
+            })
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND || resp.status().is_success() {
+            return Ok(());
+        }
+        Err(FerrisKeyBrokerError::new(
+            StatusCode::BAD_GATEWAY,
+            "FERRISKEY_IDP_DELETE_FAILED",
+            format!(
+                "FerrisKey delete IdP '{alias}' returned HTTP {}",
+                resp.status()
+            ),
+        ))
+    }
+
     /// Executes an RFC 8693 Token Exchange (`urn:ietf:params:oauth:grant-type:token-exchange`)
     /// against `POST /realms/{realm}/protocol/openid-connect/token` to mint a genuine
     /// FerrisKey OIDC session (`access_token`, `refresh_token`, `expires_in`) for a

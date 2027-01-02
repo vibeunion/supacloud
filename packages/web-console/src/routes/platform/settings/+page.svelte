@@ -50,11 +50,11 @@
     
   // Preset providers
   const PROVIDERS = [
-    { labelZh: "OpenAI", labelEn: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-    { labelZh: "DeepSeek", labelEn: "DeepSeek", base: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-    { labelZh: "通义千问", labelEn: "Qwen", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-    { labelZh: "Moonshot", labelEn: "Moonshot", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
-    { labelZh: "硅基流动", labelEn: "SiliconFlow", base: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-8B" },
+    { labelEn: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    { labelEn: "DeepSeek", base: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    { labelEn: "Qwen", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+    { labelEn: "Moonshot", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+    { labelEn: "SiliconFlow", base: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-8B" },
   ];
 
   async function loadSettings() {
@@ -318,17 +318,17 @@
           <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-md">
             <Terminal size={18} class="text-white" />
           </div>
-          {$t("PlatformSettings.cli_sessions_title") || "CLI 登录会话"}
+          {$t("PlatformSettings.cli_sessions_title")}
         </h3>
         <p class="text-sm text-muted-foreground mt-1.5">
-          {$t("PlatformSettings.cli_sessions_desc") || "查看并管理通过 `supacloud login` 或 `supacloud-admin login` 签发的长期访问会话，支持一键吊销。"}
+          {$t("PlatformSettings.cli_sessions_desc")}
         </p>
       </div>
       <Button variant="outline" size="sm" type="button"
         onclick={loadCliSessions}
         disabled={cliSessionsLoading}>
         <RefreshCw size={14} class={cliSessionsLoading ? "animate-spin" : ""} />
-        {$t("PlatformSettings.cli_sessions_refresh") || "刷新"}
+        {$t("PlatformSettings.cli_sessions_refresh")}
       </Button>
     </div>
 
@@ -342,11 +342,11 @@
       {#if cliSessionsLoading && cliSessions.length === 0}
         <div class="flex items-center justify-center py-10 text-sm text-muted-foreground">
           <RefreshCw size={16} class="animate-spin mr-2" />
-          {$t("PlatformSettings.cli_sessions_loading") || "正在加载 CLI 会话..."}
+          {$t("PlatformSettings.cli_sessions_loading")}
         </div>
       {:else if cliSessions.length === 0}
         <div class="py-10 px-6 text-center text-sm text-muted-foreground">
-          {$t("PlatformSettings.cli_sessions_empty") || "暂无已记录的 CLI 会话。"}
+          {$t("PlatformSettings.cli_sessions_empty")}
         </div>
       {:else}
         <div class="divide-y">
@@ -363,14 +363,14 @@
                   </span>
                   <span class="px-2 py-0.5 text-[11px] font-medium rounded-full {session.active ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-zinc-500/10 text-zinc-500'}">
                     {session.active
-                      ? ($t("PlatformSettings.cli_session_active") || "有效")
-                      : ($t("PlatformSettings.cli_session_revoked") || "已吊销")}
+                      ? $t("PlatformSettings.cli_session_active")
+                      : $t("PlatformSettings.cli_session_revoked")}
                   </span>
                 </div>
                 <div class="text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
-                  <span>{$t("PlatformSettings.cli_session_user") || "用户"}: {session.username}</span>
-                  <span>{$t("PlatformSettings.cli_session_last_seen") || "最近使用"}: {formatTimestamp(session.last_seen_at)}</span>
-                  <span>{$t("PlatformSettings.cli_session_expires") || "到期时间"}: {formatTimestamp(session.expires_at)}</span>
+                  <span>{$t("PlatformSettings.cli_session_user")}: {session.username}</span>
+                  <span>{$t("PlatformSettings.cli_session_last_seen")}: {formatTimestamp(session.last_seen_at)}</span>
+                  <span>{$t("PlatformSettings.cli_session_expires")}: {formatTimestamp(session.expires_at)}</span>
                 </div>
               </div>
               {#if session.active}
@@ -381,7 +381,7 @@
                   class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
                 >
                   <Trash2 size={13} />
-                  {$t("PlatformSettings.cli_session_revoke") || "吊销"}
+                  {$t("PlatformSettings.cli_session_revoke")}
                 </button>
               {/if}
             </div>

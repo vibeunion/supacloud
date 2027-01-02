@@ -437,6 +437,7 @@ mod tests {
                 allow_dbless_test_mode: true,
             },
             auth_upstream_url: closed.clone(),
+            auth_broker_url: String::new(),
             auth_admin: crate::auth_admin::AuthAdmin::new(node_dir.path().to_owned()),
             rest_upstream_url: closed.clone(),
             realtime_upstream_url: closed.clone(),

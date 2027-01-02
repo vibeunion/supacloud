@@ -1,13 +1,14 @@
 <script lang="ts">
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Modal from "@svadmin/ui/components/Modal.svelte";
   import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { resolve } from "$app/paths";
 
   import { t } from "svelte-i18n";
   import { page } from "$app/state";
-  import { BrainCircuit, Copy, Database, Download, Eye, Folder, Loader2, Plus, Save, Search, Trash2, X } from "lucide-svelte";
+  import { BrainCircuit, Copy, Database, Download, Eye, Folder, Link2, Loader2, Pencil, Plus, Save, Search, Trash2, X } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import { createMutation } from "@tanstack/svelte-query";
   import { useList } from "$lib/admin/unsafe";
@@ -19,6 +20,7 @@
     id?: string;
     name: string;
     public: boolean;
+    file_size_limit?: number | null;
     revision: string | null;
   }
 
@@ -30,6 +32,7 @@
   }
 
   let selectedBucketId = $state<string | null>(null);
+  let currentPrefix = $state("");
   let fileSearch = $state("");
 
   let showCreateBucket = $state(false);
@@ -37,13 +40,19 @@
   let newBucketPublic = $state(false);
   let newBucketFileLimit = $state("50");
   let bucketMsg = $state<string | null>(null);
+  let editingBucket = $state<Bucket | null>(null);
+  let editBucketPublic = $state(false);
+  let editBucketLimitMb = $state("50");
+  let signedModalFile = $state<string | null>(null);
+  let signedExpirySec = $state("3600");
+  let generatedSignedUrl = $state("");
   let previewOpen = $state(false);
   let previewTarget = $state<StorageFile | null>(null);
 
   const projectRef = $derived(page.params.ref!);
 
   const bucketsQuery = useList<Bucket>({
-    get resource() { return `v1/projects/${projectRef}/storage/buckets`; }
+    get resource() { return `v1/projects/${projectRef}/storage/buckets`; },
   });
   const buckets = $derived(Array.isArray(bucketsQuery.data?.data) ? bucketsQuery.data.data : []);
 
@@ -54,11 +63,17 @@
   });
 
   const filesQuery = useList<StorageFile>({
-    get resource() { return `v1/projects/${projectRef}/storage/buckets/${selectedBucketId ?? "pending"}/files`; },
-    get queryOptions() { return { enabled: !!selectedBucketId }; }
+    get resource() {
+      const qs = currentPrefix ? `?prefix=${encodeURIComponent(currentPrefix)}` : "";
+      return `v1/projects/${projectRef}/storage/buckets/${selectedBucketId ?? "pending"}/files${qs}`;
+    },
+    get queryOptions() { return { enabled: !!selectedBucketId }; },
   });
   const files = $derived(Array.isArray(filesQuery.data?.data) ? filesQuery.data.data : []);
-  const visibleFiles = $derived(files.filter((file) => file.name.toLowerCase().includes(fileSearch.trim().toLowerCase())));
+  const visibleFiles = $derived(files.filter((file) => {
+    const matchesPrefix = !currentPrefix || file.name.startsWith(currentPrefix);
+    return matchesPrefix && file.name.toLowerCase().includes(fileSearch.trim().toLowerCase());
+  }));
 
   function bucketDisplayName(bucketName: string): string {
     return bucketName === "bucket" ? $t("Storage.default_bucket") : bucketName;
@@ -106,7 +121,7 @@
           name: newBucketName.trim(),
           public: newBucketPublic,
           file_size_limit: parseInt(newBucketFileLimit) * 1024 * 1024,
-        })
+        }),
       });
       return readJsonResponse(response);
     },
@@ -116,18 +131,49 @@
       newBucketName = "";
       newBucketPublic = false;
       bucketsQuery.refetch();
-      setTimeout(() => bucketMsg = null, 4000);
+      setTimeout(() => { bucketMsg = null; }, 4000);
     },
     onError: (error: unknown) => {
       bucketMsg = `❌ ${error instanceof Error ? error.message : $t("Storage.create_bucket_failed")}`;
-      setTimeout(() => bucketMsg = null, 4000);
-    }
+      setTimeout(() => { bucketMsg = null; }, 4000);
+    },
   }));
+
+  const updateBucketMutation = createMutation(() => ({
+    mutationFn: async () => {
+      if (!editingBucket) throw new Error("No bucket selected");
+      const bucketId = String(editingBucket.id || editingBucket.name);
+      const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${encodeURIComponent(bucketId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          public: editBucketPublic,
+          file_size_limit: parseInt(editBucketLimitMb || "50") * 1024 * 1024,
+          ...(editingBucket.revision ? { expected_revision: editingBucket.revision } : {}),
+        }),
+      });
+      return readJsonResponse(response);
+    },
+    onSuccess: () => {
+      editingBucket = null;
+      void bucketsQuery.refetch();
+      toast.success($t("Storage.bucket_updated"));
+    },
+    onError: (error: unknown) => {
+      toast.error(error instanceof Error ? error.message : $t("Storage.update_bucket_failed"));
+    },
+  }));
+
+  function openEditBucket(bucket: Bucket) {
+    editingBucket = bucket;
+    editBucketPublic = bucket.public;
+    editBucketLimitMb = bucket.file_size_limit ? String(Math.max(1, Math.round(bucket.file_size_limit / (1024 * 1024)))) : "50";
+  }
 
   function createBucket() {
     if (!newBucketName.trim()) {
       bucketMsg = `❌ ${$t("Storage.bucket_name_required")}`;
-      setTimeout(() => bucketMsg = null, 3000);
+      setTimeout(() => { bucketMsg = null; }, 3000);
       return;
     }
     bucketMsg = null;
@@ -137,16 +183,18 @@
   let fileInput: HTMLInputElement;
 
   const uploadMutation = createMutation(() => ({
-    mutationFn: async ({ file, target }: { file: File, target: HTMLInputElement }) => {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${encodeURIComponent(selectedBucketId!)}/upload`, {
-        method: "POST",
-        body: formData,
-      });
-
-      return readJsonResponse(response);
+    mutationFn: async ({ selectedFiles, target }: { selectedFiles: File[]; target: HTMLInputElement }) => {
+      for (const file of selectedFiles) {
+        const objectPath = currentPrefix ? `${currentPrefix.replace(/\/+$/, "")}/${file.name}` : file.name;
+        const formData = new FormData();
+        formData.append("file", file, objectPath);
+        const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${encodeURIComponent(selectedBucketId!)}/upload`, {
+          method: "POST",
+          body: formData,
+        });
+        await readJsonResponse(response);
+      }
+      return target;
     },
     onSuccess: () => {
       filesQuery.refetch();
@@ -156,21 +204,22 @@
       toast.error(error instanceof Error ? error.message : $t("Storage.upload_failed"));
     },
     onSettled: (_payload, _error, variables) => {
-      variables.target.value = '';
-    }
+      variables.target.value = "";
+    },
   }));
 
   function handleFileUpload(event: Event) {
     const target = event.target as HTMLInputElement;
     if (!target.files || target.files.length === 0 || !selectedBucketId) return;
 
-    const file = target.files[0];
-    if (files.some((existingFile) => existingFile.name === file.name)) {
-      toast.error($t("Storage.file_already_exists", { values: { name: file.name } }));
+    const selectedFiles = Array.from(target.files);
+    const duplicate = selectedFiles.find((file) => files.some((existingFile) => existingFile.name === file.name));
+    if (duplicate) {
+      toast.error($t("Storage.file_already_exists", { values: { name: duplicate.name } }));
       target.value = "";
       return;
     }
-    uploadMutation.mutate({ file, target });
+    uploadMutation.mutate({ selectedFiles, target });
   }
 
   const deleteBucketMutation = createMutation(() => ({
@@ -207,9 +256,7 @@
 
   const deleteMutation = createMutation(() => ({
     mutationFn: async (fileName: string) => {
-      const response = await apiClient(fileContentUrl(fileName), {
-        method: "DELETE"
-      });
+      const response = await apiClient(fileContentUrl(fileName), { method: "DELETE" });
       return readJsonResponse(response);
     },
     onSuccess: () => {
@@ -217,7 +264,7 @@
     },
     onError: (error: unknown) => {
       toast.error(error instanceof Error ? error.message : $t("Storage.delete_file_failed"));
-    }
+    },
   }));
 
   function deleteFile(fileName: string) {
@@ -259,22 +306,41 @@
     },
   }));
 
+  async function generateSignedUrl() {
+    if (!signedModalFile || !selectedBucketId) return;
+    const ttl = Math.max(60, parseInt(signedExpirySec || "3600", 10));
+    try {
+      const res = await apiClient(
+        `/storage/v1/object/sign/${encodeURIComponent(selectedBucketId)}/${encodeURIComponent(signedModalFile)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expiresIn: ttl }),
+        },
+      );
+      if (!res.ok) throw new Error(await responseErrorMessage(res));
+      const body = (await res.json()) as { signedURL?: string; signedUrl?: string };
+      const raw = body.signedURL ?? body.signedUrl ?? "";
+      generatedSignedUrl = raw.startsWith("http") ? raw : `${window.location.origin}/storage/v1${raw.startsWith("/") ? "" : "/"}${raw}`;
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : $t("Storage.signed_url_failed"));
+    }
+  }
+
   function previewFile(file: StorageFile) {
     previewTarget = file;
     previewOpen = true;
   }
-
 </script>
 
 <div class="h-full flex flex-col -m-4 sm:-m-6 lg:-m-8">
   <div class="flex-1 flex overflow-hidden">
-    <!-- Buckets Sidebar -->
     <aside class="w-64 border-r bg-muted/20 flex flex-col">
       <div class="p-4 border-b flex items-center justify-between bg-muted/30">
         <h2 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{$t("Storage.buckets")}</h2>
         <div class="flex items-center gap-1">
           <a href={resolve("/project/[ref]/storage/vectors", { ref: projectRef })} class="p-1 hover:bg-muted rounded transition-colors" title="Vector Buckets"><BrainCircuit size={16} class="text-primary" /></a>
-          <button onclick={() => showCreateBucket = !showCreateBucket} class="p-1 hover:bg-muted rounded transition-colors" title={$t("Storage.new_bucket")}>
+          <button type="button" onclick={() => { showCreateBucket = !showCreateBucket; }} class="p-1 hover:bg-muted rounded transition-colors" title={$t("Storage.new_bucket")}>
             <Plus size={16} class="text-primary" />
           </button>
         </div>
@@ -284,22 +350,19 @@
         <div class="p-3 border-b bg-primary/5 space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-[10px] font-bold text-primary uppercase">{$t("Storage.new_bucket")}</span>
-            <button onclick={() => showCreateBucket = false} class="text-muted-foreground hover:text-foreground"><X size={12} /></button>
+            <button type="button" onclick={() => { showCreateBucket = false; }} class="text-muted-foreground hover:text-foreground"><X size={12} /></button>
           </div>
-          <Input type="text" bind:value={newBucketName} placeholder="bucket-name"
-            class="w-full text-xs font-mono" />
+          <Input type="text" bind:value={newBucketName} placeholder="bucket-name" class="w-full text-xs font-mono" />
           <div class="flex items-center justify-between">
             <label class="flex items-center gap-1.5 text-[10px] cursor-pointer">
               <input type="checkbox" bind:checked={newBucketPublic} class="rounded" /> {$t("Storage.public_access")}
             </label>
             <div class="flex items-center gap-1">
-              <input type="number" bind:value={newBucketFileLimit} min="1" max="500"
-                class="w-12 px-1 py-0.5 text-[10px] font-mono text-center rounded border bg-background focus:outline-none" />
+              <input type="number" bind:value={newBucketFileLimit} min="1" max="500" class="w-12 px-1 py-0.5 text-[10px] font-mono text-center rounded border bg-background focus:outline-none" />
               <span class="text-[9px] text-muted-foreground">MB</span>
             </div>
           </div>
-          <Button type="button" size="sm" onclick={createBucket} disabled={createBucketMutation.isPending}
-            class="w-full">
+          <Button type="button" size="sm" onclick={createBucket} disabled={createBucketMutation.isPending} class="w-full">
             {#if createBucketMutation.isPending}<Loader2 size={10} class="animate-spin" />{:else}<Save size={10} />{/if} {$t("Storage.create")}
           </Button>
           {#if bucketMsg}
@@ -319,7 +382,8 @@
             <div class="group flex items-center rounded-md transition-all
               {selectedBucketId === String(bucket.id || bucket.name) ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/50 text-foreground'}">
               <button
-                onclick={() => selectedBucketId = String(bucket.id || bucket.name)}
+                type="button"
+                onclick={() => { selectedBucketId = String(bucket.id || bucket.name); currentPrefix = ""; }}
                 class="min-w-0 flex-1 flex items-center justify-between px-3 py-2 text-sm"
               >
                 <span class="min-w-0 flex items-center gap-2">
@@ -330,7 +394,11 @@
                   <span class="text-[9px] px-1.5 py-0.5 bg-green-500/10 text-green-600 rounded">{$t("Storage.public")}</span>
                 {/if}
               </button>
+              <button type="button" onclick={() => openEditBucket(bucket)} class="p-1 rounded text-muted-foreground hover:bg-muted hover:text-foreground" title={$t("Storage.edit_bucket")}>
+                <Pencil size={12} />
+              </button>
               <button
+                type="button"
                 onclick={() => deleteBucket(bucket)}
                 disabled={deleteBucketMutation.isPending}
                 class="mr-1 p-1.5 rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
@@ -344,27 +412,23 @@
       </div>
     </aside>
 
-    <!-- Files Container -->
     <main class="flex-1 flex flex-col bg-background">
-      <!-- Toolbar -->
-      <header class="h-14 border-b px-6 flex items-center justify-between bg-background/50 backdrop-blur">
-        <div class="flex items-center gap-4">
-          <div class="flex items-center text-sm text-muted-foreground italic">
-            <Folder size={14} class="mr-2" />
+      <header class="h-14 border-b px-6 flex items-center justify-between gap-2 bg-background/50 backdrop-blur">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="flex items-center text-sm text-muted-foreground italic truncate">
+            <Folder size={14} class="mr-2 shrink-0" />
             <span>{$t("Storage.breadcrumb", { values: { bucket: selectedBucketId ?? "" } })}</span>
           </div>
+          <Input type="text" bind:value={currentPrefix} placeholder={$t("Storage.prefix_placeholder")} class="h-7 w-36 text-xs font-mono" />
         </div>
 
         <div class="flex items-center gap-2">
           <div class="relative group">
             <Search size={14} class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary transition-colors" />
-            <Input
-              type="text"
-              bind:value={fileSearch}
-              placeholder={$t("Storage.search_files")}
-              class="pl-9 pr-4 bg-muted/40 border-none rounded-full text-xs w-48 transition-all" />
+            <Input type="text" bind:value={fileSearch} placeholder={$t("Storage.search_files")} class="pl-9 pr-4 bg-muted/40 border-none rounded-full text-xs w-44 transition-all" />
           </div>
           <button
+            type="button"
             onclick={() => fileInput.click()}
             disabled={uploadMutation.isPending || !selectedBucketId}
             class="flex items-center gap-2 px-4 py-1.5 bg-primary text-primary-foreground text-xs font-semibold rounded-full shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 disabled:hover:scale-100"
@@ -377,16 +441,10 @@
               <span>{$t("Storage.upload_file")}</span>
             {/if}
           </button>
-          <input
-            type="file"
-            bind:this={fileInput}
-            onchange={handleFileUpload}
-            class="hidden"
-          />
+          <input type="file" multiple bind:this={fileInput} onchange={handleFileUpload} class="hidden" />
         </div>
       </header>
 
-      <!-- Files Table -->
       <div class="flex-1 overflow-y-auto p-6">
         <div class="rounded-xl border border-border/50 shadow-sm overflow-hidden bg-background">
           {#if filesQuery.isLoading || (selectedBucketId && !filesQuery.isSuccess && !filesQuery.isError)}
@@ -406,14 +464,14 @@
                 </Table.Row>
               </Table.Header>
               <Table.Body class="divide-y divide-border/50">
-              {#each visibleFiles as file (file.id || file.name)}
+                {#each visibleFiles as file (file.id || file.name)}
                   <Table.Row class="hover:bg-muted/10 group transition-colors">
                     <Table.Cell class="px-6 py-4">
                       <div class="flex items-center gap-3">
                         <div class="w-8 h-8 rounded flex items-center justify-center bg-primary/5 text-primary">
                           <Folder size={16} />
                         </div>
-                        <button onclick={() => previewFile(file)} class="font-medium group-hover:text-primary transition-colors text-left">
+                        <button type="button" onclick={() => previewFile(file)} class="font-medium group-hover:text-primary transition-colors text-left">
                           {file.name}
                         </button>
                       </div>
@@ -425,16 +483,19 @@
                     <Table.Cell class="px-6 py-4 text-muted-foreground tabular-nums">{new Date(String(file.updated)).toLocaleString()}</Table.Cell>
                     <Table.Cell class="px-6 py-4 text-right">
                       <div class="flex items-center justify-end gap-1 text-muted-foreground">
-                        <button onclick={() => previewFile(file)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.preview_file")}>
+                        <button type="button" onclick={() => previewFile(file)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.preview_file")}>
                           <Eye size={15} />
                         </button>
-                        <button onclick={() => downloadMutation.mutate(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.download_file")}>
+                        <button type="button" onclick={() => { signedModalFile = file.name; generatedSignedUrl = ""; }} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.signed_url_action")}>
+                          <Link2 size={15} />
+                        </button>
+                        <button type="button" onclick={() => downloadMutation.mutate(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.download_file")}>
                           <Download size={15} />
                         </button>
-                        <button onclick={() => copyPublicUrlMutation.mutate(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.copy_public_url")}>
+                        <button type="button" onclick={() => copyPublicUrlMutation.mutate(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.copy_public_url")}>
                           <Copy size={15} />
                         </button>
-                        <button onclick={() => deleteFile(file.name)} class="p-1.5 hover:bg-destructive/10 hover:text-destructive rounded" title={$t("Storage.delete_file")}>
+                        <button type="button" onclick={() => deleteFile(file.name)} class="p-1.5 hover:bg-destructive/10 hover:text-destructive rounded" title={$t("Storage.delete_file")}>
                           <Trash2 size={15} />
                         </button>
                       </div>
@@ -455,6 +516,56 @@
       </div>
     </main>
   </div>
+
+  {#if editingBucket}
+    <Modal
+      open={true}
+      title={`${$t("Storage.edit_bucket")}: ${editingBucket.name}`}
+      width="min(24rem, 95vw)"
+      footer={false}
+      onCancel={() => { editingBucket = null; }}
+    >
+      <div class="space-y-4 text-xs">
+        <label class="flex items-center gap-2">
+          <input type="checkbox" bind:checked={editBucketPublic} class="rounded" />
+          <span>{$t("Storage.public_access")}</span>
+        </label>
+        <label class="block space-y-1">
+          <span class="text-muted-foreground">{$t("Storage.file_size_limit_mb")}</span>
+          <Input type="number" bind:value={editBucketLimitMb} min="1" max="500" class="font-mono text-xs" />
+        </label>
+        <div class="flex justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" onclick={() => { editingBucket = null; }}>{$t("Common.cancel")}</Button>
+          <Button type="button" size="sm" disabled={updateBucketMutation.isPending} onclick={() => updateBucketMutation.mutate()}>{$t("Storage.save_bucket")}</Button>
+        </div>
+      </div>
+    </Modal>
+  {/if}
+
+  {#if signedModalFile}
+    <Modal
+      open={true}
+      title={$t("Storage.signed_url_title")}
+      width="min(28rem, 95vw)"
+      footer={false}
+      onCancel={() => { signedModalFile = null; }}
+    >
+      <div class="space-y-4 text-xs">
+        <p class="font-mono text-muted-foreground break-all">{signedModalFile}</p>
+        <label class="block space-y-1">
+          <span class="text-muted-foreground">{$t("Storage.signed_url_ttl")}</span>
+          <Input type="number" bind:value={signedExpirySec} min="60" max="604800" class="font-mono text-xs" />
+        </label>
+        {#if generatedSignedUrl}
+          <div class="rounded border bg-muted/30 p-2 font-mono text-[11px] break-all">{generatedSignedUrl}</div>
+        {/if}
+        <div class="flex justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" onclick={() => { signedModalFile = null; }}>{$t("Common.close")}</Button>
+          <Button type="button" size="sm" onclick={() => void generateSignedUrl()}>{$t("Storage.generate_signed_url")}</Button>
+        </div>
+      </div>
+    </Modal>
+  {/if}
 
   <FilePreviewModal
     bind:open={previewOpen}

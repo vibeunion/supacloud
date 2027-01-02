@@ -74,7 +74,7 @@ test("lintSqlAgainstCatalog detects unknown tables, unknown columns, and placeho
   const codes = diags.map((d) => d.errorCode);
   expect(codes).toContain("SC4104"); // 2 placeholders, 1 arg
   expect(codes).toContain("SC4103"); // missing_col
-  expect(codes).toContain("SC4102"); // ghost_table
+  expect(codes).toContain("SC4110"); // ghost_table
   expect(diags.filter((d) => d.line === 4)).toHaveLength(0);
 });
 

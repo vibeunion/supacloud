@@ -241,6 +241,10 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/v1/projects/{project_ref}/internal/captcha/verify",
             post(adp::post_internal_captcha_verify),
         )
+        .route(
+            "/v1/projects/{project_ref}/captcha/verify",
+            post(adp::post_internal_captcha_verify),
+        )
         // Function versions, source, bundle, scheduled-function trigger
         .route(
             "/v1/projects/{project_ref}/functions/{slug}/versions",
@@ -395,26 +399,30 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
                 .post(dbp::database_materialized_views_handler),
         )
         .route(
+            "/v1/projects/{project_ref}/database/materialized-views/{schema}/{name}",
+            axum::routing::delete(dbp::database_materialized_view_delete_handler),
+        )
+        .route(
             "/v1/projects/{project_ref}/database/materialized-views/{schema}/{name}/refresh",
             post(dbp::database_materialized_view_refresh_handler),
         )
         .route(
             "/v1/projects/{project_ref}/database/rls-test",
-            post(dbp::database_generic_action_handler),
+            post(dbp::database_rls_test_handler),
         )
         .route(
             "/v1/projects/{project_ref}/database/wrappers",
-            get(dbp::database_generic_action_handler)
-                .post(dbp::database_generic_action_handler)
-                .delete(dbp::database_generic_action_handler),
+            get(dbp::database_wrappers_handler)
+                .post(dbp::database_wrappers_handler)
+                .delete(dbp::database_wrappers_handler),
         )
         .route(
             "/v1/projects/{project_ref}/database/module-check",
-            post(dbp::database_generic_action_handler),
+            post(dbp::database_module_check_handler),
         )
         .route(
             "/v1/projects/{project_ref}/database/role-check",
-            post(dbp::database_generic_action_handler),
+            post(dbp::database_role_check_handler),
         )
         .route(
             "/v1/projects/{project_ref}/database/sql/{query_id}/cancel",
@@ -637,6 +645,10 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         .route(
             "/v1/maintenance/switchover",
             post(sap::maintenance_action_handler),
+        )
+        .route(
+            "/v1/system/backups",
+            get(sap::system_backups_handler).post(sap::system_backups_handler),
         )
         .route(
             "/v1/system/gc",

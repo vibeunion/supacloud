@@ -389,8 +389,8 @@ export function checkedRouteTags(
     ctx.diagnostics.push({
       severity: "error",
       code: property === "tags" ? "duplicate-route-tags" : "duplicate-route-invalidate-tags",
-      errorCode: "SC3030",
-      docsUrl: "https://supacloud.dev/errors/SC3030",
+      errorCode: "SC3054",
+      docsUrl: "https://supacloud.dev/errors/SC3054",
       message: `${route}.${property} must not contain duplicate values.`,
       file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
       line: lineOf(expression),
@@ -1380,7 +1380,7 @@ export async function parseController(
         const tagsPolicy = (await routePolicyProperty(optionsObject, "tags", ctx));
         const invalidateTagsPolicy = (await routePolicyProperty(optionsObject, "invalidateTags", ctx));
         if (parsePolicy.unresolved || deletePolicy.unresolved || tagsPolicy.unresolved || invalidateTagsPolicy.unresolved) {
-          ctx.diagnostics.push({ severity: "error", code: "unresolved-route-body-policy", file,
+          ctx.diagnostics.push({ severity: "error", code: "unresolved-route-body-policy", errorCode: "SC3055", docsUrl: "https://supacloud.dev/errors/SC3055", file,
             message: `Route ${route.handler} body policy must be statically resolvable; dynamic spreads, computed keys and shorthand policies are unsupported.` });
         }
         const tags = checkedRouteTags(tagsPolicy.value, ctx, route.handler, "tags");
@@ -1390,13 +1390,13 @@ export async function parseController(
         const parse = parsePolicy.value;
         if (parse) {
           if (ts.isStringLiteral(parse) && parse.text === "none") route.parse = "none";
-          else ctx.diagnostics.push({ severity: "error", code: "invalid-route-parser", file,
+          else ctx.diagnostics.push({ severity: "error", code: "invalid-route-parser", errorCode: "SC3056", docsUrl: "https://supacloud.dev/errors/SC3056", file,
             message: `Route ${route.handler} parse must be the literal "none".` });
         }
         const allowDeleteBody = deletePolicy.value;
         if (allowDeleteBody) {
           if (allowDeleteBody.kind === ts.SyntaxKind.TrueKeyword) route.allowDeleteBody = true;
-          else ctx.diagnostics.push({ severity: "error", code: "invalid-delete-body-opt-in", file,
+          else ctx.diagnostics.push({ severity: "error", code: "invalid-delete-body-opt-in", errorCode: "SC3057", docsUrl: "https://supacloud.dev/errors/SC3057", file,
             message: `Route ${route.handler} allowDeleteBody must be the literal true.` });
         }
         const isSseDecorator = name === "Sse";

@@ -12,6 +12,7 @@
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { Loader2, Save, Send } from "lucide-svelte";
+  import { t } from "svelte-i18n";
 
   type SmsConfig = {
     provider: "none" | "tencent_cloud";
@@ -57,7 +58,7 @@
     loading = true;
     try {
       const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/auth/sms`);
-      if (!response.ok) throw new Error("加载短信配置失败");
+      if (!response.ok) throw new Error($t("AuthSms.load_failed"));
       const loaded = (await response.json()) as Partial<SmsConfig>;
       config = {
         ...config,
@@ -67,7 +68,7 @@
         international_sender_id: loaded.international_sender_id ?? "",
       };
     } catch (error) {
-      message = { success: false, text: error instanceof Error ? error.message : "加载短信配置失败" };
+      message = { success: false, text: error instanceof Error ? error.message : $t("AuthSms.load_failed") };
     } finally {
       loading = false;
     }
@@ -101,7 +102,7 @@
         body: JSON.stringify(body),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || "保存短信配置失败");
+      if (!response.ok) throw new Error(result.message || $t("AuthSms.save_failed"));
       const saved = result as Partial<SmsConfig>;
       config = {
         ...config,
@@ -116,11 +117,11 @@
         success: true,
         text:
           config.provider === "none"
-            ? "短信服务商已停用，手机 OTP 已同步关闭"
-            : "腾讯云短信配置已保存，手机 OTP 已同步启用",
+            ? $t("AuthSms.disabled_notice")
+            : $t("AuthSms.saved_notice"),
       };
     } catch (error) {
-      message = { success: false, text: error instanceof Error ? error.message : "保存短信配置失败" };
+      message = { success: false, text: error instanceof Error ? error.message : $t("AuthSms.save_failed") };
     } finally {
       saving = false;
     }
@@ -137,10 +138,10 @@
         body: JSON.stringify({ phone: testPhone.trim() }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.message || "测试短信发送失败");
-      message = { success: true, text: "测试短信已提交，验证码为 123456" };
+      if (!response.ok) throw new Error(result.message || $t("AuthSms.test_failed"));
+      message = { success: true, text: $t("AuthSms.test_sent") };
     } catch (error) {
-      message = { success: false, text: error instanceof Error ? error.message : "测试短信发送失败" };
+      message = { success: false, text: error instanceof Error ? error.message : $t("AuthSms.test_failed") };
     } finally {
       testing = false;
     }
@@ -150,14 +151,14 @@
 <PagePattern
   kind="form"
   width="wide"
-  title="短信 OTP"
-  description="配置平台托管的腾讯云短信，用于手机号注册、登录和验证。"
+  title={$t("AuthSms.title")}
+  description={$t("AuthSms.description")}
   state={loading ? "loading" : "ready"}
 >
   {#snippet actions()}
     <Button type="button" size="sm" onclick={saveConfig} disabled={saving || loading}>
       {#if saving}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
-      保存配置
+      {$t("AuthSms.save")}
     </Button>
   {/snippet}
 
@@ -167,34 +168,34 @@
 
   <FeedbackNotice
     tone="info"
-    message="默认发送一个验证码变量；如果腾讯云模板包含“有效分钟数”变量，请填写下方分钟数。保存后平台会自动配置 GoTrue Send SMS Hook，短信密钥仅保存在加密控制平面中。"
+    message={$t("AuthSms.intro_notice")}
   />
 
-  <DataPanel title="短信服务商配置">
+  <DataPanel title={$t("AuthSms.panel_title")}>
     <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void saveConfig()}>
       <ProFormSelect
         name="provider"
-        label="短信服务商"
+        label={$t("AuthSms.provider_label")}
         value={config.provider}
         onchange={(next) => { config.provider = next === "tencent_cloud" ? "tencent_cloud" : "none"; }}
         options={[
-          { value: "none", label: "未启用" },
-          { value: "tencent_cloud", label: "腾讯云 SMS" },
+          { value: "none", label: $t("AuthSms.provider_none") },
+          { value: "tencent_cloud", label: $t("AuthSms.provider_tencent") },
         ]}
         colProps={{ span: 24 }}
       />
 
       {#if config.provider === "tencent_cloud"}
         <div class="col-span-full space-y-4">
-          <ProFormGroup title="基础与国内短信（+86）" grid={true} rowProps={{ gutter: 16 }}>
-            <ProFormText name="region" label="地域" bind:value={config.region} placeholder="ap-guangzhou" colProps={{ span: 12 }} />
+          <ProFormGroup title={$t("AuthSms.domestic_group_title")} grid={true} rowProps={{ gutter: 16 }}>
+            <ProFormText name="region" label={$t("AuthSms.region_label")} bind:value={config.region} placeholder="ap-guangzhou" colProps={{ span: 12 }} />
             <ProFormText name="sms_sdk_app_id" label="SmsSdkAppId" bind:value={config.sms_sdk_app_id} placeholder="1400xxxxxx" colProps={{ span: 12 }} />
-            <ProFormText name="sign_name" label="国内短信签名" bind:value={config.sign_name} placeholder="我的应用" colProps={{ span: 12 }} />
-            <ProFormText name="template_id" label="国内模板 ID" bind:value={config.template_id} placeholder="1234567" colProps={{ span: 12 }} />
+            <ProFormText name="sign_name" label={$t("AuthSms.domestic_sign_name")} bind:value={config.sign_name} placeholder={$t("AuthSms.sign_name_placeholder")} colProps={{ span: 12 }} />
+            <ProFormText name="template_id" label={$t("AuthSms.domestic_template_id")} bind:value={config.template_id} placeholder="1234567" colProps={{ span: 12 }} />
             <ProFormDigit
               name="otp_validity_minutes"
-              label="有效分钟数（可选）"
-              tooltip="仅用于模板包含第二个“分钟数”变量时"
+              label={$t("AuthSms.validity_minutes_label")}
+              tooltip={$t("AuthSms.validity_minutes_tooltip")}
               bind:value={config.otp_validity_minutes}
               min={1}
               max={60}
@@ -204,53 +205,53 @@
             />
             <ProFormPassword
               name="secret_id"
-              label={`SecretId ${config.secret_id_configured ? "（已配置）" : ""}`}
+              label={config.secret_id_configured ? $t("AuthSms.secret_id_configured") : "SecretId"}
               bind:value={secretId}
-              placeholder={config.secret_id_configured ? "留空以保留现有密钥" : "请输入 SecretId"}
+              placeholder={config.secret_id_configured ? $t("AuthSms.keep_existing_secret") : $t("AuthSms.enter_secret_id")}
               colProps={{ span: 8 }}
             />
             <ProFormPassword
               name="secret_key"
-              label={`SecretKey ${config.secret_key_configured ? "（已配置）" : ""}`}
+              label={config.secret_key_configured ? $t("AuthSms.secret_key_configured") : "SecretKey"}
               bind:value={secretKey}
-              placeholder={config.secret_key_configured ? "留空以保留现有密钥" : "请输入 SecretKey"}
+              placeholder={config.secret_key_configured ? $t("AuthSms.keep_existing_secret") : $t("AuthSms.enter_secret_key")}
               colProps={{ span: 8 }}
             />
           </ProFormGroup>
 
-          <ProFormGroup title="国际 / 港澳台短信（非 +86，可选）" grid={true} rowProps={{ gutter: 16 }}>
+          <ProFormGroup title={$t("AuthSms.international_group_title")} grid={true} rowProps={{ gutter: 16 }}>
             <ProFormText
               name="international_template_id"
-              label="国际/港澳台模板 ID"
-              tooltip="发往 +82、港澳台、新加坡、欧美等境外号码时自动分流至该模板"
+              label={$t("AuthSms.international_template_id")}
+              tooltip={$t("AuthSms.international_template_tooltip")}
               bind:value={config.international_template_id}
               placeholder="2345678"
               colProps={{ span: 24 }}
             />
             <ProFormText
               name="international_sign_name"
-              label="国际短信签名（可选）"
+              label={$t("AuthSms.international_sign_name")}
               bind:value={config.international_sign_name}
-              placeholder="留空则不传 SignName"
+              placeholder={$t("AuthSms.international_sign_name_placeholder")}
               colProps={{ span: 12 }}
             />
             <ProFormText
               name="international_sender_id"
-              label="国际 Sender ID（可选）"
+              label={$t("AuthSms.international_sender_id")}
               bind:value={config.international_sender_id}
-              placeholder="数字或已注册 Sender ID"
+              placeholder={$t("AuthSms.international_sender_id_placeholder")}
               colProps={{ span: 12 }}
             />
           </ProFormGroup>
 
           <FeedbackNotice
             tone="warning"
-            message="测试发送会使用验证码 123456；如果模板有第二个分钟数变量，请先填写有效分钟数，并确认签名和模板已审核通过。"
+            message={$t("AuthSms.test_warning")}
           />
 
           <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
             <div class="flex-1">
-              <ProFormText name="test_phone" label="测试手机号（E.164）" bind:value={testPhone} placeholder="+8613800138000 或 +821012345678" />
+              <ProFormText name="test_phone" label={$t("AuthSms.test_phone_label")} bind:value={testPhone} placeholder={$t("AuthSms.test_phone_placeholder")} />
             </div>
             <Button
               variant="outline"
@@ -259,7 +260,7 @@
               disabled={testing || !config.secret_id_configured || !config.secret_key_configured}
             >
               {#if testing}<Loader2 size={14} class="animate-spin" />{:else}<Send size={14} />{/if}
-              发送测试短信
+              {$t("AuthSms.send_test")}
             </Button>
           </div>
         </div>

@@ -90,7 +90,7 @@ fn control_secret_envelope_context(project_ref: &str, scope: &str, name: &str) -
     }
 }
 
-pub(super) async fn read_control_secret_plain<S: AuthBrokerState>(
+pub async fn read_control_secret_plain<S: AuthBrokerState>(
     state: &S,
     project_ref: &str,
     scope: &str,
@@ -127,7 +127,7 @@ pub(super) async fn read_control_secret_plain<S: AuthBrokerState>(
     })
 }
 
-pub(super) async fn write_control_secret<S: AuthBrokerState>(
+pub async fn write_control_secret<S: AuthBrokerState>(
     state: &S,
     project_ref: &str,
     scope: &str,

@@ -3,6 +3,7 @@
   import { onDestroy } from "svelte";
   import { Loader2, Copy, RefreshCw, KeyRound, ShieldCheck } from "lucide-svelte";
   import { toast } from "svelte-sonner";
+  import { t } from "svelte-i18n";
   import { loadJwtSettings, type JwtSettings } from "$lib/jwt-settings";
 
   const projectRef = $derived(page.params.ref);
@@ -62,11 +63,11 @@
   );
 
   function formatSeconds(seconds: number | null): string {
-    if (seconds === null) return "不可用";
-    if (seconds >= 86_400 && seconds % 86_400 === 0) return `${seconds / 86_400} 天`;
-    if (seconds >= 3_600 && seconds % 3_600 === 0) return `${seconds / 3_600} 小时`;
-    if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60} 分钟`;
-    return `${seconds} 秒`;
+    if (seconds === null) return $t("Settings.jwt_unavailable");
+    if (seconds >= 86_400 && seconds % 86_400 === 0) return $t("Settings.jwt_days", { values: { count: seconds / 86_400 } });
+    if (seconds >= 3_600 && seconds % 3_600 === 0) return $t("Settings.jwt_hours", { values: { count: seconds / 3_600 } });
+    if (seconds >= 60 && seconds % 60 === 0) return $t("Settings.jwt_minutes", { values: { count: seconds / 60 } });
+    return $t("Settings.jwt_seconds", { values: { count: seconds } });
   }
 
   async function copyJwks() {
@@ -76,9 +77,9 @@
     copying = true;
     try {
       await navigator.clipboard.writeText(value);
-      if (!destroyed && scope === started) toast.success("已复制");
+      if (!destroyed && scope === started) toast.success($t("Common.copied"));
     } catch {
-      if (!destroyed && scope === started) toast.error("复制失败");
+      if (!destroyed && scope === started) toast.error($t("Settings.jwt_copy_failed"));
     } finally {
       if (scope === started) copying = false;
     }
@@ -88,25 +89,25 @@
 <div class="flex h-full flex-col space-y-4">
   <div class="flex items-start justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-bold">JWT 配置</h1>
+      <h1 class="text-2xl font-bold">{$t("Settings.jwt_title")}</h1>
       <p class="mt-1 text-sm text-muted-foreground">
-        展示 backend 允许公开的签名状态、JWKS endpoint 与 Access Token 有效期。
+        {$t("Settings.jwt_desc")}
       </p>
     </div>
     <button
-      title="刷新"
+      title={$t("Common.refresh")}
       class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs hover:bg-muted/50 disabled:opacity-50"
       onclick={() => load(projectRef)}
       disabled={!projectRef || loading}
     >
       {#if loading}<Loader2 size={13} class="animate-spin" />{:else}<RefreshCw size={13} />{/if}
-      刷新
+      {$t("Common.refresh")}
     </button>
   </div>
 
   {#if failed}
     <div role="alert" class="rounded-lg border border-red-500/30 bg-red-500/5 p-4 text-xs text-red-700">
-      JWT 配置暂不可用，请稍后重试。
+      {$t("Settings.jwt_load_failed")}
     </div>
   {:else if loading && !snapshot}
     <div class="flex flex-1 items-center justify-center"><Loader2 size={32} class="animate-spin text-primary opacity-50" /></div>
@@ -116,58 +117,58 @@
         <div class="flex items-start gap-3">
           <ShieldCheck size={22} class="mt-0.5 shrink-0 text-amber-700" />
           <div>
-            <h2 class="font-semibold">JWT 签名由 SupAuth owner 项目管理</h2>
+            <h2 class="font-semibold">{$t("Settings.jwt_shared_title")}</h2>
             <p class="mt-1 text-sm text-muted-foreground">
-              当前项目使用 shared auth runtime；控制台不会从本项目的旧 config fallback 或展示本地 key material。
+              {$t("Settings.jwt_shared_desc")}
             </p>
           </div>
         </div>
         {#if ownerPath}
-          <a class="mt-4 inline-flex rounded-lg border px-3 py-2 text-xs hover:bg-muted/50" href={ownerPath}>前往 owner JWT 页面</a>
+          <a class="mt-4 inline-flex rounded-lg border px-3 py-2 text-xs hover:bg-muted/50" href={ownerPath}>{$t("Settings.jwt_go_to_owner")}</a>
         {/if}
       </section>
     {:else if snapshot.executionMode === "external"}
-      <div class="rounded-lg border bg-card p-4 text-sm text-muted-foreground">JWT 由外部认证服务管理</div>
+      <div class="rounded-lg border bg-card p-4 text-sm text-muted-foreground">{$t("Settings.jwt_external")}</div>
     {:else}
       <div class="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
         <section class="rounded-xl border bg-card">
           <div class="flex items-center justify-between gap-3 border-b bg-muted/20 px-5 py-4">
-            <div class="flex items-center gap-2"><ShieldCheck size={18} /><h2 class="font-semibold">签名状态</h2></div>
+            <div class="flex items-center gap-2"><ShieldCheck size={18} /><h2 class="font-semibold">{$t("Settings.jwt_signing_status")}</h2></div>
           </div>
           <div class="space-y-4 p-5">
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="rounded-lg border bg-muted/20 p-4">
-                <div class="text-xs text-muted-foreground">当前签名算法</div>
-                <div class="mt-1 font-mono text-lg font-semibold">{signing?.algorithm ?? "不可用"}</div>
+                <div class="text-xs text-muted-foreground">{$t("Settings.jwt_algorithm")}</div>
+                <div class="mt-1 font-mono text-lg font-semibold">{signing?.algorithm ?? $t("Settings.jwt_unavailable")}</div>
               </div>
               <div class="rounded-lg border bg-muted/20 p-4">
-                <div class="text-xs text-muted-foreground">OAuth/OIDC 迁移状态</div>
-                <div class="mt-1 text-sm font-semibold">{signing?.migrationStatus ?? "不可用"}</div>
+                <div class="text-xs text-muted-foreground">{$t("Settings.jwt_migration_status")}</div>
+                <div class="mt-1 text-sm font-semibold">{signing?.migrationStatus ?? $t("Settings.jwt_unavailable")}</div>
                 <div class="mt-1 text-[10px] text-muted-foreground">
-                  OAuth Server：{signing === null ? "不可用" : signing.oauthEnabled ? "已启用" : "未启用"}
+                  OAuth Server: {signing === null ? $t("Settings.jwt_unavailable") : signing.oauthEnabled ? $t("Settings.jwt_enabled") : $t("Settings.jwt_disabled")}
                 </div>
               </div>
             </div>
             <div class="grid gap-3 text-sm sm:grid-cols-[140px_1fr]">
               <span class="text-muted-foreground">Issuer</span>
-              <code class="break-all rounded bg-muted/30 px-2 py-1 text-xs">{signing?.issuer ?? "不可用"}</code>
+              <code class="break-all rounded bg-muted/30 px-2 py-1 text-xs">{signing?.issuer ?? $t("Settings.jwt_unavailable")}</code>
               <span class="text-muted-foreground">Signing key ID</span>
-              <code class="break-all rounded bg-muted/30 px-2 py-1 text-xs">{signing?.keyId ?? "不可用"}</code>
+              <code class="break-all rounded bg-muted/30 px-2 py-1 text-xs">{signing?.keyId ?? $t("Settings.jwt_unavailable")}</code>
             </div>
           </div>
         </section>
 
         <section class="rounded-xl border bg-card">
-          <div class="flex items-center gap-2 border-b bg-muted/20 px-5 py-4"><KeyRound size={18} /><h2 class="font-semibold">Token 生命周期</h2></div>
+          <div class="flex items-center gap-2 border-b bg-muted/20 px-5 py-4"><KeyRound size={18} /><h2 class="font-semibold">{$t("Settings.jwt_lifecycle")}</h2></div>
           <div class="divide-y">
             <div class="flex items-center justify-between gap-4 px-5 py-4">
-              <div class="text-sm font-medium">Access Token 有效期</div>
+              <div class="text-sm font-medium">{$t("Settings.jwt_access_expiry")}</div>
               <span class="rounded-lg bg-primary/10 px-3 py-1 font-mono text-sm font-semibold text-primary">{formatSeconds(policy?.accessExpiry ?? null)}</span>
             </div>
             <div class="flex items-center justify-between gap-4 px-5 py-4">
-              <div class="text-sm font-medium">Refresh Token 轮换</div>
+              <div class="text-sm font-medium">{$t("Settings.jwt_refresh_rotation")}</div>
               <span class="rounded-full px-2.5 py-1 text-[10px] font-semibold">
-                {policy === null ? "不可用" : policy.refreshRotation ? "已启用" : "已禁用"}
+                {policy === null ? $t("Settings.jwt_unavailable") : policy.refreshRotation ? $t("Settings.jwt_enabled") : $t("Settings.jwt_disabled_short")}
               </span>
             </div>
           </div>
@@ -175,15 +176,15 @@
       </div>
 
       <section class="rounded-xl border bg-card">
-        <div class="flex items-center gap-2 border-b bg-muted/20 px-5 py-4"><KeyRound size={18} /><h2 class="font-semibold">公开 JWKS</h2></div>
+        <div class="flex items-center gap-2 border-b bg-muted/20 px-5 py-4"><KeyRound size={18} /><h2 class="font-semibold">{$t("Settings.jwt_public_jwks")}</h2></div>
         <div class="space-y-4 p-5">
           <div class="grid items-start gap-2 md:grid-cols-[120px_1fr_auto]">
             <span class="pt-2 text-xs font-medium text-muted-foreground">JWKS URL</span>
-            <code class="break-all rounded-lg border bg-muted/20 px-3 py-2 text-xs">{signing?.jwksUrl ?? "不可用"}</code>
+            <code class="break-all rounded-lg border bg-muted/20 px-3 py-2 text-xs">{signing?.jwksUrl ?? $t("Settings.jwt_unavailable")}</code>
             {#if signing?.jwksUrl}
               <button
                 class="rounded-lg border p-2 hover:bg-muted/50 disabled:opacity-50"
-                title="复制 JWKS URL"
+                title={$t("Settings.jwt_copy_jwks")}
                 disabled={copying}
                 onclick={copyJwks}
               ><Copy size={14} /></button>

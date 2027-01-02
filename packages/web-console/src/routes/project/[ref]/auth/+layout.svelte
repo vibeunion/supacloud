@@ -174,11 +174,11 @@
 
   {#if authRuntimeLoading}
     <div class="rounded-lg border border-border/50 bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
-      正在确认项目认证运行模式…
+      {$t("Auth.runtime_checking")}
     </div>
   {:else if !authRuntime}
     <div role="alert" class="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-xs text-destructive">
-      无法读取或验证认证运行模式，认证管理面暂不可用。
+      {$t("Auth.runtime_unavailable")}
       <button type="button" onclick={() => retryRevision += 1} class="ml-2 underline underline-offset-2">{$t("Common.retry")}</button>
     </div>
   {:else if authRuntime?.mode === "local" && authRuntime.engine === "ferriskey"}
@@ -214,9 +214,9 @@
           </a>
         </div>
       {:else}
-        <p class="font-semibold">此项目是 SupAuth 认证权威</p>
+        <p class="font-semibold">{$t("Auth.owner_title")}</p>
         <p class="text-xs leading-5">
-          此处的用户、OAuth、MFA、邮件和安全配置会影响所有使用 SupAuth 的从属项目。GoTrue 在本项目运行，并作为共享身份目录的唯一管理入口。
+          {$t("Auth.owner_desc")}
         </p>
       {/if}
     </div>
@@ -228,18 +228,19 @@
           {$t("FerrisKey.banner_shared_desc", { values: { realm: authRuntime.realm ?? authRuntime.authority_project_ref } })}
         </p>
       {:else}
-        <p class="font-semibold">此项目使用 SupAuth 共享认证</p>
+        <p class="font-semibold">{$t("Auth.shared_title")}</p>
         <p class="text-xs leading-5">
-          本项目的公开认证请求会转发到 SupAuth，但本地 GoTrue 已停用。用户、OAuth、MFA、邮件和认证安全配置由权威项目
-          <code class="font-mono">{authRuntime.authority_project_ref}</code> 统一管理；当前项目的本地数据库只负责业务数据、成员关系和 RLS。
+          {$t("Auth.shared_desc_prefix")}
+          <code class="font-mono">{authRuntime.authority_project_ref}</code>
+          {$t("Auth.shared_desc_suffix")}
         </p>
         <p class="text-xs leading-5 font-medium">
-          shared 模式只接受权威项目签发的用户令牌；本项目的第三方 JWT 配置不会参与认证验证，请在权威项目统一规划认证来源。
+          {$t("Auth.shared_jwt_notice")}
         </p>
       {/if}
       {#if !authRuntime.realtime_auth_supported}
         <p class="text-xs leading-5 font-medium">
-          当前官方 Realtime 租户仅支持单个 HS256 密钥，尚不能验证 SupAuth 的非对称用户令牌；共享模式下请暂不启用 Realtime 用户订阅。
+          {$t("Auth.shared_realtime_notice")}
         </p>
       {/if}
       {#if authRuntime.owner_management_path}
@@ -247,7 +248,7 @@
           class="inline-flex text-xs font-semibold text-amber-800 dark:text-amber-300 underline underline-offset-2"
           href={resolve("/project/[ref]/auth", { ref: authRuntime.authority_project_ref })}
         >
-          前往权威项目管理认证
+          {$t("Auth.go_to_authority")}
         </a>
       {/if}
     </div>
@@ -256,16 +257,15 @@
   <!-- Sub-page content -->
   <div class="flex-1 min-h-0 overflow-auto">
     {#if authRuntimeLoading}
-      <div class="h-full flex items-center justify-center text-xs text-muted-foreground">正在加载…</div>
+      <div class="h-full flex items-center justify-center text-xs text-muted-foreground">{$t("Auth.loading")}</div>
     {:else if !authRuntime}
-      <div class="h-full flex items-center justify-center text-xs text-muted-foreground">认证管理面已安全锁定。</div>
+      <div class="h-full flex items-center justify-center text-xs text-muted-foreground">{$t("Auth.admin_locked")}</div>
     {:else if ownerManagedPage}
       <div class="h-full flex items-center justify-center p-8">
         <div class="max-w-lg rounded-xl border border-amber-500/30 bg-amber-500/5 p-6 text-center space-y-3">
-          <h1 class="text-lg font-semibold">认证设置由 SupAuth 权威项目管理</h1>
+          <h1 class="text-lg font-semibold">{$t("Auth.owner_managed_title")}</h1>
           <p class="text-xs leading-5 text-muted-foreground">
-            为避免把共享用户误显示为本地用户，当前项目不提供本地 GoTrue 用户管理或认证配置写入。
-            请在上方链接的权威项目中完成操作。
+            {$t("Auth.owner_managed_desc")}
           </p>
         </div>
       </div>

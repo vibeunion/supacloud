@@ -253,6 +253,10 @@ services:
       EDGE_FUNCTIONS_DIR: /data/functions
       TENANT_CONFIG_DIR: /etc/supabase/tenants
       DATA_GATEWAY_INTERNAL: data-gateway:9112
+      OPSD_URL: http://opsd:9110
+      WORKER_SUPERVISOR_URL: http://worker-supervisor:9114
+      REALTIME_UPSTREAM_URL: http://realtime-gateway:4000
+      REALTIME_ADMIN_URL: http://realtime-gateway:4000
       PGREDIS_TENANT_CONFIG_DIR: /etc/supabase/pgredis-tenants
       PGREDIS_TENANT_CONFIG_OWNER: bun:bun
       PGREDIS_RUNTIME_INTERNAL_URL: ${HTTP_SCHEME:-http}://data-gateway:9112
@@ -361,11 +365,14 @@ services:
       DATA_GATEWAY_PORT: 9112
       TENANT_CONFIG_DIR: /etc/supabase/tenants
       SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_AUTH_BROKER_URL: http://management-api:9090
       SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
       FERRISKEY_ADMIN_USERNAME: ${FERRISKEY_ADMIN_USERNAME:-supacloud-admin}
       FERRISKEY_ADMIN_PASSWORD: ${FERRISKEY_ADMIN_PASSWORD:-${MASTER_TOKEN}}
       FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
       SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
+      WORKER_SUPERVISOR_URL: http://worker-supervisor:9114
+      REALTIME_UPSTREAM_URL: http://realtime-gateway:4000
       PGREDIS_RUNTIME_INTERNAL_TOKEN: ${PGREDIS_RUNTIME_INTERNAL_TOKEN}
       PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS: ${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
       PGREDIS_RUNTIME_TENANTS_DIR: /etc/supabase/pgredis-tenants
@@ -387,6 +394,89 @@ services:
       retries: 10
     networks:
       - pgredis-database
+      - edge-pgredis
+
+  realtime-gateway:
+    build:
+      context: ../..
+      dockerfile: docker/self-host/data-gateway.Dockerfile
+      target: realtime-gateway
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      REALTIME_PORT: 4000
+      REALTIME_CONTROL_TOKEN: ${REALTIME_CONTROL_TOKEN:-${MASTER_TOKEN}}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-postgres}
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "127.0.0.1:${REALTIME_PORT:-4000}:4000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - edge-pgredis
+
+  opsd:
+    build:
+      context: ../..
+      dockerfile: docker/self-host/management-api.Dockerfile
+    entrypoint: ["/usr/local/bin/supacloud-opsd"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPSD_BIND_HOST: 0.0.0.0
+      OPSD_PORT: 9110
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-postgres}
+      SUPACLOUD_IAM_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/supacloud_iam
+      TENANT_CONFIG_DIR: /etc/supabase/tenants
+      EDGE_FUNCTIONS_DIR: /data/functions
+      SUPACLOUD_INTERNAL_TOKEN: ${MASTER_TOKEN}
+    volumes:
+      - tenant-config:/etc/supabase/tenants
+      - functions-data:/data/functions
+      - frontend-data:/var/supacloud/frontends
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9110/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - edge-pgredis
+
+  worker-supervisor:
+    build:
+      context: ../..
+      dockerfile: docker/self-host/management-api.Dockerfile
+    entrypoint: ["/usr/local/bin/supacloud-worker-supervisor"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WORKER_SUPERVISOR_BIND_HOST: 0.0.0.0
+      WORKER_SUPERVISOR_PORT: 9114
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-postgres}
+      EDGE_FUNCTIONS_DIR: /data/functions
+      TENANT_CONFIG_DIR: /etc/supabase/tenants
+      SUPACLOUD_INTERNAL_TOKEN: ${MASTER_TOKEN}
+    volumes:
+      - tenant-config:/etc/supabase/tenants:ro
+      - functions-data:/data/functions
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9114/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
       - edge-pgredis
 
   edge-gateway:

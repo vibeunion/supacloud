@@ -3,6 +3,7 @@
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { Loader2, Search, ChevronDown, ChevronUp, Save, Eye, EyeOff, PowerOff } from "lucide-svelte";
+  import { t } from "svelte-i18n";
   import {
     parseProviderReceipt,
     parseStudioProviders,
@@ -10,12 +11,17 @@
   } from "$lib/auth-settings";
 
   interface ProviderDefinition {
-    name: string;
+    name?: string;
+    nameKey?: string;
     key: string;
     category: "built_in" | "social" | "china";
     nativeEndpoint?: string;
     abyssAlias?: string;
     protocolBadge?: "Abyss OIDC" | "RFC 8693";
+  }
+
+  function providerLabel(provider: ProviderDefinition): string {
+    return provider.nameKey ? $t(provider.nameKey) : (provider.name ?? provider.key);
   }
 
   const PROVIDERS_DEF: ProviderDefinition[] = [
@@ -39,7 +45,7 @@
     { name: "Spotify", key: "spotify", category: "social" },
     { name: "Zoom", key: "zoom", category: "social" },
     {
-      name: "微信网页 (开放平台)",
+      nameKey: "Providers.name_wechat",
       key: "wechat",
       category: "china",
       nativeEndpoint: "/auth/v1/wechat/open",
@@ -47,14 +53,14 @@
       protocolBadge: "Abyss OIDC",
     },
     {
-      name: "微信小程序",
+      nameKey: "Providers.name_wechat_miniprogram",
       key: "wechat_miniprogram",
       category: "china",
       nativeEndpoint: "/auth/v1/wechat/miniprogram",
       protocolBadge: "RFC 8693",
     },
     {
-      name: "微信公众号",
+      nameKey: "Providers.name_wechat_mp",
       key: "wechat_mp",
       category: "china",
       nativeEndpoint: "/auth/v1/wechat/mp",
@@ -62,35 +68,35 @@
       protocolBadge: "Abyss OIDC",
     },
     {
-      name: "支付宝",
+      nameKey: "Providers.name_alipay",
       key: "alipay",
       category: "china",
       abyssAlias: "alipay",
       protocolBadge: "Abyss OIDC",
     },
     {
-      name: "钉钉",
+      nameKey: "Providers.name_dingtalk",
       key: "dingtalk",
       category: "china",
       abyssAlias: "dingtalk",
       protocolBadge: "Abyss OIDC",
     },
     {
-      name: "企业微信",
+      nameKey: "Providers.name_wecom",
       key: "wecom",
       category: "china",
       abyssAlias: "wecom",
       protocolBadge: "Abyss OIDC",
     },
     {
-      name: "飞书",
+      nameKey: "Providers.name_feishu",
       key: "feishu",
       category: "china",
       abyssAlias: "feishu",
       protocolBadge: "Abyss OIDC",
     },
-    { name: "QQ 登录", key: "qq", category: "china" },
-    { name: "抖音", key: "douyin", category: "china" },
+    { nameKey: "Providers.name_qq", key: "qq", category: "china" },
+    { nameKey: "Providers.name_douyin", key: "douyin", category: "china" },
   ];
 
   const projectRef = $derived(page.params.ref);
@@ -136,7 +142,7 @@
   const filteredProviders = $derived(
     searchQuery.trim()
       ? PROVIDERS_DEF.filter((provider) =>
-          provider.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          providerLabel(provider).toLowerCase().includes(searchQuery.toLowerCase()) ||
           provider.key.toLowerCase().includes(searchQuery.toLowerCase()),
         )
       : PROVIDERS_DEF,
@@ -199,10 +205,10 @@
         draft = { ...draft, client_secret: "" };
         message = receipt.warning
           ? { kind: "warning", text: receipt.warning }
-          : { kind: "success", text: `已保存并启用 ${provider.name}` };
+          : { kind: "success", text: $t("Providers.saved_enabled", { values: { name: providerLabel(provider) } }) };
       }
     } catch {
-      if (projectRef === ref) message = { kind: "error", text: "保存失败，请检查 App ID / App Secret 后重试" };
+      if (projectRef === ref) message = { kind: "error", text: $t("Providers.save_failed") };
     } finally {
       saving = false;
     }
@@ -227,18 +233,18 @@
           [provider.key]: { ...settingsFor(provider.key), enabled: false },
         };
         draft = { ...draft, client_secret: "" };
-        message = { kind: "success", text: `已停用 ${provider.name}` };
+        message = { kind: "success", text: $t("Providers.disabled_success", { values: { name: providerLabel(provider) } }) };
       }
     } catch {
-      if (projectRef === ref) message = { kind: "error", text: "停用失败，请稍后重试" };
+      if (projectRef === ref) message = { kind: "error", text: $t("Providers.disable_failed") };
     } finally {
       saving = false;
     }
   }
 
   function categoryLabel(category: string): string {
-    if (category === "built_in") return "内置";
-    return category === "china" ? "国内" : "社交";
+    if (category === "built_in") return $t("Providers.category_built_in");
+    return category === "china" ? $t("Providers.category_china") : $t("Providers.category_social");
   }
 
   function messageBannerClass(kind: "success" | "warning" | "error"): string {
@@ -250,8 +256,8 @@
 
 <div class="h-full flex flex-col space-y-4">
   <div>
-    <h1 class="text-2xl font-bold">认证提供者</h1>
-    <p class="text-sm text-muted-foreground mt-1">配置 OAuth、FerrisKey Abyss 国内身份联邦与微信小程序 RFC 8693 登录提供者 — 密钥统一采用 enc:v2 信封加密持久化</p>
+    <h1 class="text-2xl font-bold">{$t("Providers.title")}</h1>
+    <p class="text-sm text-muted-foreground mt-1">{$t("Providers.page_description")}</p>
   </div>
 
   {#if message}
@@ -268,7 +274,7 @@
     <Input
       type="text"
       bind:value={searchQuery}
-      placeholder="搜索提供者..."
+      placeholder={$t("Providers.search_placeholder")}
       class="w-full pl-9 pr-3 text-xs" />
   </div>
 
@@ -279,7 +285,7 @@
       </div>
     {:else if loadError}
       <div role="alert" class="flex items-center justify-center py-24 px-6 text-center text-sm text-destructive">
-        提供者配置暂不可用，请稍后重试。
+        {$t("Providers.unavailable")}
       </div>
     {:else}
       <div class="overflow-auto max-h-[70vh] divide-y divide-border/20">
@@ -294,7 +300,7 @@
               class="w-full flex items-center justify-between px-5 py-3.5 hover:bg-muted/10 transition-colors text-left cursor-pointer"
             >
               <div class="flex items-center gap-3 flex-wrap">
-                <span class="font-medium text-sm">{provider.name}</span>
+                <span class="font-medium text-sm">{providerLabel(provider)}</span>
                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-muted text-muted-foreground">{categoryLabel(provider.category)}</span>
                 {#if provider.protocolBadge}
                   <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono {provider.protocolBadge === 'Abyss OIDC' ? 'bg-primary/10 text-primary' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}">
@@ -330,18 +336,18 @@
                 {#if provider.abyssAlias}
                   <div class="rounded-lg border border-border/40 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground space-y-1">
                     <div>
-                      FerrisKey Abyss 标准 OIDC 桥接：<code class="font-mono text-foreground">/auth/v1/bridge/oidc/{provider.abyssAlias}</code>
+                      {$t("Providers.abyss_bridge_label")}: <code class="font-mono text-foreground">/auth/v1/bridge/oidc/{provider.abyssAlias}</code>
                       {#if provider.nativeEndpoint}
-                        （同时保留原生网关端点 <code class="font-mono text-foreground">{provider.nativeEndpoint}</code>）
+                        ({$t("Providers.native_endpoint_kept")} <code class="font-mono text-foreground">{provider.nativeEndpoint}</code>)
                       {/if}
                     </div>
                     <div>
-                      Abyss Federation 回调路径：<code class="font-mono text-foreground">/realms/{projectRef ?? "default"}/broker/{provider.abyssAlias}/endpoint</code>
+                      {$t("Providers.abyss_callback_label")}: <code class="font-mono text-foreground">/realms/{projectRef ?? "default"}/broker/{provider.abyssAlias}/endpoint</code>
                     </div>
                   </div>
                 {:else if provider.nativeEndpoint}
                   <div class="rounded-lg border border-border/40 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
-                    原生网关 RFC 8693 换票端点：<code class="font-mono text-foreground">{provider.nativeEndpoint}</code>（无需部署 Edge Function，由 <code class="font-mono">supacloud-auth-broker</code> 执行 <code class="font-mono">code2Session</code> 并签发 Realm OIDC 令牌）
+                    {$t("Providers.rfc8693_endpoint_prefix")}: <code class="font-mono text-foreground">{provider.nativeEndpoint}</code> — {$t("Providers.rfc8693_endpoint_suffix")}
                   </div>
                 {/if}
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -350,7 +356,7 @@
                     <Input
                       type="text"
                       bind:value={draft.client_id}
-                      placeholder="填写 Client ID / App ID"
+                      placeholder={$t("Providers.client_id_placeholder")}
                       class="w-full mt-1 text-xs font-mono" />
                   </div>
                   <div>
@@ -359,12 +365,12 @@
                       <input
                         type={showSecret ? "text" : "password"}
                         bind:value={draft.client_secret}
-                        placeholder={settings.enabled ? "已加密保存（留空则保持原密钥不变）" : "填写 Client Secret / App Secret"}
+                        placeholder={settings.enabled ? $t("Providers.client_secret_saved_placeholder") : $t("Providers.client_secret_placeholder")}
                         class="w-full px-3 py-2 pr-8 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                       <button
                         type="button"
-                        aria-label="切换密钥可见性"
+                        aria-label={$t("Providers.toggle_secret_visibility")}
                         onclick={() => { showSecret = !showSecret; }}
                         class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                       >
@@ -375,11 +381,11 @@
                 </div>
                 {#if provider.key !== "wechat_miniprogram"}
                   <div>
-                    <span class="text-[10px] font-semibold text-muted-foreground uppercase">回调地址 Redirect URI（可选）</span>
+                    <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Providers.redirect_uri_label")}</span>
                     <Input
                       type="text"
                       bind:value={draft.redirect_uri}
-                      placeholder="留空则默认使用当前项目 /auth/v1 网关回调地址"
+                      placeholder={$t("Providers.redirect_uri_placeholder")}
                       class="w-full mt-1 text-xs font-mono" />
                   </div>
                 {/if}
@@ -392,7 +398,7 @@
                       class="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
                     >
                       <PowerOff size={12} />
-                      停用
+                      {$t("Providers.disable_action")}
                     </button>
                   {/if}
                   <button
@@ -402,7 +408,7 @@
                     class="flex items-center gap-1.5 px-4 py-1.5 text-[10px] font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50"
                   >
                     {#if saving}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
-                    保存并启用
+                    {$t("Providers.save_and_enable")}
                   </button>
                 </div>
               </div>

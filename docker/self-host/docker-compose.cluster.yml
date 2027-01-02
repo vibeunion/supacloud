@@ -41,7 +41,7 @@ services:
     ports:
       - "${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}:${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}"
 
-  edge-runtime:
+  worker-supervisor:
     environment:
       SUPACLOUD_NODE_ID: ${SUPACLOUD_NODE_ID:-node-1}-worker-supervisor
       SUPACLOUD_CLUSTER_MESH_ADDR: 0.0.0.0:${SUPACLOUD_WORKER_MESH_PORT:-9443}

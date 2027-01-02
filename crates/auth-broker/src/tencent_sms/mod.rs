@@ -244,6 +244,7 @@ pub use routes::{
     get_auth_sms, gotrue_hook_error_response, post_auth_sms_tencent_hook, post_auth_sms_test,
     put_auth_sms,
 };
+pub use state::{read_control_secret_plain, write_control_secret};
 pub use webhook::{verify_standard_webhook, TencentSmsWebhookVerifyError};
 
 #[cfg(test)]

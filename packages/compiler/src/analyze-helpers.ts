@@ -652,10 +652,8 @@ export function checkedBranches(meta: ObjectLiteralExpression, ctx: AnalysisCont
   if (!expression) return undefined;
   if (!ts.isArrayLiteralExpression(expression)) {
     ctx.diagnostics.push({
-      severity: "error",
-      code: "invalid-command-branches",
-      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
-      line: lineOf(expression),
+      severity: "error", code: "invalid-command-branches", errorCode: "SC4008", docsUrl: "https://supacloud.dev/errors/SC4008",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName), line: lineOf(expression),
       message: "Command branches must be an explicit object array.",
       suggestion: "Declare each branch as { when, rpc, transaction, audit, idempotency, boundary }.",
     });
@@ -665,10 +663,8 @@ export function checkedBranches(meta: ObjectLiteralExpression, ctx: AnalysisCont
   for (const item of expression.elements) {
     if (!ts.isObjectLiteralExpression(item)) {
       ctx.diagnostics.push({
-        severity: "error",
-        code: "invalid-command-branches",
-        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName),
-        line: lineOf(item),
+        severity: "error", code: "invalid-command-branches", errorCode: "SC4008", docsUrl: "https://supacloud.dev/errors/SC4008",
+        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName), line: lineOf(item),
         message: "Command branches entries must be object literals.",
       });
       continue;
@@ -683,19 +679,15 @@ export function checkedBranches(meta: ObjectLiteralExpression, ctx: AnalysisCont
     const validWhen = when !== undefined && /^(?:[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)*\s*===\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(when);
     if (!when || !validWhen || !rpc?.trim() || !validBoundary) {
       ctx.diagnostics.push({
-        severity: "error",
-        code: "invalid-command-branches",
-        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName),
-        line: lineOf(item),
+        severity: "error", code: "invalid-command-branches", errorCode: "SC4008", docsUrl: "https://supacloud.dev/errors/SC4008",
+        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName), line: lineOf(item),
         message: "Command branches require a restricted equality selector, a non-empty rpc, and a valid boundary.",
         suggestion: "Use when: 'resource === \"value\"' (or body.resource/params.resource/query.resource), plus a named RPC adapter.",
       });
       continue;
     }
     branches.push({
-      when,
-      rpc,
-      transaction,
+      when, rpc, transaction,
       ...(audit === undefined ? {} : { audit }),
       idempotency,
       ...(boundary === undefined ? {} : { boundary }),
@@ -704,10 +696,8 @@ export function checkedBranches(meta: ObjectLiteralExpression, ctx: AnalysisCont
   if (branches.length === 0) return [];
   if (new Set(branches.map((branch) => branch.when)).size !== branches.length) {
     ctx.diagnostics.push({
-      severity: "error",
-      code: "duplicate-command-branch",
-      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
-      line: lineOf(expression),
+      severity: "error", code: "duplicate-command-branch", errorCode: "SC4008", docsUrl: "https://supacloud.dev/errors/SC4008",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName), line: lineOf(expression),
       message: "Command branches must use distinct selectors.",
       suggestion: "Make each branch selector mutually distinct.",
     });
@@ -721,10 +711,8 @@ export function checkedBranchesFallback(meta: ObjectLiteralExpression, ctx: Anal
   const value = stringLiteralProp(meta, "branchesFallback");
   if (value === "reject" || value === "command") return value;
   ctx.diagnostics.push({
-    severity: "error",
-    code: "invalid-command-branches-fallback",
-    file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
-    line: lineOf(expression),
+    severity: "error", code: "invalid-command-branches-fallback", errorCode: "SC4009", docsUrl: "https://supacloud.dev/errors/SC4009",
+    file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName), line: lineOf(expression),
     message: "Command branchesFallback must be 'reject' or 'command'.",
     suggestion: "Use branchesFallback: 'command' only when the command handler owns the unmatched-input boundary.",
   });
@@ -1830,8 +1818,8 @@ export function parseSkipAspects(
     ctx.diagnostics.push({
       severity: "error",
       code: "invalid-skip-aspect",
-      errorCode: "SC4031",
-      docsUrl: "https://supacloud.dev/errors/SC4031",
+      errorCode: "SC4059",
+      docsUrl: "https://supacloud.dev/errors/SC4059",
       file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
       line: lineOf(expression),
       message: `${owner} 的 skipAspects 必须是静态数组字面量，每项必须包含字面量 name 和非空 reason`,
@@ -1846,8 +1834,8 @@ export function parseSkipAspects(
       ctx.diagnostics.push({
         severity: "error",
         code: "invalid-skip-aspect",
-        errorCode: "SC4031",
-        docsUrl: "https://supacloud.dev/errors/SC4031",
+        errorCode: "SC4059",
+        docsUrl: "https://supacloud.dev/errors/SC4059",
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
         message: `${owner} 的 skipAspects 只能包含静态对象字面量 { name, reason }`,
@@ -1861,8 +1849,8 @@ export function parseSkipAspects(
       ctx.diagnostics.push({
         severity: "error",
         code: "invalid-skip-aspect",
-        errorCode: "SC4031",
-        docsUrl: "https://supacloud.dev/errors/SC4031",
+        errorCode: "SC4059",
+        docsUrl: "https://supacloud.dev/errors/SC4059",
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
         message: `${owner} 的 skipAspects 条目必须提供非空字面量 name 和 reason（禁止无理由跳过默认切面）`,

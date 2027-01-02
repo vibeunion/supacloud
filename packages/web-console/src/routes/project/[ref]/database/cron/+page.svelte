@@ -62,10 +62,10 @@
       });
       const extensionData = await extensionRes.json();
       if (!extensionRes.ok || extensionData.error) {
-        return { jobs: [] as CronJob[], runs: [] as CronRun[], unavailable: String(extensionData.message || extensionData.error || "pg_cron 状态不可用") };
+        return { jobs: [] as CronJob[], runs: [] as CronRun[], unavailable: String(extensionData.message || extensionData.error || $t("CronJobs.status_unavailable")) };
       }
       if (!extensionData.rows?.[0]?.installed) {
-        return { jobs: [] as CronJob[], runs: [] as CronRun[], unavailable: "pg_cron 未安装" };
+        return { jobs: [] as CronJob[], runs: [] as CronRun[], unavailable: $t("CronJobs.not_installed") };
       }
 
       const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
@@ -136,13 +136,13 @@
       queryClient.invalidateQueries({ queryKey: ["database_cron", projectRef] });
     },
     onError: (err: unknown) => {
-      actionError = (err instanceof Error ? err.message : String(err)) || "创建任务失败";
+      actionError = (err instanceof Error ? err.message : String(err)) || $t("CronJobs.create_failed");
     },
   }));
 
   function createJob() {
     if (!newName || !newSchedule || !newCommand) {
-      actionError = "请完整填写所有必填字段";
+      actionError = $t("CronJobs.required_fields");
       return;
     }
     actionError = null;
@@ -165,12 +165,12 @@
       queryClient.invalidateQueries({ queryKey: ["database_cron", projectRef] });
     },
     onError: (err: unknown) => {
-      alert("取消排程失败: " + (err instanceof Error ? err.message : String(err)));
+      alert($t("CronJobs.unschedule_failed", { values: { message: err instanceof Error ? err.message : String(err) } }));
     },
   }));
 
   function deleteJob(jobId: number, jobName: string) {
-    if (!confirm(`确定取消任务 "${jobName}" (#${jobId}) 的排程吗？`)) return;
+    if (!confirm($t("CronJobs.unschedule_confirm", { values: { name: jobName, id: jobId } }))) return;
     deleteJobMutation.mutate(jobId);
   }
 
@@ -193,7 +193,7 @@
       size="icon-sm"
       type="button"
       onclick={() => deleteJob(Number(record.jobid), String(record.jobname ?? ""))}
-      title="取消排程"
+      title={$t("CronJobs.unschedule")}
     >
       <Trash2 size={13} class="text-destructive" />
     </Button>
@@ -202,7 +202,7 @@
 {#snippet cronEmpty()}
     <div class="flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground">
       <CalendarClock size={40} class="opacity-25" />
-      <p class="text-sm">{unavailableMsg || "暂无定时任务"}</p>
+      <p class="text-sm">{unavailableMsg || $t("CronJobs.empty")}</p>
     </div>
   {/snippet}
 
@@ -223,10 +223,10 @@
   stateDescription={error ?? undefined}
 >
   {#snippet actions()}
-    <StatusBadge status="info" label={`${jobs.length} 个任务`} />
+    <StatusBadge status="info" label={$t("CronJobs.job_count", { values: { count: jobs.length } })} />
     <Button type="button" size="sm" onclick={() => { showAdd = !showAdd; }} disabled={Boolean(unavailableMsg)}>
       {#if showAdd}<X size={14} />{:else}<Plus size={14} />{/if}
-      {showAdd ? "取消" : "新建任务"}
+      {showAdd ? $t("Common.cancel") : $t("CronJobs.new_job")}
     </Button>
   {/snippet}
 
@@ -235,7 +235,7 @@
   {/if}
 
   {#if showAdd}
-    <DataPanel title="新建 Cron 任务 (pg_cron)">
+    <DataPanel title={$t("CronJobs.create_panel_title")}>
       {#if actionError}
         <div class="mb-3">
           <FeedbackNotice tone="danger" message={actionError} />
@@ -244,7 +244,7 @@
       <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={createJob}>
         <ProFormText
           name="jobname"
-          label="任务名称 (需唯一)"
+          label={$t("CronJobs.name_unique_label")}
           bind:value={newName}
           placeholder="nightly_vacuum"
           required={true}
@@ -252,7 +252,7 @@
         />
         <ProFormText
           name="schedule"
-          label="Cron 表达式"
+          label={$t("CronJobs.cron_expression_label")}
           bind:value={newSchedule}
           placeholder="* * * * *"
           required={true}
@@ -260,7 +260,7 @@
         />
         <ProFormTextArea
           name="command"
-          label="执行命令 (SQL)"
+          label={$t("CronJobs.command_sql_label")}
           bind:value={newCommand}
           placeholder="VACUUM ANALYZE;"
           rows={3}
@@ -268,10 +268,10 @@
           colProps={{ span: 24 }}
         />
         <div class="col-span-full flex justify-end gap-2 pt-2">
-          <Button variant="outline" type="button" size="sm" onclick={() => { showAdd = false; }}>取消</Button>
+          <Button variant="outline" type="button" size="sm" onclick={() => { showAdd = false; }}>{$t("Common.cancel")}</Button>
           <Button type="submit" size="sm" disabled={createJobMutation.isPending || !newName || !newCommand}>
             {#if createJobMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if}
-            确认排程
+            {$t("CronJobs.confirm_schedule")}
           </Button>
         </div>
       </ProForm>

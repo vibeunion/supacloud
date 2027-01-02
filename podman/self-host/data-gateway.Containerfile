@@ -9,10 +9,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY crates ./crates
 
+FROM builder AS realtime-builder
+RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
+      -p supacloud-realtime-gateway --bin supacloud-realtime-gateway
+
+FROM builder AS gateway-builder
 RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
       -p supacloud-data-gateway --bin supacloud-data-gateway
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -23,7 +28,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /etc/supabase/pgredis-tenants \
     && chown bun:bun /etc/supabase/pgredis-tenants
 
-COPY --from=builder --chmod=0755 /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway
+FROM runtime AS realtime-gateway
+COPY --from=realtime-builder --chmod=0755 /app/crates/target/release/supacloud-realtime-gateway /usr/local/bin/supacloud-realtime-gateway
+USER bun
+EXPOSE 4000
+CMD ["/usr/local/bin/supacloud-realtime-gateway"]
+
+FROM runtime AS gateway
+COPY --from=gateway-builder --chmod=0755 /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway
 
 ENV DATA_GATEWAY_BIND_HOST=0.0.0.0 \
     DATA_GATEWAY_PORT=9112 \

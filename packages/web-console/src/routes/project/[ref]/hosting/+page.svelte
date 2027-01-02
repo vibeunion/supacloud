@@ -76,10 +76,10 @@
     try {
       await runHostingMutation(current.ref, id, { operation }, { signal: current.controller.signal });
       if (!isCurrent(current)) return;
-      actionMsg = operation === "redeploy" ? "✅ 重新部署已完成" : "✅ 部署已删除";
+      actionMsg = operation === "redeploy" ? $t("Hosting.redeploy_done") : $t("Hosting.delete_done");
       void loadDeployments();
     } catch (error) {
-      if (isCurrent(current)) actionMsg = `❌ ${error instanceof Error ? error.message : "操作无法确认"}`;
+      if (isCurrent(current)) actionMsg = $t("Hosting.action_unconfirmed", { values: { message: error instanceof Error ? error.message : $t("Hosting.unknown_error") } });
     } finally {
       if (isCurrent(current)) {
         const remaining = new Map(pending);
@@ -91,7 +91,7 @@
 
   function deleteDeployment(id: string) {
     if (pending.has(id)) return;
-    if (!confirm("确定要删除此部署吗？这将停止服务并删除所有相关文件。")) return;
+    if (!confirm($t("Hosting.delete_confirm"))) return;
     void mutateDeployment(id, "delete_deployment");
   }
 
@@ -104,7 +104,7 @@
 
   function getFrameworkLabel(fw: string): string {
     const map: Record<string, string> = {
-      static: "静态站点", react: "React", vue: "Vue", svelte: "Svelte",
+      static: $t("Hosting.fw_static"), react: "React", vue: "Vue", svelte: "Svelte",
       nextjs: "Next.js", nuxt: "Nuxt", sveltekit: "SvelteKit", "sveltekit-static": "SvelteKit Static", astro: "Astro", remix: "Remix"
     };
     return map[fw] || fw;
@@ -114,16 +114,16 @@
     if (!dateStr) return "—";
     const diff = Date.now() - new Date(dateStr).getTime();
     const mins = Math.floor(diff / 60000);
-    if (mins < 60) return `${mins} 分钟前`;
+    if (mins < 60) return $t("Hosting.minutes_ago", { values: { count: mins } });
     const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours} 小时前`;
-    return `${Math.floor(hours / 24)} 天前`;
+    if (hours < 24) return $t("Hosting.hours_ago", { values: { count: hours } });
+    return $t("Hosting.days_ago", { values: { count: Math.floor(hours / 24) } });
   }
 </script>
 
 <div class="space-y-4">
   <div class="flex items-center justify-between">
-    <h2 class="text-xl font-bold">站点列表</h2>
+    <h2 class="text-xl font-bold">{$t("Hosting.site_list_title")}</h2>
     <div class="flex items-center gap-2">
       <button onclick={() => loadDeployments()} disabled={loading || !isHostingId(projectRef)} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50">
         <RefreshCw size={12} /> {$t("Hosting.refresh")}
@@ -137,7 +137,7 @@
   </div>
 
   {#if actionMsg}
-    <div class="rounded-lg border px-4 py-3 text-xs font-medium {actionMsg.startsWith('✅') ? 'bg-green-500/10 border-green-500/20 text-green-700' : 'bg-red-500/10 border-red-500/20 text-red-700'}">
+    <div class="rounded-lg border px-4 py-3 text-xs font-medium {actionMsg === $t('Hosting.redeploy_done') || actionMsg === $t('Hosting.delete_done') ? 'bg-green-500/10 border-green-500/20 text-green-700' : 'bg-red-500/10 border-red-500/20 text-red-700'}">
       {actionMsg}
     </div>
   {/if}
@@ -147,7 +147,7 @@
       <Loader2 size={24} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if loadError}
-    <div role="alert" class="border-l-2 border-red-500 px-4 py-3 text-sm text-red-600">无法加载部署列表</div>
+    <div role="alert" class="border-l-2 border-red-500 px-4 py-3 text-sm text-red-600">{$t("Hosting.load_list_failed")}</div>
   {:else if deployments.length === 0}
     <div class="rounded-xl border bg-card p-12 text-center">
       <Globe size={48} class="mx-auto text-muted-foreground/30 mb-4" />
@@ -198,25 +198,25 @@
             {/if}
 
             <div class="flex items-center gap-3 text-[10px] text-muted-foreground mt-3">
-              <span class="flex items-center gap-1"><Clock size={10} /> {dep.last_deployed_at ? timeAgo(dep.last_deployed_at) : '未部署'}</span>
+              <span class="flex items-center gap-1"><Clock size={10} /> {dep.last_deployed_at ? timeAgo(dep.last_deployed_at) : $t("Hosting.not_deployed")}</span>
             </div>
           </div>
 
           <div class="border-t px-4 py-2.5 bg-muted/10 flex items-center justify-between">
             <div class="flex items-center gap-1">
               <button onclick={() => goto(`/project/${projectRef}/hosting/${dep.id}`)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md hover:bg-muted/50 transition-colors">
-                <Settings size={10} class="inline mr-1" />设置
+                <Settings size={10} class="inline mr-1" />{$t("Hosting.settings")}
               </button>
               <button onclick={() => goto(`/project/${projectRef}/hosting/${dep.id}/records`)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md hover:bg-muted/50 transition-colors">
-                📋 记录
+                {$t("Hosting.records")}
               </button>
             </div>
             <div class="flex items-center gap-1">
               <button onclick={() => mutateDeployment(dep.id, "redeploy")} disabled={pending.has(dep.id)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md text-primary hover:bg-primary/10 transition-colors disabled:opacity-50">
-                ↻ 重新部署
+                ↻ {$t("Hosting.redeploy")}
               </button>
               <button onclick={() => deleteDeployment(dep.id)} disabled={pending.has(dep.id)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md text-red-500 hover:bg-red-500/10 transition-colors disabled:opacity-50">
-                {#if pending.get(dep.id) === "delete_deployment"}<Loader2 size={10} class="animate-spin inline" />{/if} 删除
+                {#if pending.get(dep.id) === "delete_deployment"}<Loader2 size={10} class="animate-spin inline" />{/if} {$t("Hosting.delete")}
               </button>
             </div>
           </div>

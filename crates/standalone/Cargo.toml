@@ -24,6 +24,7 @@ supacloud-db-governance.workspace = true
 supacloud-image-core = { workspace = true, features = ["pdf", "icc", "c2pa"] }
 supacloud-ai-gateway.workspace = true
 supacloud-data-gateway.workspace = true
+supacloud-auth-broker.workspace = true
 rumqttc.workspace = true
 p256.workspace = true
 flate2.workspace = true

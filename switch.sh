@@ -118,7 +118,10 @@ show_status() {
     echo ""
 
     echo "S3 Storage:"
-    if systemctl is-active --quiet garage 2>/dev/null; then
+    if systemctl is-active --quiet juicefs-s3 2>/dev/null; then
+        echo -e "  Current: ${GREEN}JuiceFS S3 Gateway${NC}"
+        echo "  Port: 9000"
+    elif systemctl is-active --quiet garage 2>/dev/null; then
         echo -e "  Current: ${GREEN}Garage${NC}"
         echo "  Port: 9000"
     elif systemctl is-active --quiet rustfs 2>/dev/null; then
@@ -132,16 +135,20 @@ show_status() {
     echo ""
 
     echo "Service Containers:"
-    local crt="podman"
-    command -v podman &>/dev/null || crt="docker"
     local rt_status im_status
-    rt_status=$($crt ps -a --filter "name=supabase-realtime" --format "{{.Status}}" 2>/dev/null || echo "Not deployed")
+    if systemctl is-active --quiet supacloud-realtime-gateway 2>/dev/null; then
+        rt_status="active (rust native :4000)"
+    else
+        local crt="podman"
+        command -v podman &>/dev/null || crt="docker"
+        rt_status=$($crt ps -a --filter "name=supabase-realtime" --format "{{.Status}}" 2>/dev/null || echo "inactive")
+    fi
     if systemctl is-active --quiet supacloud-image 2>/dev/null; then
         im_status="active (napi-rs)"
     else
         im_status="inactive"
     fi
-    echo "  Realtime:  ${rt_status:-Not deployed}"
+    echo "  Realtime:  ${rt_status:-inactive}"
     echo "  Image Service: ${im_status}"
     echo ""
 
@@ -187,6 +194,9 @@ switch_storage() {
     local storage_type=$1
 
     case "$storage_type" in
+        juicefs)
+            switch_to_juicefs
+            ;;
         minio)
             switch_to_minio
             ;;
@@ -201,7 +211,7 @@ switch_storage() {
             ;;
         *)
             log_error "Unknown storage type: $storage_type"
-            log_info "Supported types: minio, garage, rustfs, external"
+            log_info "Supported types: juicefs, minio, garage, rustfs, external"
             exit 1
             ;;
     esac
@@ -332,19 +342,35 @@ update_supabase_s3_config() {
     local endpoint=$2
     local region=$3
 
-    SUPABASE_ENV=~/pigsty/app/supabase/.env
+    local updated_any=false
+    for env_file in "$HOME/pigsty/app/supabase/.env" "/etc/supabase/management-api.env"; do
+        if [[ -f "$env_file" ]]; then
+            log_info "Updating S3 configuration in ${env_file}..."
+            if grep -q '^S3_STORAGE_TYPE=' "$env_file"; then
+                sed -i "s|^S3_STORAGE_TYPE=.*|S3_STORAGE_TYPE=${type}|g" "$env_file"
+            else
+                echo "S3_STORAGE_TYPE=${type}" >> "$env_file"
+            fi
+            if grep -q '^S3_ENDPOINT=' "$env_file"; then
+                sed -i "s|^S3_ENDPOINT=.*|S3_ENDPOINT=${endpoint}|g" "$env_file"
+            else
+                echo "S3_ENDPOINT=${endpoint}" >> "$env_file"
+            fi
+            if grep -q '^S3_REGION=' "$env_file"; then
+                sed -i "s|^S3_REGION=.*|S3_REGION=${region}|g" "$env_file"
+            else
+                echo "S3_REGION=${region}" >> "$env_file"
+            fi
+            updated_any=true
+        fi
+    done
 
-    if [[ -f "$SUPABASE_ENV" ]]; then
-        log_info "Updating Supabase S3 configuration..."
-
-        sed -i "s|S3_ENDPOINT=.*|S3_ENDPOINT=${endpoint}|g" "$SUPABASE_ENV"
-        sed -i "s|S3_REGION=.*|S3_REGION=${region}|g" "$SUPABASE_ENV"
-
+    if [[ "$updated_any" == "true" ]]; then
         systemctl restart supacloud.service 2>/dev/null || true
-
-        log_info "SupaCloud Management API restarted with new S3 config"
+        systemctl restart supacloud-data-gateway.service 2>/dev/null || true
+        log_info "SupaCloud services restarted with new S3 config (${type})"
     else
-        log_warn "Supabase configuration file not found: $SUPABASE_ENV"
+        log_warn "No SupaCloud environment file found to update S3 config"
     fi
 }
 

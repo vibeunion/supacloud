@@ -21,14 +21,32 @@ pub trait SecretResolver: Send + Sync {
     }
 }
 
+type SecretFallbackLoader = Arc<dyn Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync>;
+
 /// Default platform secret resolver backed by `supacloud-runtime-core::security`
 /// (`enc:v2:` KMS envelopes with key-rotation support; retired `enc:v1:` fails closed)
-/// plus `env:` and in-memory secret map support.
-#[derive(Debug, Clone, Default)]
+/// plus `env:`, in-memory secret map, and optional TTL-cached fallback loader support.
+#[derive(Clone, Default)]
 pub struct DefaultSecretResolver {
     encryption_key: Option<String>,
     previous_encryption_key: Option<String>,
     static_secrets: BTreeMap<String, String>,
+    dynamic_cache: Arc<parking_lot::RwLock<BTreeMap<String, (String, std::time::Instant)>>>,
+    fallback_loader: Option<SecretFallbackLoader>,
+}
+
+impl std::fmt::Debug for DefaultSecretResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultSecretResolver")
+            .field("has_encryption_key", &self.encryption_key.is_some())
+            .field(
+                "has_previous_encryption_key",
+                &self.previous_encryption_key.is_some(),
+            )
+            .field("static_secrets_len", &self.static_secrets.len())
+            .field("has_fallback_loader", &self.fallback_loader.is_some())
+            .finish()
+    }
 }
 
 impl DefaultSecretResolver {
@@ -42,6 +60,8 @@ impl DefaultSecretResolver {
             encryption_key,
             previous_encryption_key,
             static_secrets: BTreeMap::new(),
+            dynamic_cache: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
+            fallback_loader: None,
         }
     }
 
@@ -63,6 +83,14 @@ impl DefaultSecretResolver {
 
     pub fn with_secret(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.static_secrets.insert(name.into(), value.into());
+        self
+    }
+
+    pub fn with_fallback_loader<F>(mut self, loader: F) -> Self
+    where
+        F: Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync + 'static,
+    {
+        self.fallback_loader = Some(Arc::new(loader));
         self
     }
 
@@ -94,6 +122,28 @@ impl SecretResolver for DefaultSecretResolver {
                 .or_else(|| self.static_secrets.get(name))
             {
                 return Ok(val.clone());
+            }
+            let ttl = std::time::Duration::from_secs(30);
+            if let Some((cached, at)) = self.dynamic_cache.read().get(&scoped) {
+                if at.elapsed() < ttl {
+                    return if is_encrypted_secret(cached) {
+                        self.resolve(project_ref, cached)
+                    } else {
+                        Ok(cached.clone())
+                    };
+                }
+            }
+            if let Some(ref loader) = self.fallback_loader {
+                if let Some(loaded) = loader(project_ref, name)? {
+                    self.dynamic_cache
+                        .write()
+                        .insert(scoped, (loaded.clone(), std::time::Instant::now()));
+                    return if is_encrypted_secret(&loaded) {
+                        self.resolve(project_ref, &loaded)
+                    } else {
+                        Ok(loaded)
+                    };
+                }
             }
             return Err(format!(
                 "secret reference '{name}' not found for project '{project_ref}'"
@@ -424,5 +474,35 @@ mod tests {
             .resolve("proj-a", "secret:openai_key")
             .expect("secret ref");
         assert_eq!(from_ref, "sk-from-vault");
+    }
+
+    #[test]
+    fn default_secret_resolver_fallback_loader_decrypts_v2_and_caches() {
+        let active_key = "0123456789abcdef0123456789abcdef";
+        let encrypted =
+            encrypt_secret_envelope_v2("sk-from-db-encrypted", active_key, None).expect("encrypt");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let resolver = DefaultSecretResolver::default()
+            .with_encryption_key(active_key)
+            .with_fallback_loader(move |proj, name| {
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if proj == "proj-b" && name == "db_openai" {
+                    Ok(Some(encrypted.clone()))
+                } else {
+                    Ok(None)
+                }
+            });
+
+        assert_eq!(
+            resolver.resolve("proj-b", "secret:db_openai").unwrap(),
+            "sk-from-db-encrypted"
+        );
+        assert_eq!(
+            resolver.resolve("proj-b", "secret:db_openai").unwrap(),
+            "sk-from-db-encrypted"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(resolver.resolve("proj-b", "secret:missing").is_err());
     }
 }

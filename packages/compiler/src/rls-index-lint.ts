@@ -95,15 +95,15 @@ export interface LintRlsIndexesInput {
 
 export const SPLINTER_DIAGNOSTIC_CODES = Object.freeze({
   "database-unindexed-foreign-key": {
-    code: "SC4234",
+    code: "SC4238",
     splinterRule: "0001_unindexed_foreign_keys",
   },
   "database-rls-auth-initplan": {
-    code: "SC4235",
+    code: "SC4239",
     splinterRule: "0003_auth_rls_initplan",
   },
   "database-rls-multiple-permissive-policies": {
-    code: "SC4236",
+    code: "SC4259",
     splinterRule: "0006_multiple_permissive_policies",
   },
   "database-rls-policy-always-true": {
@@ -269,7 +269,7 @@ export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
       diagnostics.push({
         severity: "warn",
         code: "database-rls-missing-index",
-        errorCode: "SC4101",
+        errorCode: "SC4109",
         ...(input.file ? { file: input.file } : {}),
         message: `RLS policy "${policyLabel}" on ${schema}.${table} filters by "${column}", which has no leading B-tree index.`,
         suggestion: `Add an index on ${schema}.${table}(${column}) to avoid sequential scans under RLS: ${fixSql}`,
@@ -320,9 +320,9 @@ function indexCoversForeignKeyPrefix(
 
 /**
  * Static compile-time implementation of the 4 core `supabase/splinter` database performance & security rules:
- * - `0001_unindexed_foreign_keys` (`SC4234`)
- * - `0003_auth_rls_initplan` (`SC4235`)
- * - `0006_multiple_permissive_policies` (`SC4236`)
+ * - `0001_unindexed_foreign_keys` (`SC4238`)
+ * - `0003_auth_rls_initplan` (`SC4239`)
+ * - `0006_multiple_permissive_policies` (`SC4259`)
  * - `0024_rls_policy_always_true` (`SC4237`)
  */
 export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
@@ -424,7 +424,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
 
   const diagnostics: Diagnostic[] = [];
 
-  // Rule 1: 0001_unindexed_foreign_keys (SC4234)
+  // Rule 1: 0001_unindexed_foreign_keys (SC4238)
   const seenFkKeys = new Set<string>();
   for (const fk of allForeignKeys) {
     if (fk.columns.length === 0) continue;
@@ -466,7 +466,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     }
   }
 
-  // Rule 2: 0003_auth_rls_initplan (SC4235)
+  // Rule 2: 0003_auth_rls_initplan (SC4239)
   for (const policy of dedupedPolicies) {
     const schema = policy.schema ?? "public";
     const table = policy.table;
@@ -494,7 +494,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     }
   }
 
-  // Rule 3: 0006_multiple_permissive_policies (SC4236)
+  // Rule 3: 0006_multiple_permissive_policies (SC4259)
   const permissivePoliciesByTable = new Map<string, RlsIndexLintPolicyInput[]>();
   for (const policy of dedupedPolicies) {
     if (policy.permissive === false) continue;

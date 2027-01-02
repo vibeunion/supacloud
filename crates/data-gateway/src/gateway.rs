@@ -166,6 +166,113 @@ fn overlay_tenant_env_opaque_keys(
             }
         }
     }
+    if let Some(raw_ai) = env.get("SUPACLOUD_AI_GATEWAY_CONFIG") {
+        if let Ok(parsed) = serde_json::from_str::<Value>(raw_ai) {
+            let incoming_rev = parsed.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            let existing_rev = projection
+                .ai_gateway_config
+                .as_ref()
+                .and_then(|v| v.get("revision"))
+                .and_then(Value::as_u64);
+            if existing_rev.is_none_or(|cur| incoming_rev >= cur) {
+                projection.ai_gateway_config = Some(parsed);
+            }
+        }
+    }
+}
+
+pub(crate) fn sanitize_usage_token(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '@' | '/' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(200)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+pub(crate) async fn load_project_capacity_budget(
+    pool: &deadpool_postgres::Pool,
+    project_ref: &str,
+) -> Option<Value> {
+    let client = pool.get().await.ok()?;
+    let row = client
+        .query_opt(
+            "SELECT budget FROM public.tenant_capacity_policies WHERE project_ref = $1 LIMIT 1",
+            &[&project_ref],
+        )
+        .await
+        .ok()??;
+    row.try_get::<_, Value>(0).ok()
+}
+
+pub(crate) async fn query_usage_dimension_total(
+    pool: &deadpool_postgres::Pool,
+    project_ref: &str,
+    dimension: &str,
+) -> i64 {
+    let Ok(client) = pool.get().await else {
+        return 0;
+    };
+    client
+        .query_one(
+            "SELECT COALESCE(SUM(quantity), 0)::bigint FROM public.usage_counters
+             WHERE project_ref = $1 AND dimension = $2",
+            &[&project_ref, &dimension],
+        )
+        .await
+        .map(|r| r.get::<_, i64>(0))
+        .unwrap_or(0)
+}
+
+pub(crate) async fn record_project_usage_receipt(
+    pool: &deadpool_postgres::Pool,
+    project_ref: &str,
+    dimension: &str,
+    unit: &str,
+    quantity: i64,
+    observation_id: &str,
+    subject: Option<&str>,
+) {
+    if quantity <= 0 {
+        return;
+    }
+    use sha2::{Digest, Sha256};
+    let obs = sanitize_usage_token(observation_id);
+    let subj = subject.map(sanitize_usage_token);
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{project_ref}:{dimension}:{obs}").as_bytes());
+    let receipt_id = hex::encode(hasher.finalize());
+    let Ok(client) = pool.get().await else {
+        return;
+    };
+    let _ = client
+        .execute(
+            "WITH ins AS (
+               INSERT INTO public.usage_receipts
+                 (receipt_id, project_ref, dimension, unit, quantity, observed_at, observation_id, subject)
+               VALUES ($1, $2, $3, $4, $5, NOW(), $6, $7)
+               ON CONFLICT (project_ref, observation_id) DO NOTHING
+               RETURNING project_ref, dimension, unit, quantity, date_trunc('hour', observed_at) AS win
+             )
+             INSERT INTO public.usage_counters (project_ref, dimension, unit, window_start, quantity, receipt_count)
+             SELECT project_ref, dimension, unit, win, quantity, 1 FROM ins
+             ON CONFLICT (project_ref, dimension, window_start)
+             DO UPDATE SET
+               quantity = public.usage_counters.quantity + EXCLUDED.quantity,
+               receipt_count = public.usage_counters.receipt_count + 1",
+            &[&receipt_id, &project_ref, &dimension, &unit, &quantity, &obs, &subj],
+        )
+        .await;
 }
 
 impl IndexedSnapshot {
@@ -301,13 +408,14 @@ impl SnapshotRegistry {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "signed data-plane-snapshot.json not found on disk".to_owned())?;
         let gen = loaded.generation;
-        if let Some(registry) = self.ai_gateway_registry.as_ref() {
-            sync_ai_gateway_from_snapshot(&loaded, registry);
-        }
-        self.active.store(Arc::new(IndexedSnapshot::from_snapshot(
+        let indexed = Arc::new(IndexedSnapshot::from_snapshot(
             loaded,
             self.tenants_dir.as_deref(),
-        )));
+        ));
+        if let Some(registry) = self.ai_gateway_registry.as_ref() {
+            sync_ai_gateway_from_snapshot(&indexed.raw, registry);
+        }
+        self.active.store(indexed);
         Ok(gen)
     }
 

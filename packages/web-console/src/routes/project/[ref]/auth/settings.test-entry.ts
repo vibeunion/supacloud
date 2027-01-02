@@ -40,11 +40,11 @@ function button(label: string): HTMLButtonElement {
 }
 
 async function openGithub(): Promise<void> {
-  await eventually(() => assert.ok(document.querySelector('input[placeholder="搜索提供者..."]')));
-  edit(field("搜索提供者..."), "GitHub");
+  await eventually(() => assert.ok(document.querySelector('input[placeholder="Providers.search_placeholder"]')));
+  edit(field("Providers.search_placeholder"), "GitHub");
   await eventually(() => assert.equal(document.querySelectorAll('[role="button"]').length, 1));
   element('[role="button"]', HTMLElement).click();
-  await eventually(() => assert.ok(document.querySelector('input[placeholder="填写 Client ID / App ID"]')));
+  await eventually(() => assert.ok(document.querySelector('input[placeholder="Providers.client_id_placeholder"]')));
 }
 
 async function providers(): Promise<void> {
@@ -68,29 +68,29 @@ async function providers(): Promise<void> {
   const component = mount(Harness, { target, props: { view: "providers" } });
   try {
     await openGithub();
-    assert.equal(field("填写 Client ID / App ID").value, "client-a");
-    edit(field("已加密保存（留空则保持原密钥不变）"), "secret-a");
-    button("保存并启用").click();
+    assert.equal(field("Providers.client_id_placeholder").value, "client-a");
+    edit(field("Providers.client_secret_saved_placeholder"), "secret-a");
+    button("Providers.save_and_enable").click();
     await eventually(() => assert.equal(requests.length, 1));
-    edit(field("填写 Client ID / App ID"), "edited-after-send");
+    edit(field("Providers.client_id_placeholder"), "edited-after-send");
     assert.deepEqual(requests[0], {
       url: "/v1/projects/a/auth/providers/github", method: "POST",
       body: { client_id: "client-a", client_secret: "secret-a" },
     });
     page.params.ref = "b";
-    await eventually(() => assert.equal(document.querySelector('input[placeholder="填写 Client ID / App ID"]'), null));
+    await eventually(() => assert.equal(document.querySelector('input[placeholder="Providers.client_id_placeholder"]'), null));
     element('[role="button"]', HTMLElement).click();
-    await eventually(() => assert.equal(field("填写 Client ID / App ID").value, "client-b"));
-    assert.equal(field("已加密保存（留空则保持原密钥不变）").value, "");
+    await eventually(() => assert.equal(field("Providers.client_id_placeholder").value, "client-b"));
+    assert.equal(field("Providers.client_secret_saved_placeholder").value, "");
     pending.resolve(Response.json({ id: "github", enabled: true }));
-    await eventually(() => assert.equal(button("保存并启用").disabled, false));
-    assert.equal(document.body.textContent?.includes("配置已保存"), false);
-    assert.equal(field("已加密保存（留空则保持原密钥不变）").value, "");
+    await eventually(() => assert.equal(button("Providers.save_and_enable").disabled, false));
+    assert.equal(document.body.textContent?.includes("Providers.saved_enabled"), false);
+    assert.equal(field("Providers.client_secret_saved_placeholder").value, "");
     warning = true;
-    edit(field("已加密保存（留空则保持原密钥不变）"), "secret-b");
-    button("保存并启用").click();
+    edit(field("Providers.client_secret_saved_placeholder"), "secret-b");
+    button("Providers.save_and_enable").click();
     await eventually(() => assert.ok(document.body.textContent?.includes("fixture-runtime-offline")));
-    await eventually(() => assert.equal(field("已加密保存（留空则保持原密钥不变）").value, ""));
+    await eventually(() => assert.equal(field("Providers.client_secret_saved_placeholder").value, ""));
     assert.equal(requests.length, 2);
     malformed = true;
     page.params.ref = "invalid";
@@ -165,7 +165,7 @@ async function templates(): Promise<void> {
   const component = mount(Harness, { target, props: { view: "templates" } });
   const expand = async () => {
     await eventually(() => {
-      const header = [...target.querySelectorAll("button")].find((item) => item.textContent?.includes("确认邮箱"));
+      const header = [...target.querySelectorAll("button")].find((item) => item.textContent?.includes("AuthTemplates.confirmation_name"));
       assert.ok(header);
       header.click();
     });
@@ -174,7 +174,7 @@ async function templates(): Promise<void> {
   try {
     await expand();
     edit(field("Email subject line"), "submitted-subject-a");
-    button("保存全部").click();
+    button("AuthTemplates.save_all").click();
     await eventually(() => assert.equal(requests.length, 1));
     edit(field("Email subject line"), "edited-after-send");
     assert.equal(submitted.confirmation?.subject, "submitted-subject-a");
@@ -184,21 +184,21 @@ async function templates(): Promise<void> {
     await expand();
     assert.equal(field("Email subject line").value, "b-confirmation");
     pending.resolve(Response.json({ saved: true, templates: submitted }));
-    await eventually(() => assert.equal(button("保存全部").disabled, false));
-    assert.equal(document.body.textContent?.includes("邮件模板已保存"), false);
-    button("保存全部").click();
+    await eventually(() => assert.equal(button("AuthTemplates.save_all").disabled, false));
+    assert.equal(document.body.textContent?.includes("AuthTemplates.saved"), false);
+    button("AuthTemplates.save_all").click();
     await eventually(() => assert.ok(document.body.textContent?.includes("Invalid email template update response")));
     assert.equal(requests.length, 2);
-    await eventually(() => assert.equal(button("恢复默认").disabled, false));
-    button("恢复默认").click();
+    await eventually(() => assert.equal(button("AuthTemplates.reset_defaults").disabled, false));
+    button("AuthTemplates.reset_defaults").click();
     await eventually(() => assert.ok(document.body.textContent?.includes("fixture-restart-unconfirmed")));
     assert.equal(requests.length, 3);
     assert.equal(requests[2]?.method, "DELETE");
     malformed = true;
     page.params.ref = "invalid";
     await eventually(() => assert.ok(document.querySelector('[role="alert"]')));
-    assert.equal(button("保存全部").disabled, true);
-    assert.equal(button("恢复默认").disabled, true);
+    assert.equal(button("AuthTemplates.save_all").disabled, true);
+    assert.equal(button("AuthTemplates.reset_defaults").disabled, true);
   } finally {
     await unmount(component);
     target.remove();

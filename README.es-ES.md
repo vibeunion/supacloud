@@ -8,7 +8,7 @@ SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust (`3
 una capa opcional de ingeniería de aplicaciones en tiempo de compilación (`22` paquetes TypeScript). La
 plataforma gestiona el aislamiento por proyecto en PostgreSQL 19 (`pgvector` predeterminado), FerrisKey `v0.10.x` OIDC multi-realm sin forks (`:3333`), Realtime `pgoutput` en Rust (`Shapes` + `yrs` CRDT + lecturas causales `x-supacloud-min-lsn`), coordinación de clúster `PeerMesh` + CAS en PG 19 sin middleware, puente IoT `RMQTT 5.0` -> PGMQ fragmentado, Release Sagas
 atómicas, dominios personalizados sin cabeceras en Pingap, observabilidad, actualizaciones y
-recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval (`publishAot: false | true` de dos modos), Fabrics Metalama 2027.0 de 8 niveles, 260
+recuperación. La capa de aplicación une un motor AST Rust Oxc multinúcleo (`crates/app-compiler`) y `contentMapper` de TypeScript 7.1 (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) para ofrecer generación estática AOT zero-eval (`publishAot: false | true` de dos modos), Fabrics Metalama 2027.0 de 8 niveles, 277
 diagnósticos del compilador (`SC1xxx`–`SC8xxx`), verificación de índices compuestos `SC4255` + `EXPLAIN`, informes offline `aspects --html` / SARIF 2.1.0 (`--sarif`), 6 herramientas MCP de solo lectura y validación acotada al alcance modificado.
 
 [Empezar con vibecoding](#inicio-rápido) · [Elegir un límite](#elige-tu-límite) · [Entender la arquitectura](#arquitectura) · [Leer la documentación](#documentación)
@@ -190,7 +190,7 @@ La precedencia de credenciales y los modos MCP se detallan en la
 Las lecturas ordinarias y el CRUD de bajo riesgo usan `@supacloud/js`
 contra Postrust y PostgreSQL RLS. En el carril compilado de aplicación,
 `@supacloud/app` declara módulos, controladores, comandos durables, jobs y
-aspectos estáticos; `@supacloud/compiler` aplica Fabrics Metalama de 8 niveles con `260` diagnósticos activos
+aspectos estáticos; `@supacloud/compiler` aplica Fabrics Metalama de 8 niveles con `277` diagnósticos activos
 (`SC1xxx`–`SC8xxx`) y emite fábricas monomórficas zero-eval, decodificadores
 TypeBox AOT, serializadores JSON de una pasada, row mappers SQL estáticos y clientes tipados;
 `@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`

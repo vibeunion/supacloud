@@ -92,19 +92,27 @@ done
 log "Storage type: $(${IS_SSD} && echo 'SSD' || echo 'HDD/Unknown')"
 
 # ── Detect io_uring kernel support ────────────────────────────────────────
-KERNEL_VER=$(uname -r | cut -d. -f1-2 | tr -d '.')
+K_MAJOR=$(uname -r | cut -d. -f1 | tr -cd '0-9')
+K_MINOR=$(uname -r | cut -d. -f2 | tr -cd '0-9')
+K_MAJOR=${K_MAJOR:-0}
+K_MINOR=${K_MINOR:-0}
 IO_URING_SUPPORTED=false
-if [[ ${KERNEL_VER} -ge 54 ]]; then
+if [[ ${K_MAJOR} -gt 5 ]] || [[ ${K_MAJOR} -eq 5 && ${K_MINOR} -ge 4 ]]; then
   IO_URING_SUPPORTED=true
 fi
 log "Kernel version: $(uname -r), io_uring support: $(${IO_URING_SUPPORTED} && echo 'yes' || echo 'no (requires >=5.4)')"
 
 # ── Dynamically calculate parameter values ────────────────────────────────
 
-# shared_buffers: Reduce to 10%-15% on small machines to conserve memory for Pingap gateway and JuiceFS OSM cache
-SHARED_BUFFERS_GB=$(awk "BEGIN {printf \"%.0f\", ${TOTAL_MEM_GB} * 0.12}")
-[[ ${SHARED_BUFFERS_GB} -lt 1 ]] && SHARED_BUFFERS_GB=1
-SHARED_BUFFERS="256MB" # Conservative setting on micro instances
+# shared_buffers: 12% of RAM on small hosts, capped conservatively on micro instances
+if [[ ${TOTAL_MEM_GB} -le 2 ]]; then
+  SHARED_BUFFERS="256MB"
+else
+  SHARED_BUFFERS_GB=$(awk "BEGIN {printf \"%.0f\", ${TOTAL_MEM_GB} * 0.12}")
+  [[ ${SHARED_BUFFERS_GB} -lt 1 ]] && SHARED_BUFFERS_GB=1
+  [[ ${SHARED_BUFFERS_GB} -gt 16 ]] && SHARED_BUFFERS_GB=16
+  SHARED_BUFFERS="${SHARED_BUFFERS_GB}GB"
+fi
 
 # effective_cache_size: 50% of system memory (reserved for page cache)
 EFFECTIVE_CACHE_SIZE_GB=$(awk "BEGIN {printf \"%.0f\", ${TOTAL_MEM_GB} * 0.50}")
@@ -114,8 +122,13 @@ EFFECTIVE_CACHE_SIZE="${EFFECTIVE_CACHE_SIZE_GB}GB"
 # work_mem: Conservatively throttled to protect against 100-tenant concurrency cascades (1MB)
 WORK_MEM="1MB"
 
-# maintenance_work_mem: Used for VACUUM/ANALYZE/CREATE INDEX, scaled conservatively
-MAINTENANCE_WORK_MEM="32MB"
+# maintenance_work_mem: Used for VACUUM/ANALYZE/CREATE INDEX, scaled dynamically
+if [[ ${TOTAL_MEM_GB} -le 2 ]]; then
+  MAINTENANCE_WORK_MEM="32MB"
+else
+  MAINT_MEM_MB=$(awk "BEGIN {v = int(${TOTAL_MEM_GB} * 64); if (v > 1024) v = 1024; if (v < 64) v = 64; print v}")
+  MAINTENANCE_WORK_MEM="${MAINT_MEM_MB}MB"
+fi
 
 # effective_io_concurrency: 200 for SSD, 2 for HDD
 if ${IS_SSD}; then

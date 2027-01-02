@@ -11,7 +11,7 @@ For static DI semantics, compile-time AOP ceiling specifications, two-mode Publi
 ```text
 TypeScript Declarations (@supacloud/app) + .zmodel / .linq / .logdef / .read.sql / .graphql
   -> crates/app-compiler (Rust Oxc multi-core syntax passes, AOT shape/zero-eval gates, .linq/.logdef lowering)
-  -> @supacloud/compiler (TS 7.1 contentMapper, DI graph, 8-tier Fabrics, 260 SC diagnostics, SC4255 index/EXPLAIN gate)
+  -> @supacloud/compiler (TS 7.1 contentMapper, DI graph, 8-tier Fabrics, 277 SC diagnostics, SC4255 index/EXPLAIN gate)
     -> generated/* (monomorphic factories, TypeBox Code() validators, O(K) single-pass serializers, SQL row mappers, typed client)
       -> @supacloud/host (zero-Elysia native Bun.serve host; bytecode & native AOT ready)
         -> Stage-2 opsd delivery_tier (js-bundle | native-aot) / CLI derive-binary
@@ -167,6 +167,6 @@ While strictly preserving its five frozen architectural ceilings (explicit 4 bou
 3. **Named `CachingProfile`, Two-Tier `L1+L2` Stores & `pgredis` `{hashTag}` Slot Co-Location**:
    - `supacloud.config.ts` centralizes `cachingProfiles` (`SC4056`) and cycle-checked `tagDependencies` cascading invalidation DAGs (`SC4057`), paired at runtime with `createLayeredReadCacheStore` (`prefer-primary` fail-open resilience) and `createPgRedisCacheStore(client, { clusterHashTag })` to prevent Redis Cluster `CROSSSLOT` multi-key errors (see [pgredis-runtime.md](pgredis-runtime.md#21-named-cachingprofile-two-tier-l1l2-fail-open-caching--clusterhashtag-slot-co-location)).
 4. **Six `Metalama.Mcp`-Aligned Read-Only Compiler MCP Tools, Offline Side-by-Side HTML Weaving Review & SARIF 2.1.0 Code Scanning**:
-   - `supacloud mcp serve --project-dir .` exposes `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif` (SARIF 2.1.0), `app_diagnostic_explain` (offline lookup across all 260 `SCxxxx` guides), and `app_code_metrics` (cyclomatic complexity and module LOC metrics), plus the `.mlsym`-aligned aspects introspection resource; the CLI also emits zero-script offline side-by-side HTML weaving review workbenches (`supacloud-compiler aspects --html`) and dry-run QuickFix-enriched SARIF 2.1.0 reports (`diagnostics --sarif` / `check --sarif`).
+   - `supacloud mcp serve --project-dir .` exposes `app_aspect_introspect`, `app_aspect_preview_diff`, `app_syntax_pattern_search`, `app_compiler_diagnostics_sarif` (SARIF 2.1.0), `app_diagnostic_explain` (offline lookup across all 277 `SCxxxx` guides), and `app_code_metrics` (cyclomatic complexity and module LOC metrics), plus the `.mlsym`-aligned aspects introspection resource; the CLI also emits zero-script offline side-by-side HTML weaving review workbenches (`supacloud-compiler aspects --html`) and dry-run QuickFix-enriched SARIF 2.1.0 reports (`diagnostics --sarif` / `check --sarif`).
 
 For the 16-dimension AOP capability matrix and side-by-side complete syntax comparison across **SupaCloud**, **.NET Metalama**, **NestJS 12**, **AdonisJS v6**, and **Elysia 2 (with IoC)**, see [Section 5 of the Framework Architecture Comparison & Selection Guide](framework-comparison.md#5-deep-dive-aop-capability-matrix--five-framework-side-by-side-syntax-comparison).

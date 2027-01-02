@@ -45,7 +45,7 @@ SupaCloud 将目录结构、依赖边界、横切治理与行级安全策略固�
    AI Agent 在本地 MCP 会话（`supacloud mcp serve --project-dir .` 或 `bunx supacloud-compiler mcp-tool <name>`）中优先调用 6 项 `Metalama.Mcp` 对齐的只读分析工具，无需跑全量构建即可精确定位问题：
    - `app_aspect_introspect` / `supacloud://project/aspects-introspection`：`O(1)` 读取单应用或跨 `supacloud.workspace.json`（`workspace: true`）的 8 层切面溯源链与合并参数；
    - `app_aspect_preview_diff`：预览目标边界 `Authored vs Woven` 词法 Token Diff 与内联 Mermaid 管线图；
-   - `app_diagnostic_explain`：离线读取全部 260 项 `docs/errors/SCxxxx.md` 违规反例与修复步骤；
+   - `app_diagnostic_explain`：离线读取全部 277 项 `docs/errors/SCxxxx.md` 违规反例与修复步骤；
    - `app_compiler_diagnostics_sarif`：获取附带预计算 dry-run QuickFix 替换补丁的 SARIF 2.1.0 诊断结果；
    - `app_syntax_pattern_search` 与 `app_code_metrics`：按 `$(var)` 元变量做 AST 模式检索，或排查高圈复杂度/高 DI 扇入热点。
 

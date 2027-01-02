@@ -311,7 +311,7 @@ export class OrdersController {
         expect(after.diagnostics.some((d) => d.code === "VIBECODING_ENV_INDEX_ACCESS")).toBe(false);
     }, 20_000);
 
-    test("auto-fixes SC4101 missing RLS indexes, ZModel RLS AST drift, and supabase/db/modules.ts table ownership", async () => {
+    test("auto-fixes SC4109 missing RLS indexes, ZModel RLS AST drift, and supabase/db/modules.ts table ownership", async () => {
         const root = await mkdtemp(join(tmpdir(), "vibecoding-4new-fixes-"));
         tempDirs.push(root);
         await mkdir(join(root, "zenstack"), { recursive: true });

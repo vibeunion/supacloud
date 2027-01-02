@@ -132,17 +132,54 @@ async function bundledCode(outputs: readonly Bun.BuildArtifact[]): Promise<strin
     return await entry.text();
 }
 
+function assertNoDynamicOrForbiddenImports(code: string, slug: string): void {
+    const ast = acorn.parse(code, { ecmaVersion: "latest", sourceType: "module" });
+    const checkSpecifier = (value: unknown): void => {
+        if (typeof value === "string" && FORBIDDEN_IMPORT.test(value)) {
+            throw new Error(
+                `Function '${slug}' imports '${value}', which the Edge Runtime rejects before execution`,
+            );
+        }
+    };
+    const walk = (node: unknown): void => {
+        if (!isAstNodeRecord(node)) return;
+        const type = node.type;
+        if (type === "ImportExpression") {
+            throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
+        }
+        if (
+            type === "ImportDeclaration"
+            || type === "ExportNamedDeclaration"
+            || type === "ExportAllDeclaration"
+        ) {
+            const source = node["source"];
+            if (isAstNodeRecord(source)) {
+                checkSpecifier(source["value"]);
+            }
+        }
+        for (const [key, child] of Object.entries(node)) {
+            if (key === "type" || key === "start" || key === "end" || key === "loc" || key === "range") {
+                continue;
+            }
+            if (Array.isArray(child)) {
+                for (const item of child) walk(item);
+            } else if (isAstNodeRecord(child)) {
+                walk(child);
+            }
+        }
+    };
+    walk(ast);
+}
+
 function sanitizeAndAssertEdgeCompatible(rawCode: string, slug: string): string {
     const code = rawCode.replace(
         /\b(?:var|let|const)\s+__require\s*=\s*import\.meta\.require\s*;/gu,
         "var __require = undefined;",
     );
-    if (/\bimport\s*\(/u.test(code)) {
-        throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
-    }
     if (/\b__require\s*\(/u.test(code)) {
         throw new Error(`Function '${slug}' retains a native module loader call unsupported by the Edge Runtime`);
     }
+    assertNoDynamicOrForbiddenImports(code, slug);
     for (const imported of new Bun.Transpiler({ loader: "js" }).scanImports(code)) {
         if (FORBIDDEN_IMPORT.test(imported.path)) {
             throw new Error(
@@ -372,21 +409,34 @@ function assertZeroEvalEdgeBundle(code: string, slug: string): void {
     walk(ast);
 }
 
+export interface BundleEdgeFunctionOptions {
+    readonly outputMode?: "default" | "memory-only";
+}
+
 export interface BundledEdgeFunctionResult {
     readonly code: string;
     readonly zeroEvalVerified: true;
+    readonly outputMode: "default" | "memory-only";
 }
 
 export async function bundleEdgeFunctionWithMetadata(
     entrypoint: string,
     slug: string,
     projectCwd: string,
+    options: BundleEdgeFunctionOptions = {},
 ): Promise<BundledEdgeFunctionResult> {
     const sourcePath = resolve(projectCwd, entrypoint);
     const source = readFileSync(sourcePath, "utf8");
-    if (/\bimport\s*\(/u.test(source)) {
-        throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
-    }
+    const loader = sourcePath.endsWith(".tsx")
+        ? "tsx"
+        : sourcePath.endsWith(".jsx")
+            ? "jsx"
+            : sourcePath.endsWith(".ts")
+                ? "ts"
+                : "js";
+    const transpiledSource = new Bun.Transpiler({ loader }).transformSync(source);
+    assertNoDynamicOrForbiddenImports(transpiledSource, slug);
+    const outputMode = options.outputMode ?? "default";
     const result = await Bun.build({
         entrypoints: [sourcePath],
         target: "bun",
@@ -405,6 +455,7 @@ export async function bundleEdgeFunctionWithMetadata(
     return {
         code,
         zeroEvalVerified: true,
+        outputMode,
     };
 }
 
@@ -412,7 +463,8 @@ export async function bundleEdgeFunction(
     entrypoint: string,
     slug: string,
     projectCwd: string,
+    options: BundleEdgeFunctionOptions = {},
 ): Promise<string> {
-    const result = await bundleEdgeFunctionWithMetadata(entrypoint, slug, projectCwd);
+    const result = await bundleEdgeFunctionWithMetadata(entrypoint, slug, projectCwd, options);
     return result.code;
 }

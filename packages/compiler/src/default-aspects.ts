@@ -1716,7 +1716,7 @@ async function weaveAspects(
       diagnostics.push({
         severity: "warn",
         code: "unknown-skip-aspect",
-        errorCode: "SC4032",
+        errorCode: "SC4060",
         file: skip.file ?? fallbackFile,
         ...(skip.line === undefined ? {} : { line: skip.line }),
         message: `${ownerLabel} declares skipAspects for "${skip.name}", which is not configured in defaultAspects, aspectPolicies, fabrics, or requires.`,

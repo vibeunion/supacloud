@@ -1,0 +1,30 @@
+[Unit]
+PartOf=supacloud.target
+Description=SupaCloud FerrisKey IAM Service
+Requires=supacloud-postgres.service
+After=supacloud-postgres.service
+
+[Container]
+Image=ghcr.io/ferriskey/ferriskey-api:0.10.2
+ContainerName=supacloud-ferriskey
+Network=supacloud.network
+NetworkAlias=ferriskey
+EnvironmentFile=/etc/supacloud/management-api.env
+Environment=SERVER_HOST=0.0.0.0
+Environment=SERVER_PORT=3333
+Environment=PORT=3333
+Environment=DATABASE_HOST=postgres
+Environment=DATABASE_PORT=5432
+Environment=DATABASE_NAME=supacloud_iam
+PublishPort=127.0.0.1:3333:3333
+HealthCmd=curl -fsS http://127.0.0.1:3333/health/ready
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=12
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=supacloud.target

@@ -1,0 +1,29 @@
+[Unit]
+PartOf=supacloud.target
+Description=SupaCloud Worker Supervisor Daemon
+Requires=supacloud-postgres.service
+After=supacloud-postgres.service
+
+[Container]
+Image=localhost/supacloud-management-api:local
+Entrypoint=/usr/local/bin/supacloud-worker-supervisor
+ContainerName=supacloud-worker-supervisor
+Network=supacloud.network
+NetworkAlias=worker-supervisor
+EnvironmentFile=/etc/supacloud/management-api.env
+Environment=WORKER_SUPERVISOR_BIND_HOST=0.0.0.0
+Environment=WORKER_SUPERVISOR_PORT=9114
+Volume=/var/lib/supacloud/tenants:/etc/supabase/tenants:ro,z
+Volume=/var/lib/supacloud/functions:/data/functions:z
+PublishPort=127.0.0.1:9114:9114
+HealthCmd=curl -fsS http://127.0.0.1:9114/health
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=12
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=supacloud.target

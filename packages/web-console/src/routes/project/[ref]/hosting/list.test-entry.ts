@@ -103,19 +103,19 @@ async function mutationReceipts() {
   });
   await mounted(async () => {
     await loaded();
-    const remove = button("删除");
+    const remove = button("Hosting.delete");
     remove.click();
     remove.click();
     await eventually(() => assert.equal(calls.length, 1));
     assert.equal(remove.disabled, true);
-    assert.equal(button("↻ 重新部署").disabled, true);
+    assert.equal(button("↻ Hosting.redeploy").disabled, true);
     pending.resolve(Response.json(receipt("delete_deployment", "wrong")));
     await eventually(() => assert.ok(document.body.textContent?.includes("could not be confirmed")));
-    assert.equal(document.body.textContent?.includes("部署已删除"), false);
+    assert.equal(document.body.textContent?.includes("Hosting.delete_done"), false);
     assert.equal(reads, 1);
     assert.equal(calls.length, 1);
-    button("↻ 重新部署").click();
-    await eventually(() => assert.ok(document.body.textContent?.includes("重新部署已完成")));
+    button("↻ Hosting.redeploy").click();
+    await eventually(() => assert.ok(document.body.textContent?.includes("Hosting.redeploy_done")));
     await loaded();
     assert.deepEqual(calls, [
       { url: "/v1/projects/a/frontend/deployments/dep-a", method: "DELETE" },
@@ -134,7 +134,7 @@ async function staleMutation() {
   });
   await mounted(async () => {
     await loaded();
-    button("删除").click();
+    button("Hosting.delete").click();
     await eventually(() => assert.equal(writes, 1));
     await changeProject("b");
     await loaded("b");
@@ -142,9 +142,9 @@ async function staleMutation() {
     await loaded();
     pending.resolve(new Response(new ReadableStream({ cancel() { disposed = true; } })));
     await eventually(() => assert.equal(disposed, true));
-    assert.equal(document.body.textContent?.includes("部署已删除"), false);
+    assert.equal(document.body.textContent?.includes("Hosting.delete_done"), false);
     assert.equal(document.body.textContent?.includes("could not be confirmed"), false);
-    assert.equal(button("删除").disabled, false);
+    assert.equal(button("Hosting.delete").disabled, false);
     assert.equal(writes, 1);
   });
 }

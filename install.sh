@@ -2568,7 +2568,7 @@ install_observability() {
 }
 
 install_supabase_pipelines() {
-    if [[ "${SUPACLOUD_PIPELINES_ENABLED:-true}" != "true" ]]; then
+    if [[ "${SUPACLOUD_PIPELINES_ENABLED:-false}" != "true" ]]; then
         log_info "Supabase Pipelines runtime is disabled by SUPACLOUD_PIPELINES_ENABLED=false"
         return 0
     fi
@@ -3729,7 +3729,7 @@ install_management_api() {
         SUPACLOUD_FERRISKEY_WEBHOOK_SECRET "$SUPACLOUD_FERRISKEY_WEBHOOK_SECRET" \
         SUPABASE_SCHEMA_PATH /opt/supacloud/schema/supabase.sql \
         ACME_CLIENT lego \
-        LEGO_BIN "${LEGO_BIN:-lego}" \
+        LEGO_BIN "${LEGO_BIN:-}" \
         ACME_STATE_DIR "${ACME_STATE_DIR:-/var/lib/supacloud/lego}" \
         ACME_HTTP_WEBROOT "${ACME_HTTP_WEBROOT:-/var/lib/supacloud/acme-challenges}" \
         SUPACLOUD_GATEWAY_ADMIN_URL "${SUPACLOUD_GATEWAY_ADMIN_URL:-http://127.0.0.1:2019}" \
@@ -4023,15 +4023,17 @@ deploy_jit_gateway_service() {
     }
     log_info "Postrust ${POSTRUST_VERSION} is installed; backup: ${SUPACLOUD_POSTRUST_LAST_BACKUP_DIR:-not-required}"
 
-    # Upgrade GoTrue only from this explicit install/upgrade transaction.
-    local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
-    local GOTRUE_VERSION="${GOTRUE_VERSION:-$SUPACLOUD_GOTRUE_DEFAULT_VERSION}"
-    log_info "Verifying GoTrue ${GOTRUE_VERSION} with staged upgrade and rollback protection..."
-    supacloud_upgrade_gotrue_binary "$GOTRUE_BIN" || {
-        log_error "GoTrue ${GOTRUE_VERSION} upgrade failed"
-        return 1
-    }
-    log_info "GoTrue ${GOTRUE_VERSION} is installed; backup: ${SUPACLOUD_GOTRUE_LAST_BACKUP_DIR:-not-required}"
+    # Upgrade GoTrue only when legacy GoTrue auth engine is explicitly selected.
+    if [[ "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" == "gotrue" ]]; then
+        local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
+        local GOTRUE_VERSION="${GOTRUE_VERSION:-$SUPACLOUD_GOTRUE_DEFAULT_VERSION}"
+        log_info "Verifying GoTrue ${GOTRUE_VERSION} with staged upgrade and rollback protection..."
+        supacloud_upgrade_gotrue_binary "$GOTRUE_BIN" || {
+            log_error "GoTrue ${GOTRUE_VERSION} upgrade failed"
+            return 1
+        }
+        log_info "GoTrue ${GOTRUE_VERSION} is installed; backup: ${SUPACLOUD_GOTRUE_LAST_BACKUP_DIR:-not-required}"
+    fi
 
     if [[ "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" == "ferriskey" ]]; then
         local FERRISKEY_BIN="${FERRISKEY_BIN:-/usr/local/bin/ferriskey-api}"
@@ -5468,7 +5470,7 @@ install_realtime_gateway_binary() {
 deploy_rust_realtime_gateway() {
     log_info "Deploying native Rust Realtime Push Gateway service..."
     if ! install_realtime_gateway_binary; then
-        log_error "The Rust Realtime gateway binary is missing. It is the default Realtime server. Set SUPACLOUD_REALTIME_ENGINE=container only to roll back to the Elixir container."
+        log_error "The Rust Realtime gateway binary is missing. Legacy Elixir container rollback is retired."
         return 1
     fi
 
@@ -5485,7 +5487,7 @@ deploy_rust_realtime_gateway() {
 
     local unit_src="${SCRIPT_DIR}/infrastructure/systemd/supacloud-realtime-gateway.service"
     if [[ -f "$unit_src" ]]; then
-        install -m 644 "$unit_src" /etc/systemd/system/supacloud-realtime-gateway.service
+        install -m 0644 "$unit_src" /etc/systemd/system/supacloud-realtime-gateway.service
         local gateway_env="/etc/supabase/realtime-gateway.env"
         if [[ ! -f "$gateway_env" ]] || ! grep -q '^REALTIME_CONTROL_TOKEN=.' "$gateway_env"; then
             local control_token
@@ -5525,26 +5527,12 @@ deploy_service_containers() {
     supacloud_wait_http_health "http://127.0.0.1:9010/healthcheck" || return 1
 
     # --- 2. Deploy Realtime (Multi-tenant WebSocket) ---
-    # Rust is the default and the only server on port 4000. Elixir starts only
-    # when SUPACLOUD_REALTIME_ENGINE=container, and that path stops the gateway
-    # first so the two processes cannot both bind the port.
+    # Native Rust Realtime gateway is the sole supported engine on port 4000.
     if [[ "${SUPACLOUD_REALTIME_ENGINE:-rust}" == "container" ]]; then
-        if systemctl is-active --quiet supacloud-realtime-gateway 2>/dev/null || systemctl is-enabled --quiet supacloud-realtime-gateway 2>/dev/null; then
-            log_info "Stopping the Rust Realtime gateway before the Elixir rollback"
-            systemctl stop supacloud-realtime-gateway 2>/dev/null || true
-            systemctl disable supacloud-realtime-gateway 2>/dev/null || true
-        fi
-        local REALTIME_UNIT_SRC="${SCRIPT_DIR}/infrastructure/systemd/supacloud-realtime.service"
-        local REALTIME_IMAGE_VALUE="${REALTIME_IMAGE:-$REALTIME_PINNED_IMAGE}"
-        if [[ -f "$REALTIME_UNIT_SRC" ]]; then
-            log_info "Rolling back to the Elixir Realtime container because SUPACLOUD_REALTIME_ENGINE=container"
-            deploy_realtime_service_transaction "$RUNTIME" "$REALTIME_IMAGE_VALUE" "$REALTIME_UNIT_SRC" || return 1
-        else
-            log_error "SupaCloud Realtime systemd unit is missing; refusing an unpatched container fallback"
-            return 1
-        fi
+        log_error "Elixir container Realtime rollback (SUPACLOUD_REALTIME_ENGINE=container) is retired. Use the native Rust Realtime gateway (SUPACLOUD_REALTIME_ENGINE=rust)."
+        return 1
     elif ! deploy_rust_realtime_gateway; then
-        log_error "The Rust Realtime gateway did not start. Set SUPACLOUD_REALTIME_ENGINE=container only to roll back to the Elixir container."
+        log_error "The Rust Realtime gateway did not start. Legacy Elixir container rollback is retired."
         return 1
     else
         log_info "Native Rust Realtime gateway is active on port 4000"

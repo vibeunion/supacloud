@@ -656,7 +656,7 @@ model Invoice {
 }
 `;
     const diags = lintSplinterRules({ zmodelText: zmodel, file: "schema.zmodel" });
-    expect(diags.some((d) => d.errorCode === "SC4234" && d.message.includes("tenant_id"))).toBe(true);
+    expect(diags.some((d) => d.errorCode === "SC4238" && d.message.includes("tenant_id"))).toBe(true);
 
     const lsp = new SupaCloudLanguageServer({});
     try {

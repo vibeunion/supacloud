@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use supacloud_contracts::{
@@ -82,41 +82,173 @@ async fn list_active_projects(state: &ControlBffState) -> Result<Vec<(String, St
     Ok(projects)
 }
 
-/// Best-effort synchronizes in-process atomic telemetry counters into `tenant_compat_telemetry_hourly`
+async fn drain_remote_compat_deltas(
+    state: &ControlBffState,
+    url: &str,
+    bearer_token: Option<&str>,
+    fallback_plane: &str,
+) -> Vec<(String, DeprecatedContractSignal, String, u64, u64)> {
+    let mut req = state
+        .http
+        .post(url)
+        .timeout(std::time::Duration::from_millis(800));
+    if let Some(tok) = bearer_token.filter(|t| !t.trim().is_empty()) {
+        req = req.bearer_auth(tok.trim());
+    }
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let plane = body
+        .get("plane")
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_plane)
+        .to_owned();
+    let Some(arr) = body.get("deltas").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(pref) = item.get("project_ref").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(sig_raw) = item.get("signal").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(sig) = DeprecatedContractSignal::parse(sig_raw) else {
+            continue;
+        };
+        let delta = item.get("delta_count").and_then(Value::as_u64).unwrap_or(0);
+        let ts = item
+            .get("last_seen_epoch_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if delta > 0 {
+            out.push((pref.to_owned(), sig, plane.clone(), delta, ts));
+        }
+    }
+    out
+}
+
+/// Flushes local and cross-process (`pingap-edge`, `edge-supervisor`) telemetry deltas
+/// additively into `public.tenant_compat_telemetry_hourly` when PostgreSQL MetaDB is configured.
+pub async fn flush_compat_telemetry_once(state: &ControlBffState) {
+    let Some(ref pool) = state.meta_pool else {
+        return;
+    };
+    let Ok(client) = pool.inner().get().await else {
+        return;
+    };
+    let mut deltas: Vec<(String, DeprecatedContractSignal, String, u64, u64)> =
+        supacloud_contracts::drain_deprecated_contract_signal_deltas()
+            .into_iter()
+            .map(|d| {
+                (
+                    d.project_ref,
+                    d.signal,
+                    d.signal.default_plane().to_owned(),
+                    d.delta_count,
+                    d.last_seen_epoch_ms,
+                )
+            })
+            .collect();
+
+    let edge_gw_url = format!(
+        "{}/api/v1/telemetry/compat-drain",
+        state.gateway_admin_url.trim_end_matches('/')
+    );
+    let edge_runtime_base = std::env::var("EDGE_RUNTIME_URL")
+        .or_else(|_| std::env::var("SUPACLOUD_EDGE_RUNTIME_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
+    let edge_sup_url = format!(
+        "{}/internal/telemetry/compat-drain",
+        edge_runtime_base.trim_end_matches('/')
+    );
+    let edge_token = std::env::var("EDGE_RUNTIME_MASTER_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| state.master_token.clone());
+
+    let (gw_deltas, sup_deltas) = tokio::join!(
+        drain_remote_compat_deltas(
+            state,
+            &edge_gw_url,
+            state.gateway_admin_token.as_deref(),
+            "edge-gateway",
+        ),
+        drain_remote_compat_deltas(
+            state,
+            &edge_sup_url,
+            edge_token.as_deref(),
+            "edge-supervisor",
+        ),
+    );
+    deltas.extend(gw_deltas);
+    deltas.extend(sup_deltas);
+
+    for (pref, sig, plane, delta, ts_ms) in deltas {
+        let delta_i64 = i64::try_from(delta).unwrap_or(i64::MAX);
+        let ts_secs = (ts_ms as f64) / 1000.0;
+        let _ = client
+            .execute(
+                "INSERT INTO public.tenant_compat_telemetry_hourly
+                   (project_ref, signal, plane, bucket_hour, request_count, last_seen_at)
+                 VALUES ($1, $2, $3, date_trunc('hour', NOW()), $4,
+                         CASE WHEN $5::double precision > 0 THEN to_timestamp($5::double precision) ELSE NOW() END)
+                 ON CONFLICT (project_ref, signal, plane, bucket_hour)
+                 DO UPDATE SET
+                   request_count = public.tenant_compat_telemetry_hourly.request_count + EXCLUDED.request_count,
+                   last_seen_at = GREATEST(public.tenant_compat_telemetry_hourly.last_seen_at, EXCLUDED.last_seen_at)",
+                &[&pref, &sig.as_str(), &plane, &delta_i64, &ts_secs],
+            )
+            .await;
+    }
+}
+
+/// Spawns a 60-second background loop flushing cross-process compat telemetry deltas into MetaDB.
+pub fn spawn_compat_telemetry_flush_loop(state: Arc<ControlBffState>) {
+    if state.meta_pool.is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            flush_compat_telemetry_once(&state).await;
+        }
+    });
+}
+
+/// Synchronizes local and cross-process atomic telemetry deltas into `tenant_compat_telemetry_hourly`
 /// and queries the aggregated window counts when PostgreSQL MetaDB is configured.
 async fn collect_windowed_signals(
     state: &ControlBffState,
     window_hours: u32,
 ) -> BTreeMap<String, Vec<DeprecatedSignalSummary>> {
-    let in_mem = snapshot_all_deprecated_signals();
     let mut merged: BTreeMap<(String, DeprecatedContractSignal), (u64, Option<String>)> =
         BTreeMap::new();
 
-    for ((pref, sig), (count, ts_ms)) in &in_mem {
-        merged.insert(
-            (pref.clone(), *sig),
-            (*count, ts_ms.map(format_iso8601_utc_ms)),
-        );
+    if state.meta_pool.is_some() {
+        flush_compat_telemetry_once(state).await;
+    } else {
+        let in_mem = snapshot_all_deprecated_signals();
+        for ((pref, sig), (count, ts_ms)) in &in_mem {
+            merged.insert(
+                (pref.clone(), *sig),
+                (*count, ts_ms.map(format_iso8601_utc_ms)),
+            );
+        }
     }
 
     if let Some(ref pool) = state.meta_pool {
         if let Ok(client) = pool.inner().get().await {
-            for ((pref, sig), (count, _)) in &in_mem {
-                let count_i64 = i64::try_from(*count).unwrap_or(i64::MAX);
-                let _ = client
-                    .execute(
-                        "INSERT INTO public.tenant_compat_telemetry_hourly
-                           (project_ref, signal, plane, bucket_hour, request_count, last_seen_at)
-                         VALUES ($1, $2, $3, date_trunc('hour', NOW()), $4, NOW())
-                         ON CONFLICT (project_ref, signal, plane, bucket_hour)
-                         DO UPDATE SET
-                           request_count = GREATEST(public.tenant_compat_telemetry_hourly.request_count, EXCLUDED.request_count),
-                           last_seen_at = NOW()",
-                        &[pref, &sig.as_str(), &sig.default_plane(), &count_i64],
-                    )
-                    .await;
-            }
-
             let hours_i32 = i32::try_from(window_hours).unwrap_or(24);
             if let Ok(rows) = client
                 .query(

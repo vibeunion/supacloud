@@ -2,6 +2,7 @@
   import { Loader2, Copy } from "lucide-svelte";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import { t } from "svelte-i18n";
 
   interface VersionSnapshot {
     version: string;
@@ -28,18 +29,18 @@
   <div class="space-y-3 rounded-xl border border-border/60 bg-muted/20 p-4">
     <div class="flex items-center justify-between gap-3">
       <div>
-        <div class="text-sm font-semibold">版本源码 / 编译产物</div>
-        <p class="mt-1 text-xs text-muted-foreground">用于快速判断某个版本部署内容与 bundle 产物是否符合预期。</p>
+        <div class="text-sm font-semibold">{$t("Functions.inspector_title")}</div>
+        <p class="mt-1 text-xs text-muted-foreground">{$t("Functions.inspector_desc")}</p>
       </div>
       {#if selectedVersion}
-        <div class="text-[11px] text-muted-foreground">当前查看 v{selectedVersion.version}</div>
+        <div class="text-[11px] text-muted-foreground">{$t("Functions.inspector_viewing_version", { values: { version: selectedVersion.version } })}</div>
       {/if}
     </div>
 
     {#if versionDetailLoading}
       <div class="flex flex-col items-center justify-center gap-3 rounded-xl border border-border/50 bg-background/80 py-10 text-muted-foreground">
         <Loader2 size={24} class="animate-spin" />
-        <p class="font-mono text-xs uppercase tracking-[0.16em]">正在加载版本详情...</p>
+        <p class="font-mono text-xs uppercase tracking-[0.16em]">{$t("Functions.inspector_loading")}</p>
       </div>
     {:else if versionDetailError}
       <FeedbackNotice tone="danger" message={versionDetailError} />
@@ -67,14 +68,14 @@
               {#if selectedVersion.source_code}
                 <Button variant="outline" size="sm" type="button" onclick={() => onCopy(selectedVersion.source_code || "", `v${selectedVersion.version} source code`)}>
                   <Copy size={13} />
-                  复制源码
+                  {$t("Functions.inspector_copy_source")}
                 </Button>
               {/if}
             </div>
             {#if selectedVersion.source_code}
               <pre class="mt-2 max-h-72 overflow-auto rounded-xl border bg-muted/50 p-4 font-mono text-[11px] leading-5"><code>{selectedVersion.source_code}</code></pre>
             {:else}
-              <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">这个版本没有保留源码快照。</div>
+              <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">{$t("Functions.inspector_no_source")}</div>
             {/if}
           </div>
 
@@ -84,21 +85,21 @@
               {#if selectedVersion.bundle_code}
                 <Button variant="outline" size="sm" type="button" onclick={() => onCopy(selectedVersion.bundle_code || "", `v${selectedVersion.version} bundle output`)}>
                   <Copy size={13} />
-                  复制 bundle
+                  {$t("Functions.inspector_copy_bundle")}
                 </Button>
               {/if}
             </div>
             {#if selectedVersion.bundle_code}
               <pre class="mt-2 max-h-72 overflow-auto rounded-xl border bg-muted/50 p-4 font-mono text-[11px] leading-5"><code>{selectedVersion.bundle_code}</code></pre>
             {:else}
-              <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">这个版本没有可用的编译产物。</div>
+              <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">{$t("Functions.inspector_no_bundle")}</div>
             {/if}
           </div>
         </div>
       </div>
     {:else}
       <div class="rounded-xl border border-border/50 bg-background/80 py-10 text-center text-sm text-muted-foreground">
-        先从左侧选择一个版本查看详情。
+        {$t("Functions.inspector_select_prompt")}
       </div>
     {/if}
   </div>

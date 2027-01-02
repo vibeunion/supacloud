@@ -379,6 +379,72 @@ pub struct DeployProjectFunctionRequest {
     pub minify: Option<bool>,
 }
 
+pub(super) async fn enforce_function_capacity_budget(
+    state: &ControlBffState,
+    root: &FsPath,
+    project_ref: &str,
+    current_absent: bool,
+    validated_patch: &Map<String, Value>,
+) -> Result<(), Response> {
+    let budget = if let Some(pool) = state.meta_pool.as_ref() {
+        if let Ok(client) = pool.inner().get().await {
+            client
+                .query_opt(
+                    "SELECT budget FROM public.tenant_capacity_policies WHERE project_ref = $1 LIMIT 1",
+                    &[&project_ref],
+                )
+                .await
+                .ok()
+                .flatten()
+                .and_then(|r| r.try_get::<_, Value>(0).ok())
+        } else {
+            None
+        }
+    } else {
+        state.mem.lock().capacity_policies.get(project_ref).cloned()
+    };
+    let Some(budget) = budget else {
+        return Ok(());
+    };
+    if budget.get("pressure").and_then(Value::as_str) == Some("exhausted") {
+        return Err(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "CAPACITY_EXHAUSTED",
+            "Project capacity budget is exhausted",
+        ));
+    }
+    if current_absent {
+        if let Some(max_fns) = budget.get("max_functions").and_then(Value::as_u64) {
+            let existing = collect_disk_functions(root, project_ref)
+                .map(|items| items.len() as u64)
+                .unwrap_or(0);
+            if existing >= max_fns {
+                return Err(json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "CAPACITY_EXHAUSTED",
+                    format!("Project max_functions quota ({max_fns}) exceeded"),
+                ));
+            }
+        }
+    }
+    if let (Some(max_mem), Some(req_mem)) = (
+        budget.get("max_memory_mib").and_then(Value::as_u64),
+        validated_patch
+            .get("limits")
+            .and_then(|l| l.get("memory_mib"))
+            .and_then(Value::as_u64),
+    ) {
+        if req_mem > max_mem {
+            return Err(json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "CAPACITY_MEMORY_LIMIT_EXCEEDED",
+                format!("Requested memory_mib ({req_mem}) exceeds project budget ({max_mem})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// File-backed `POST /v1/projects/{project_ref}/functions/{slug}` compatible with
 /// CLI `edge_functions deploy` (including `--auto-cas` and prebundled large bundles).
 pub async fn deploy_project_function(
@@ -448,6 +514,17 @@ pub async fn deploy_project_function(
             )
         }
     };
+    if let Err(resp) = enforce_function_capacity_budget(
+        &state,
+        &root,
+        &project_ref,
+        current.absent,
+        &validated_patch,
+    )
+    .await
+    {
+        return resp;
+    }
     let prev_active_version = observed_active_version(&current);
     let prev_activation_id = public_activation_id(current.authority.as_ref());
 
@@ -798,6 +875,17 @@ pub async fn deploy_project_function_bundle(
             )
         }
     };
+    if let Err(resp) = enforce_function_capacity_budget(
+        &state,
+        &root,
+        &project_ref,
+        current.absent,
+        &validated_patch,
+    )
+    .await
+    {
+        return resp;
+    }
     let prev_active_version = observed_active_version(&current);
     let prev_activation_id = public_activation_id(current.authority.as_ref());
 

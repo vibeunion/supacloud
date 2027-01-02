@@ -495,7 +495,7 @@ export class DupModule {}
     expect(sameTierConflict.diagnostics.some((d) => d.errorCode === "SC4033")).toBe(true);
   }, 35_000);
 
-  test("Slice 2: cascades @Controller({ aspects, skipAspects }) and multi-level extends [Inherited] aspects across Controllers, Commands, and Jobs while honoring route skipAspects without SC4032", async () => {
+  test("Slice 2: cascades @Controller({ aspects, skipAspects }) and multi-level extends [Inherited] aspects across Controllers, Commands, and Jobs while honoring route skipAspects without SC4060", async () => {
     const scenario = await runAspectTestScenario({
       files: {
         "src/aspects/inheritance.ts": `
@@ -608,7 +608,7 @@ export class CatalogModule {}
     });
 
     expect(scenario.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(scenario.diagnostics.some((d) => d.errorCode === "SC4032")).toBe(false);
+    expect(scenario.diagnostics.some((d) => d.errorCode === "SC4060")).toBe(false);
     expect(scenario.ok).toBe(true);
 
     // /catalog/items inherits grandInheritableAspect -> parentInheritableAspect -> controllerRateAspect,

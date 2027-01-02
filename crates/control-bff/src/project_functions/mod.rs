@@ -81,7 +81,7 @@ struct FunctionState {
     absent: bool,
 }
 
-fn functions_root() -> PathBuf {
+pub(crate) fn functions_root() -> PathBuf {
     std::env::var("SUPACLOUD_FUNCTIONS_DIR")
         .or_else(|_| std::env::var("EDGE_FUNCTIONS_DIR"))
         .ok()
@@ -349,6 +349,7 @@ pub(crate) use lifecycle::inspect_and_reactivate_project_functions_compat;
 pub use lifecycle::{
     delete_project_function, deploy_project_function, deploy_project_function_bundle,
     get_project_function, list_project_functions, patch_function_config,
+    DeployProjectFunctionRequest,
 };
 pub use release::{get_function_release, get_function_release_mutation, publish_function_release};
 

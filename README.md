@@ -7,7 +7,7 @@
 SupaCloud combines a self-hosted multi-project Rust control and data plane (`30` pure-Rust crates) with
 an optional compile-time application engineering layer (`22` TypeScript packages). The platform handles
 per-project PostgreSQL 19 isolation (default `pgvector`), Zero-Fork multi-realm FerrisKey `v0.10.x` OIDC (`:3333`), pure-Rust `pgoutput` Realtime (`Shapes` + `yrs` CRDT + causal `x-supacloud-min-lsn` reads), zero-middleware `PeerMesh` + PG 19 CAS cluster coordination, `RMQTT 5.0` -> sharded PGMQ IoT ingestion, atomic Release Sagas, headerless custom-domain Pingap routing, observability, upgrades and recovery. The application layer pairs a multi-core Rust Oxc AST engine (`crates/app-compiler`) and TypeScript 7.1 `contentMapper` (`.zmodel`, `.linq`, `.logdef`, `.read.sql`, `.graphql`) to give developers
-and AI agents deterministic zero-eval static AOT code generation (two-mode `publishAot: false | true`), Metalama 2027.0 8-tier Fabrics, 260 compiler diagnostics (`SC1xxx`–`SC8xxx`), compile-time `SC4255` B-tree index & `EXPLAIN` verification, offline `aspects --html` / SARIF 2.1.0 (`--sarif`) reports, 6 read-only compiler MCP tools, and changed-scope verification.
+and AI agents deterministic zero-eval static AOT code generation (two-mode `publishAot: false | true`), Metalama 2027.0 8-tier Fabrics, 277 compiler diagnostics (`SC1xxx`–`SC8xxx`), compile-time `SC4255` B-tree index & `EXPLAIN` verification, offline `aspects --html` / SARIF 2.1.0 (`--sarif`) reports, 6 read-only compiler MCP tools, and changed-scope verification.
 
 [Start vibecoding](#quick-start) · [Choose a runtime](#choose-your-boundary) · [Understand the architecture](#architecture) · [Read the docs](#documentation)
 
@@ -184,7 +184,7 @@ individually. Connection precedence and MCP server modes are documented in the
 Ordinary data reads and low-risk CRUD use `@supacloud/js` against
 Postrust and PostgreSQL RLS. On the compiler application lane, `@supacloud/app`
 declares modules, controllers, durable commands, jobs and static aspects;
-`@supacloud/compiler` enforces 8-tier Metalama architecture fabrics across `260` active diagnostics (`SC1xxx`–`SC8xxx`) and
+`@supacloud/compiler` enforces 8-tier Metalama architecture fabrics across `277` active diagnostics (`SC1xxx`–`SC8xxx`) and
 emits zero-eval monomorphic factories, TypeBox AOT decoders, single-pass JSON
 serializers, static SQL row mappers and typed clients; `@supacloud/host` runs compiled modules directly
 on native `Bun.serve` under a two-mode `.NET PublishAot` contract (`publishAot: false` default JSC FTL JIT `js-bundle` vs. `publishAot: true` strict 100% static `native-aot` over verified `bundle/index.aot.ts`, with hosted `"auto"` config-time promotion and optional local CLI `publishAot: "compatible"` / `explain-aot` migration diagnostics). Details live in

@@ -12,11 +12,12 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { FolderGit2, Loader2, Rocket, Upload } from "lucide-svelte";
+  import { t } from "svelte-i18n";
 
   const projectRef = $derived(page.params.ref ?? "");
 
-  const FRAMEWORKS = [
-    { id: "static", label: "静态站点", desc: "纯 HTML/CSS/JS", ssr: false },
+  const FRAMEWORKS = $derived([
+    { id: "static", label: $t("Hosting.fw_static"), desc: $t("Hosting.fw_static_desc"), ssr: false },
     { id: "react", label: "React (Vite)", desc: "npm run build → dist", ssr: false },
     { id: "vue", label: "Vue (Vite)", desc: "npm run build → dist", ssr: false },
     { id: "svelte", label: "Svelte (Vite)", desc: "npm run build → dist", ssr: false },
@@ -26,7 +27,7 @@
     { id: "sveltekit-static", label: "SvelteKit Static", desc: "adapter-static → build", ssr: false },
     { id: "astro", label: "Astro", desc: "SSG/SSR · npm run build → dist", ssr: false },
     { id: "remix", label: "Remix", desc: "SSR · npm run build → build", ssr: true },
-  ];
+  ]);
 
   let name = $state("");
   let framework = $state("static");
@@ -44,7 +45,7 @@
 
   async function createDeploy() {
     if (!name.trim()) {
-      error = "请输入站点名称";
+      error = $t("Hosting.new_name_required");
       return;
     }
     isCreating = true;
@@ -65,7 +66,7 @@
       });
       const dep = await res.json();
       if (!res.ok) {
-        error = dep.error || "创建失败";
+        error = dep.error || $t("Hosting.new_create_failed");
         isCreating = false;
         return;
       }
@@ -93,17 +94,17 @@
   }
 </script>
 
-<PagePattern kind="form" title="新建部署" description="创建一个新的前端站点部署">
+<PagePattern kind="form" title={$t("Hosting.new_title")} description={$t("Hosting.new_desc")}>
   {#if error}
     <FeedbackNotice tone="danger" message={error} />
   {/if}
 
   <ProForm submitter={false} onFinish={() => void createDeploy()}>
-    <DataPanel title="基础信息">
-      <ProFormText name="name" label="站点名称" bind:value={name} placeholder="my-awesome-site" required={true} />
+    <DataPanel title={$t("Hosting.new_basic_info")}>
+      <ProFormText name="name" label={$t("Hosting.new_site_name")} bind:value={name} placeholder="my-awesome-site" required={true} />
     </DataPanel>
 
-    <DataPanel title="选择框架" class="mt-4">
+    <DataPanel title={$t("Hosting.new_select_framework")} class="mt-4">
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {#each FRAMEWORKS as fw (fw.id)}
           <button
@@ -121,44 +122,44 @@
       </div>
     </DataPanel>
 
-    <DataPanel title="部署方式" class="mt-4">
+    <DataPanel title={$t("Hosting.new_deploy_mode")} class="mt-4">
       <div class="mb-4 flex gap-2">
         <Button variant={deployMode === "git" ? "default" : "outline"} type="button" class="flex-1" onclick={() => { deployMode = "git"; }}>
-          <FolderGit2 size={15} /> Git 仓库
+          <FolderGit2 size={15} /> {$t("Hosting.new_mode_git")}
         </Button>
         <Button variant={deployMode === "upload" ? "default" : "outline"} type="button" class="flex-1" onclick={() => { deployMode = "upload"; }}>
-          <Upload size={15} /> 直接上传
+          <Upload size={15} /> {$t("Hosting.new_mode_upload")}
         </Button>
       </div>
 
       {#if deployMode === "git"}
         <ProFormText
           name="git_url"
-          label="Git 仓库 URL"
-          tooltip="支持 GitHub、GitLab、Gitee、GitCode 等任何 Git 仓库"
+          label={$t("Hosting.new_git_url")}
+          tooltip={$t("Hosting.new_git_url_tooltip")}
           bind:value={gitUrl}
           placeholder="https://github.com/user/repo.git"
         />
-        <ProFormText name="git_branch" label="分支" bind:value={gitBranch} placeholder="main" />
+        <ProFormText name="git_branch" label={$t("Hosting.branch")} bind:value={gitBranch} placeholder="main" />
       {:else}
-        <p class="py-3 text-center text-xs text-muted-foreground">创建部署后，可在站点设置中上传 tar.zst 文件进行部署</p>
+        <p class="py-3 text-center text-xs text-muted-foreground">{$t("Hosting.new_upload_hint")}</p>
       {/if}
     </DataPanel>
 
     <DataPanel class="mt-4">
-      <ProFormGroup title="高级构建设置（可选）" subTitle="留空将使用所选框架的默认配置" collapsible={true} defaultCollapsed={true}>
-        <ProFormText name="build_command" label="构建命令" bind:value={buildCommand} placeholder={selectedFw?.id === "static" ? "无需构建" : "npm run build"} />
-        <ProFormText name="output_dir" label="输出目录" bind:value={outputDir} placeholder="dist" />
-        <ProFormText name="install_command" label="安装命令" bind:value={installCommand} placeholder="npm install" />
+      <ProFormGroup title={$t("Hosting.new_advanced_title")} subTitle={$t("Hosting.new_advanced_desc")} collapsible={true} defaultCollapsed={true}>
+        <ProFormText name="build_command" label={$t("Hosting.build_command")} bind:value={buildCommand} placeholder={selectedFw?.id === "static" ? $t("Hosting.new_no_build") : "npm run build"} />
+        <ProFormText name="output_dir" label={$t("Hosting.output_dir")} bind:value={outputDir} placeholder="dist" />
+        <ProFormText name="install_command" label={$t("Hosting.install_command")} bind:value={installCommand} placeholder="npm install" />
         {#if selectedFw?.ssr}
-          <ProFormText name="health_check_path" label="健康检查路径" tooltip="收到任意非 5xx HTTP 响应即视为就绪" bind:value={healthCheckPath} placeholder="/" />
+          <ProFormText name="health_check_path" label={$t("Hosting.health_check_path")} tooltip={$t("Hosting.health_check_tooltip")} bind:value={healthCheckPath} placeholder="/" />
         {/if}
       </ProFormGroup>
     </DataPanel>
 
     <Button type="submit" disabled={isCreating || !name.trim()} class="mt-4 w-full">
       {#if isCreating}<Loader2 size={16} class="animate-spin" />{:else}<Rocket size={16} />{/if}
-      创建并部署
+      {$t("Hosting.new_submit")}
     </Button>
   </ProForm>
 </PagePattern>

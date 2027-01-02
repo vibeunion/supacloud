@@ -631,6 +631,15 @@ export function AuthShell({ children }: { children: (session: Session) => ReactN
       setSession(data.session ?? null);
       setLoading(false);
     });
+    const code = new URLSearchParams(window.location.search).get("code");
+    if (code) {
+      void supabase.auth.exchangeCodeForSession(code).then(({ data, error: exchangeErr }) => {
+        if (!active) return;
+        if (exchangeErr) setError(exchangeErr.message);
+        else setSession(data.session ?? null);
+        setLoading(false);
+      });
+    }
     if (import.meta.env.DEV) {
       void loadDevPersonas().then((list) => {
         if (active) setPersonas(list);
@@ -653,9 +662,12 @@ export function AuthShell({ children }: { children: (session: Session) => ReactN
     setSubmitting(true);
     try {
       if (mode === "reset") {
-        const res = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+        const res = await supabase.auth.signInWithOAuth({
+          provider: "oidc" as unknown as SupportedOAuthProvider,
+          options: { redirectTo: window.location.origin, queryParams: { kc_action: "UPDATE_PASSWORD" } },
+        });
         if (res.error) setError(res.error.message);
-        else setInfo("Password reset instructions sent if this email exists.");
+        else setInfo("Redirecting to FerrisKey OIDC password recovery.");
         return;
       }
       const res = mode === "signin"
@@ -906,6 +918,12 @@ onMounted(async () => {
   const { data } = await supabase.auth.getSession();
   session.value = data.session ?? null;
   loading.value = false;
+  const code = new URLSearchParams(window.location.search).get("code");
+  if (code) {
+    const { data: exchanged, error: exchangeErr } = await supabase.auth.exchangeCodeForSession(code);
+    if (exchangeErr) error.value = exchangeErr.message;
+    else session.value = exchanged.session ?? null;
+  }
   if (isDev) {
     personas.value = await loadDevPersonas();
   }
@@ -926,9 +944,12 @@ async function onSubmit() {
   submitting.value = true;
   try {
     if (mode.value === "reset") {
-      const res = await supabase.auth.resetPasswordForEmail(email.value, { redirectTo: window.location.origin });
+      const res = await supabase.auth.signInWithOAuth({
+        provider: "oidc" as unknown as SupportedOAuthProvider,
+        options: { redirectTo: window.location.origin, queryParams: { kc_action: "UPDATE_PASSWORD" } },
+      });
       if (res.error) error.value = res.error.message;
-      else info.value = "Password reset instructions sent if this email exists.";
+      else info.value = "Redirecting to FerrisKey OIDC password recovery.";
       return;
     }
     const res = mode.value === "signin"
@@ -1171,6 +1192,15 @@ onMount(() => {
     session = data.session ?? null;
     loading = false;
   });
+  const code = new URLSearchParams(window.location.search).get("code");
+  if (code) {
+    void supabase.auth.exchangeCodeForSession(code).then(({ data, error: exchangeErr }) => {
+      if (!active) return;
+      if (exchangeErr) error = exchangeErr.message;
+      else session = data.session ?? null;
+      loading = false;
+    });
+  }
   if (isDev) {
     void loadDevPersonas().then((list) => {
       if (active) personas = list;
@@ -1193,9 +1223,12 @@ async function onSubmit(event: SubmitEvent) {
   submitting = true;
   try {
     if (mode === "reset") {
-      const res = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+      const res = await supabase.auth.signInWithOAuth({
+        provider: "oidc" as unknown as SupportedOAuthProvider,
+        options: { redirectTo: window.location.origin, queryParams: { kc_action: "UPDATE_PASSWORD" } },
+      });
       if (res.error) error = res.error.message;
-      else info = "Password reset instructions sent if this email exists.";
+      else info = "Redirecting to FerrisKey OIDC password recovery.";
       return;
     }
     const res = mode === "signin"

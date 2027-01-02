@@ -1238,6 +1238,9 @@ async fn run_server_subcommand(
         {
             ferriskey_source = fk_resolved.source.as_str();
             ferriskey_child_url = Some(fk_child.upstream_url.clone());
+            if let Some(ref jwks) = fk_child.jwks_json {
+                std::env::set_var("JWT_JWKS", jwks);
+            }
             Some(fk_child)
         } else if want_gotrue {
             let gotrue_bin = discover_embedded_or_path_gotrue(

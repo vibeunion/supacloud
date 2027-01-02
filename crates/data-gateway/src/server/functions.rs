@@ -90,6 +90,58 @@ pub(super) async fn handle_function_dispatch(
             limit_rps: tenant.rate_limit_rps,
         });
     }
+    if let Some(ref control_pool) = state.control_db {
+        if let Some(budget) =
+            crate::gateway::load_project_capacity_budget(control_pool, &project_ref).await
+        {
+            if budget.get("pressure").and_then(Value::as_str) == Some("exhausted") {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({
+                        "error": "CAPACITY_EXHAUSTED",
+                        "message": "Project capacity budget is exhausted",
+                    })),
+                )
+                    .into_response();
+            }
+            if let Some(max_inv) = budget
+                .get("max_function_invocations")
+                .and_then(Value::as_i64)
+            {
+                let used = crate::gateway::query_usage_dimension_total(
+                    control_pool,
+                    &project_ref,
+                    "function",
+                )
+                .await;
+                if used >= max_inv {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({
+                            "error": "CAPACITY_EXHAUSTED",
+                            "message": "Project function invocation quota exceeded",
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            if let Some(max_cpu) = budget.get("max_cpu_milliseconds").and_then(Value::as_i64) {
+                let used =
+                    crate::gateway::query_usage_dimension_total(control_pool, &project_ref, "cpu")
+                        .await;
+                if used >= max_cpu {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({
+                            "error": "CAPACITY_EXHAUSTED",
+                            "message": "Project CPU milliseconds quota exceeded",
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
     let decider = state.function_auth.decider(&project_ref, &slug);
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
     let tenants_dir = state.auth_admin.tenants_dir();
@@ -479,6 +531,24 @@ pub(super) async fn handle_function_dispatch(
                             .insert(HeaderName::from_static("x-supacloud-preferred-region"), hv);
                     }
                 }
+                if let Some(ref control_pool) = state.control_db {
+                    let pool = control_pool.clone();
+                    let pref = project_ref.clone();
+                    let obs = format!("fn-bg:{id}");
+                    let subj = slug.clone();
+                    tokio::spawn(async move {
+                        crate::gateway::record_project_usage_receipt(
+                            &pool,
+                            &pref,
+                            "function",
+                            "function_invocations",
+                            1,
+                            &obs,
+                            Some(&subj),
+                        )
+                        .await;
+                    });
+                }
                 return resp;
             }
             Err(err) => return map_gateway_err(err),
@@ -551,6 +621,37 @@ pub(super) async fn handle_function_dispatch(
             let status_u16 = resp.status().as_u16();
             let resp_headers = resp.headers().clone();
             let crashed = resp_headers.get("x-supacloud-worker-crashed").is_some();
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            if let Some(ref control_pool) = state.control_db {
+                let pool = control_pool.clone();
+                let pref = project_ref.clone();
+                let obs_fn = format!("fn:{request_id}");
+                let obs_cpu = format!("cpu:{request_id}");
+                let subj = slug.clone();
+                let cpu_ms = i64::try_from(elapsed_ms.max(1)).unwrap_or(1);
+                tokio::spawn(async move {
+                    crate::gateway::record_project_usage_receipt(
+                        &pool,
+                        &pref,
+                        "function",
+                        "function_invocations",
+                        1,
+                        &obs_fn,
+                        Some(&subj),
+                    )
+                    .await;
+                    crate::gateway::record_project_usage_receipt(
+                        &pool,
+                        &pref,
+                        "cpu",
+                        "cpu_milliseconds",
+                        cpu_ms,
+                        &obs_cpu,
+                        Some(&subj),
+                    )
+                    .await;
+                });
+            }
             state.telemetry.record(
                 TailTelemetryEvent {
                     request_id,
@@ -559,7 +660,7 @@ pub(super) async fn handle_function_dispatch(
                     method: method.as_str().to_owned(),
                     path: subpath,
                     status: status_u16,
-                    duration_ms: started.elapsed().as_millis() as u64,
+                    duration_ms: elapsed_ms,
                     background_queued: false,
                     dev_session_routed: dev_routed,
                     timestamp_ms: now,

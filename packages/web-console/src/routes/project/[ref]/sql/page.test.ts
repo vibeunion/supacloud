@@ -70,7 +70,7 @@ test("SQL editor isolates projects, validates responses and survives unavailable
   try {
     const result = await Bun.build({
       entrypoints: [localFile("page.test-entry.ts")],
-      target: "browser", format: "esm", conditions: ["svelte", "browser"], external: ["node:assert"],
+      target: "browser", format: "esm", conditions: ["svelte", "browser"], external: ["node:assert", "monaco-editor"],
       plugins: [compiler()],
     });
     if (!result.success) throw new AggregateError(result.logs, "SQL fixture build failed");

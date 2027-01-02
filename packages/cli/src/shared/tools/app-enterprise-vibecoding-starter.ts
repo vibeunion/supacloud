@@ -289,6 +289,15 @@ export default defineSupacloudConfig({
                 ],
             },
         }),
+        "supabase/functions/expenses-sla_sweep/index.ts": `export default {
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== "POST") {
+      return Response.json({ error: "Method not allowed" }, { status: 405 });
+    }
+    return Response.json({ ok: true, job: "expenses.sla_sweep", swept: 0 });
+  },
+};
+`,
         "package.json": json({
             name,
             version: "0.0.0",
@@ -305,7 +314,7 @@ export default defineSupacloudConfig({
             },
             dependencies: {
                 "@supacloud/app": `^${appMetadata.version}`,
-                "@supacloud/app-svelte": "^0.10.2",
+                "@supacloud/app-svelte": "^0.16.0",
                 "@supacloud/host": `^${hostMetadata.version}`,
                 "@supacloud/commands": `^${commandsMetadata.version}`,
                 "@supacloud/contracts": `^${contractsMetadata.version}`,

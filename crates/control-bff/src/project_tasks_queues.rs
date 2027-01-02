@@ -282,6 +282,42 @@ pub async fn task_action_handler(
     }
     let is_cancel = uri.path().ends_with("/cancel");
     let action = if is_cancel { "cancelled" } else { "queued" };
+    if !is_cancel {
+        let budget = if let Some(pool) = state.meta_pool.as_ref() {
+            if let Ok(client) = pool.inner().get().await {
+                client
+                    .query_opt(
+                        "SELECT budget FROM public.tenant_capacity_policies WHERE project_ref = $1 LIMIT 1",
+                        &[&project_ref],
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.try_get::<_, Value>(0).ok())
+            } else {
+                None
+            }
+        } else {
+            state
+                .mem
+                .lock()
+                .capacity_policies
+                .get(&project_ref)
+                .cloned()
+        };
+        if budget
+            .as_ref()
+            .and_then(|b| b.get("pressure"))
+            .and_then(Value::as_str)
+            == Some("exhausted")
+        {
+            return json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "CAPACITY_EXHAUSTED",
+                "Project capacity budget is exhausted",
+            );
+        }
+    }
     let mut preferred_region = headers
         .get("x-supacloud-preferred-region")
         .and_then(|v| v.to_str().ok())
@@ -332,6 +368,28 @@ pub async fn task_action_handler(
                         {
                             preferred_region = Some(db_reg);
                         }
+                        let obs_id = format!("task-retry:{task_id}:{}", Uuid::new_v4());
+                        let receipt_id = supacloud_meta_db::crypto::sha256_hex(&format!(
+                            "{project_ref}:function:{obs_id}"
+                        ));
+                        let _ = client
+                            .execute(
+                                "WITH ins AS (
+                                   INSERT INTO public.usage_receipts
+                                     (receipt_id, project_ref, dimension, unit, quantity, observed_at, observation_id, subject)
+                                   VALUES ($1, $2, 'function', 'function_invocations', 1, NOW(), $3, 'task-retry')
+                                   ON CONFLICT (project_ref, observation_id) DO NOTHING
+                                   RETURNING project_ref, dimension, unit, quantity, date_trunc('hour', observed_at) AS win
+                                 )
+                                 INSERT INTO public.usage_counters (project_ref, dimension, unit, window_start, quantity, receipt_count)
+                                 SELECT project_ref, dimension, unit, win, quantity, 1 FROM ins
+                                 ON CONFLICT (project_ref, dimension, window_start)
+                                 DO UPDATE SET
+                                   quantity = public.usage_counters.quantity + EXCLUDED.quantity,
+                                   receipt_count = public.usage_counters.receipt_count + 1",
+                                &[&receipt_id, &project_ref, &obs_id],
+                            )
+                            .await;
                     }
                 }
             }

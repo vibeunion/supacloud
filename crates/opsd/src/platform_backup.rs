@@ -139,6 +139,10 @@ pub struct PlatformBackupConfig {
     pub min_free_bytes: u64,
     pub pg_dump_bin: Option<String>,
     pub pg_restore_bin: Option<String>,
+    #[serde(default)]
+    pub storage_root: Option<PathBuf>,
+    #[serde(default)]
+    pub frontends_root: Option<PathBuf>,
     pub retention: BackupRetentionPolicy,
     pub pgbackrest: PgBackRestConfig,
 }
@@ -164,6 +168,23 @@ impl PlatformBackupConfig {
             }
             config_paths.push(PathBuf::from("/opt/supacloud/config.env"));
         }
+        let storage_root = std::env::var("STORAGE_MOUNT_POINT")
+            .or_else(|_| std::env::var("SUPACLOUD_STORAGE_DIR"))
+            .ok()
+            .map(|v| PathBuf::from(v.trim()))
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let d = PathBuf::from("/data/storage");
+                d.is_dir().then_some(d)
+            });
+        let frontends_root = std::env::var("SUPACLOUD_FRONTENDS_DIR")
+            .ok()
+            .map(|v| PathBuf::from(v.trim()))
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let d = PathBuf::from("/var/supacloud/frontends");
+                d.is_dir().then_some(d)
+            });
         Self {
             enabled: env_bool("SUPACLOUD_AUTOBACKUP_ENABLED", true),
             backup_root: std::env::var(PLATFORM_BACKUP_DIR_ENV)
@@ -198,6 +219,8 @@ impl PlatformBackupConfig {
             pg_restore_bin: std::env::var("SUPACLOUD_PG_RESTORE_BIN")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
+            storage_root,
+            frontends_root,
             retention: BackupRetentionPolicy::from_env(),
             pgbackrest: PgBackRestConfig::from_env(),
         }
@@ -433,6 +456,12 @@ pub struct PlatformBackupManifest {
     pub database: DatabaseBackupEvidence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iam_database: Option<DatabaseBackupEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_databases: Vec<DatabaseBackupEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<ConfigBackupEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontends: Option<ConfigBackupEntry>,
     pub functions: FunctionsBackupSummary,
     pub configs: Vec<ConfigBackupEntry>,
     pub total_files: usize,
@@ -600,7 +629,7 @@ fn stderr_snippet(output: &Output) -> String {
     raw.trim().chars().take(400).collect()
 }
 
-fn backup_named_database(
+pub(crate) fn backup_named_database(
     snapshot_dir: &Path,
     config: &PlatformBackupConfig,
     database_url: &str,
@@ -720,10 +749,10 @@ fn backup_iam_database(
 }
 
 #[derive(Default)]
-struct CopyStats {
-    files: usize,
-    bytes: u64,
-    warnings: Vec<String>,
+pub(crate) struct CopyStats {
+    pub(crate) files: usize,
+    pub(crate) bytes: u64,
+    pub(crate) warnings: Vec<String>,
 }
 
 fn copy_regular_file(
@@ -756,7 +785,7 @@ fn copy_regular_file(
     Ok(())
 }
 
-fn copy_tree(
+pub(crate) fn copy_tree(
     src: &Path,
     dst: &Path,
     hardlink: bool,
@@ -1149,19 +1178,46 @@ pub fn create_platform_backup(
     let build_result = (|| -> Result<PlatformBackupManifest, String> {
         let database = backup_control_database(&temp_dir, config)?;
         let iam_database = backup_iam_database(&temp_dir, config)?;
+        let (tenant_databases, tenant_warnings) =
+            crate::platform_backup_routes::backup_tenant_databases(&temp_dir, config);
+        let (storage, storage_warnings) = crate::platform_backup_routes::backup_optional_tree(
+            config.storage_root.as_deref(),
+            &temp_dir,
+            "storage",
+        )?;
+        let (frontends, frontend_warnings) = crate::platform_backup_routes::backup_optional_tree(
+            config.frontends_root.as_deref(),
+            &temp_dir,
+            "frontends",
+        )?;
         let (functions, function_warnings) = backup_functions(&config.functions_root, &temp_dir)?;
         let (configs, config_stats) = backup_config_paths(config, &temp_dir)?;
         let mut warnings = function_warnings;
         warnings.extend(config_stats.warnings);
+        warnings.extend(tenant_warnings);
+        warnings.extend(storage_warnings);
+        warnings.extend(frontend_warnings);
         let iam_file_count = usize::from(iam_database.is_some());
         let iam_bytes = iam_database.as_ref().map_or(0, |d| d.bytes);
+        let tenant_files = tenant_databases.len();
+        let tenant_bytes: u64 = tenant_databases.iter().map(|d| d.bytes).sum();
+        let storage_files = storage.as_ref().map_or(0, |s| s.files);
+        let storage_bytes = storage.as_ref().map_or(0, |s| s.bytes);
+        let frontend_files = frontends.as_ref().map_or(0, |f| f.files);
+        let frontend_bytes = frontends.as_ref().map_or(0, |f| f.bytes);
         let total_files = 1usize
             .saturating_add(iam_file_count)
+            .saturating_add(tenant_files)
+            .saturating_add(storage_files)
+            .saturating_add(frontend_files)
             .saturating_add(functions.files)
             .saturating_add(config_stats.files);
         let total_source_bytes = database
             .bytes
             .saturating_add(iam_bytes)
+            .saturating_add(tenant_bytes)
+            .saturating_add(storage_bytes)
+            .saturating_add(frontend_bytes)
             .saturating_add(functions.bytes)
             .saturating_add(config_stats.bytes);
         let created_at = jiff::Timestamp::from_millisecond(now_ms)
@@ -1174,6 +1230,9 @@ pub fn create_platform_backup(
             hostname: hostname(),
             database,
             iam_database,
+            tenant_databases,
+            storage,
+            frontends,
             functions,
             configs,
             total_files,
@@ -1223,9 +1282,15 @@ pub struct PlatformRestoreReport {
     pub snapshot_id: String,
     pub control_database_restored: String,
     pub iam_database_restored: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_databases_restored: Vec<String>,
+    #[serde(default)]
+    pub storage_restored: bool,
+    #[serde(default)]
+    pub frontends_restored: bool,
 }
 
-fn restore_named_database(
+pub(crate) fn restore_named_database(
     snapshot_dir: &Path,
     evidence: &DatabaseBackupEvidence,
     database_url: &str,
@@ -1347,11 +1412,29 @@ pub fn restore_platform_backup(
     } else {
         None
     };
+    let tenant_databases_restored = crate::platform_backup_routes::restore_tenant_databases(
+        snapshot_dir,
+        &manifest.tenant_databases,
+        config,
+    )?;
+    let storage_restored = crate::platform_backup_routes::restore_optional_tree(
+        snapshot_dir,
+        manifest.storage.as_ref(),
+        config.storage_root.as_deref(),
+    )?;
+    let frontends_restored = crate::platform_backup_routes::restore_optional_tree(
+        snapshot_dir,
+        manifest.frontends.as_ref(),
+        config.frontends_root.as_deref(),
+    )?;
 
     Ok(PlatformRestoreReport {
         snapshot_id: manifest.snapshot_id,
         control_database_restored: control_db,
         iam_database_restored: iam_db,
+        tenant_databases_restored,
+        storage_restored,
+        frontends_restored,
     })
 }
 
@@ -1498,6 +1581,8 @@ mod tests {
             functions_root: functions_root.clone(),
             snapshot_dir: runtime_dir.clone(),
             tenants_dir: root.join("tenants"),
+            storage_root: None,
+            frontends_root: None,
             config_paths: vec![config_dir.clone(), runtime_dir.clone()],
             database_url: Some("postgresql://user:pass@127.0.0.1:5432/supacloud_meta".to_owned()),
             iam_database_url: Some(
@@ -1599,6 +1684,8 @@ mod tests {
             functions_root: root.join("functions"),
             snapshot_dir: root.join("runtime"),
             tenants_dir: root.join("tenants"),
+            storage_root: None,
+            frontends_root: None,
             config_paths: Vec::new(),
             database_url: None,
             iam_database_url: None,
@@ -1677,6 +1764,8 @@ exit 0
             functions_root: root.join("functions"),
             snapshot_dir: root.join("runtime"),
             tenants_dir: root.join("tenants"),
+            storage_root: None,
+            frontends_root: None,
             config_paths: Vec::new(),
             database_url: Some("postgresql://user:pass@127.0.0.1:5432/supacloud_meta".to_owned()),
             iam_database_url: Some(

@@ -740,3 +740,71 @@ async fn deploy_project_function_automatically_publishes_scba_bundle_to_cluster_
 
     std::env::remove_var("SUPACLOUD_FUNCTIONS_DIR");
 }
+
+#[tokio::test]
+async fn deploy_project_function_enforces_capacity_budget_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(
+        ControlBffState::new(
+            supacloud_meta_db::ControlPlaneAuthResolver::new(
+                Some("cap-test-tok".to_owned()),
+                supacloud_meta_db::StudioSessionManager::new(
+                    Arc::new(supacloud_meta_db::InMemoryStudioSessionStore::new()),
+                    "admin",
+                    "secret-pw",
+                ),
+                Arc::new(supacloud_meta_db::InMemoryProjectCatalogStore::default()),
+            ),
+            None,
+            Arc::new(supacloud_meta_db::MemoryAuditSink::default()),
+            "0123456789abcdef0123456789abcdef",
+            "supacloud-edge-supervisor",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8081",
+        )
+        .with_master_token(Some("cap-test-tok".to_owned())),
+    );
+    let root = dir.path();
+    state
+        .mem
+        .lock()
+        .capacity_policies
+        .insert("proj_cap".to_owned(), json!({ "pressure": "exhausted" }));
+    let empty_patch = Map::new();
+    let resp = super::lifecycle::enforce_function_capacity_budget(
+        &state,
+        root,
+        "proj_cap",
+        true,
+        &empty_patch,
+    )
+    .await
+    .expect_err("exhausted pressure should reject");
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    state.mem.lock().capacity_policies.insert(
+        "proj_cap".to_owned(),
+        json!({ "pressure": "normal", "max_functions": 0, "max_memory_mib": 128 }),
+    );
+    let resp = super::lifecycle::enforce_function_capacity_budget(
+        &state,
+        root,
+        "proj_cap",
+        true,
+        &empty_patch,
+    )
+    .await
+    .expect_err("max_functions=0 should reject new function");
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let mem_patch = json!({ "limits": { "memory_mib": 256 } })
+        .as_object()
+        .cloned()
+        .unwrap();
+    let resp = super::lifecycle::enforce_function_capacity_budget(
+        &state, root, "proj_cap", false, &mem_patch,
+    )
+    .await
+    .expect_err("memory_mib over budget should reject");
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}

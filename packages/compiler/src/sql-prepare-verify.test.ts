@@ -90,11 +90,11 @@ test("verifySqlQueriesAgainstPostgres builds offline cache in live mode and flag
     schemaHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   });
   expect(offlineMiss.ok).toBe(false);
-  expect(offlineMiss.diagnostics.some((d) => d.errorCode === "SC6011")).toBe(true);
-  expect(offlineMiss.diagnostics.some((d) => d.errorCode === "SC6010")).toBe(true);
+  expect(offlineMiss.diagnostics.some((d) => d.errorCode === "SC6031")).toBe(true);
+  expect(offlineMiss.diagnostics.some((d) => d.errorCode === "SC6030")).toBe(true);
 });
 
-test("verifySqlQueriesAgainstPostgres emits SC6009 when PG PREPARE rejects SQL", async () => {
+test("verifySqlQueriesAgainstPostgres emits SC6029 when PG PREPARE rejects SQL", async () => {
   const queries = extractStaticSqlQueriesFromSource([
     {
       file: "src/broken.ts",
@@ -117,7 +117,7 @@ test("verifySqlQueriesAgainstPostgres emits SC6009 when PG PREPARE rejects SQL",
     executor: badExecutor,
   });
   expect(result.ok).toBe(false);
-  expect(result.diagnostics[0]?.errorCode).toBe("SC6009");
+  expect(result.diagnostics[0]?.errorCode).toBe("SC6029");
   expect(result.diagnostics[0]?.message).toContain('column "nope" does not exist');
 });
 

@@ -3,6 +3,7 @@
   import { apiClient } from "$lib/api";
   import { requestValidatedJson } from "$lib/validated-json";
   import { ChevronLeft, ChevronRight, Database, RefreshCw } from "lucide-svelte";
+  import { t } from "svelte-i18n";
 
   let { projectRef, openTable }: { projectRef: string; openTable: (sql: string, name: string) => void } = $props();
   type Table = { table_schema: string; table_name: string };
@@ -18,10 +19,10 @@
   function decode(value: unknown): { data: Table[]; total: number } {
     if (!value || typeof value !== "object" || !("data" in value) || !Array.isArray(value.data)
       || !("total" in value) || typeof value.total !== "number" || !Number.isSafeInteger(value.total)
-      || value.total < 0 || value.data.length > pageSize) throw new Error("表目录格式无效");
+      || value.total < 0 || value.data.length > pageSize) throw new Error($t("SqlEditor.explorer_invalid_format"));
     return { total: value.total, data: value.data.map(item => {
       if (!item || typeof item !== "object" || typeof item.table_schema !== "string" || typeof item.table_name !== "string"
-        || !item.table_schema || !item.table_name) throw new Error("表目录格式无效");
+        || !item.table_schema || !item.table_name) throw new Error($t("SqlEditor.explorer_invalid_format"));
       return { table_schema: item.table_schema, table_name: item.table_name };
     }) };
   }
@@ -41,7 +42,7 @@
       ).then(result => {
         if (!controller.signal.aborted) { rows = result.data; total = result.total; }
       }).catch(() => {
-        if (!controller.signal.aborted) error = "表目录暂不可用";
+        if (!controller.signal.aborted) error = $t("SqlEditor.explorer_unavailable");
       }).finally(() => {
         if (!controller.signal.aborted) loading = false;
       });
@@ -54,19 +55,19 @@
   }
 </script>
 
-<aside aria-label="数据库目录" class="flex flex-col border-r min-h-0 w-56 max-w-[40%] shrink-0">
+<aside aria-label={$t("SqlEditor.explorer_toggle_title")} class="flex flex-col border-r min-h-0 w-56 max-w-[40%] shrink-0">
   <div class="flex items-center justify-between border-b px-3 py-2 text-xs">
     <span class="flex items-center gap-2"><Database size={13} /> public</span>
-    <button onclick={() => refresh += 1} disabled={loading} title="刷新表目录" aria-label="刷新表目录" class="p-1 disabled:opacity-50">
+    <button onclick={() => refresh += 1} disabled={loading} title={$t("SqlEditor.explorer_refresh_title")} aria-label={$t("SqlEditor.explorer_refresh_title")} class="p-1 disabled:opacity-50">
       <RefreshCw size={13} class={loading ? "animate-spin" : ""} />
     </button>
   </div>
-  <Input aria-label="搜索数据表" bind:value={search} oninput={() => offset = 0} placeholder="搜索数据表"
+  <Input aria-label={$t("SqlEditor.explorer_search_placeholder")} bind:value={search} oninput={() => offset = 0} placeholder={$t("SqlEditor.explorer_search_placeholder")}
     class="m-2 min-w-0 rounded border bg-transparent px-2 py-1 text-xs" />
   <div class="flex-1 overflow-auto">
-    {#if loading}<p role="status" class="px-3 py-2 text-xs text-muted-foreground">加载中...</p>
+    {#if loading}<p role="status" class="px-3 py-2 text-xs text-muted-foreground">{$t("Common.loading")}</p>
     {:else if error}<p role="alert" class="px-3 py-2 text-xs text-destructive">{error}</p>
-    {:else if rows.length === 0}<p class="px-3 py-2 text-xs text-muted-foreground">没有匹配的数据表</p>
+    {:else if rows.length === 0}<p class="px-3 py-2 text-xs text-muted-foreground">{$t("SqlEditor.explorer_empty")}</p>
     {:else}
       {#each rows as row (`${row.table_schema}.${row.table_name}`)}
         <button onclick={() => select(row)} title={row.table_name}
@@ -75,8 +76,8 @@
     {/if}
   </div>
   <div class="flex justify-between items-center border-t p-2 text-xs">
-    <button disabled={loading || offset === 0} onclick={() => offset = Math.max(0, offset - pageSize)} title="上一页" aria-label="上一页" class="p-1 disabled:opacity-30"><ChevronLeft size={14} /></button>
-    <span>{total} 张表</span>
-    <button disabled={loading || offset + pageSize >= total} onclick={() => offset += pageSize} title="下一页" aria-label="下一页" class="p-1 disabled:opacity-30"><ChevronRight size={14} /></button>
+    <button disabled={loading || offset === 0} onclick={() => offset = Math.max(0, offset - pageSize)} title={$t("SqlEditor.explorer_prev_page")} aria-label={$t("SqlEditor.explorer_prev_page")} class="p-1 disabled:opacity-30"><ChevronLeft size={14} /></button>
+    <span>{$t("SqlEditor.explorer_table_count", { values: { count: total } })}</span>
+    <button disabled={loading || offset + pageSize >= total} onclick={() => offset += pageSize} title={$t("SqlEditor.explorer_next_page")} aria-label={$t("SqlEditor.explorer_next_page")} class="p-1 disabled:opacity-30"><ChevronRight size={14} /></button>
   </div>
 </aside>

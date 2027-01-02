@@ -7,6 +7,7 @@
   import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
   import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
   import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import { t } from "svelte-i18n";
 
   interface StoragePolicy {
     policyname: string;
@@ -79,34 +80,34 @@
 <PagePattern
   kind="list"
   pageId="storage-policies"
-  title="Storage 策略"
-  description="Storage schema 上的 RLS 策略管理（objects / buckets 表）"
+  title={$t("Storage.policies_title")}
+  description={$t("Storage.policies_desc")}
   state={pageState}
-  stateTitle={pageState === "error" ? (loadError || "加载失败") : pageState === "empty" ? "暂无 Storage RLS 策略" : "加载中..."}
-  stateDescription={pageState === "empty" ? "为 storage.objects 和 storage.buckets 表创建 RLS 策略" : pageState === "error" ? loadError || undefined : undefined}
+  stateTitle={pageState === "error" ? (loadError || $t("Storage.policies_load_failed")) : pageState === "empty" ? $t("Storage.policies_empty_title") : $t("Common.loading")}
+  stateDescription={pageState === "empty" ? $t("Storage.policies_empty_desc") : pageState === "error" ? loadError || undefined : undefined}
   retry={() => { void policiesQuery.refetch(); }}
   class="h-full"
 >
   {#snippet toolbar()}
-    <FilterToolbar bind:query={searchQuery} placeholder="搜索策略名或表名..." clearLabel="清除搜索" />
+    <FilterToolbar bind:query={searchQuery} placeholder={$t("Storage.policies_search_placeholder")} clearLabel={$t("Common.clear_search")} />
   {/snippet}
 
   {#if loadError && policies.length > 0}
     <div class="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-mono">{loadError}</div>
   {/if}
   {#if filteredPolicies.length === 0}
-    <DataState state="filtered-empty" title="没有匹配结果" description="请调整或清除搜索条件。" />
+    <DataState state="filtered-empty" title={$t("Storage.policies_filtered_empty")} description={$t("Storage.policies_filtered_desc")} />
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto max-h-[65vh]">
         <Table.Root class="w-full text-left text-xs">
           <Table.Header class="bg-muted/30 border-b sticky top-0">
             <Table.Row>
-              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">策略名</Table.Head>
-              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">表</Table.Head>
-              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">操作</Table.Head>
-              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">类型</Table.Head>
-              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">条件</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Storage.policies_col_name")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Storage.policies_col_table")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Storage.policies_col_action")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Storage.policies_col_type")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Storage.policies_col_condition")}</Table.Head>
             </Table.Row>
           </Table.Header>
           <Table.Body class="divide-y divide-border/20 font-mono">

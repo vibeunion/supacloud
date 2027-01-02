@@ -12,9 +12,10 @@
   import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { t } from "svelte-i18n";
-  import { ArrowRightLeft, Ban, CheckCircle2, KeyRound, Link2, Mail, Shield, UserPlus } from "lucide-svelte";
+  import { ArrowRightLeft, Ban, CheckCircle2, Eye, KeyRound, Link2, Mail, Shield, UserPlus } from "lucide-svelte";
   import { createMutation } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
+  import AuthUserDetailDrawer from "./AuthUserDetailDrawer.svelte";
 
   const projectRef = $derived(page.params.ref ?? "");
   const mutationScope = $derived({ projectRef, controller: new AbortController() });
@@ -34,6 +35,8 @@
   let newUserPassword = $state("");
   let confirmEmail = $state(true);
   let busyUserId = $state<string | null>(null);
+  let detailOpen = $state(false);
+  let selectedUser = $state<Record<string, unknown> | null>(null);
 
   function refreshUsers() {
     tableVersion += 1;
@@ -59,11 +62,11 @@
       if (!ownsMutation(scope)) return;
       closeInvite();
       refreshUsers();
-      toast.success("邀请已发送");
+      toast.success($t("AuthUsers.invite_sent"));
     },
     onError: (error: unknown, { scope }) => {
       if (!ownsMutation(scope)) return;
-      toast.error(error instanceof Error ? error.message : "邀请用户失败");
+      toast.error(error instanceof Error ? error.message : $t("AuthUsers.invite_failed"));
     },
   }));
 
@@ -75,18 +78,18 @@
       if (!ownsMutation(scope)) return;
       closeCreateUser();
       refreshUsers();
-      toast.success("用户已创建");
+      toast.success($t("AuthUsers.create_success"));
     },
     onError: (error: unknown, { scope }) => {
       if (!ownsMutation(scope)) return;
-      toast.error(error instanceof Error ? error.message : "新建用户失败");
+      toast.error(error instanceof Error ? error.message : $t("AuthUsers.create_failed"));
     },
   }));
 
   function inviteUser() {
     if (inviteMutation.isPending || mutationScope.controller.signal.aborted) return;
     if (!inviteEmail.trim()) {
-      toast.error("请输入邮箱地址");
+      toast.error($t("AuthUsers.email_required"));
       return;
     }
     inviteMutation.mutate({ scope: mutationScope, input: { email: inviteEmail.trim() } });
@@ -95,7 +98,7 @@
   function createUser() {
     if (createUserMutation.isPending || mutationScope.controller.signal.aborted) return;
     if (!newUserEmail.trim() || !newUserPassword) {
-      toast.error("邮箱和密码均为必填项");
+      toast.error($t("AuthUsers.email_and_password_required"));
       return;
     }
     createUserMutation.mutate({
@@ -267,6 +270,16 @@
             variant="ghost"
             size="icon-sm"
             type="button"
+            onclick={() => { selectedUser = record; detailOpen = true; }}
+            title={$t("AuthUsers.inspect_user")}
+            aria-label={$t("AuthUsers.inspect_user")}
+          >
+            <Eye class="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            type="button"
             disabled={busyUserId === uid}
             onclick={() => void toggleUserSuspension(record)}
             title={$t(banned ? "FerrisKey.users_action_unsuspend" : "FerrisKey.users_action_suspend")}
@@ -287,11 +300,11 @@
         rowActions={userRowActions}
       >
         {#snippet headerActions()}
-          <Button onclick={() => showCreateUser = true} size="sm" class="gap-2">
+          <Button onclick={() => { showCreateUser = true; }} size="sm" class="gap-2">
             <UserPlus class="h-4 w-4" />
-            新建用户
+            {$t("AuthUsers.create_user")}
           </Button>
-          <Button onclick={() => showInvite = true} variant="outline" size="sm" class="gap-2 border-primary/20 text-primary hover:bg-primary/10">
+          <Button onclick={() => { showInvite = true; }} variant="outline" size="sm" class="gap-2 border-primary/20 text-primary hover:bg-primary/10">
             <Mail class="h-4 w-4" />
             {$t("Auth.invite_user") || "Invite"}
           </Button>
@@ -306,11 +319,11 @@
           onsubmit={(event) => { event.preventDefault(); inviteUser(); }}
         >
           <div>
-            <h2 class="text-base font-semibold">邀请用户</h2>
-            <p class="mt-1 text-xs text-muted-foreground">将向该邮箱发送注册邀请。</p>
+            <h2 class="text-base font-semibold">{$t("AuthUsers.invite_title")}</h2>
+            <p class="mt-1 text-xs text-muted-foreground">{$t("AuthUsers.invite_desc")}</p>
           </div>
           <label class="block space-y-1.5">
-            <span class="text-xs font-medium">邮箱</span>
+            <span class="text-xs font-medium">{$t("AuthUsers.email_label")}</span>
             <Input
               bind:value={inviteEmail}
               type="email"
@@ -320,9 +333,9 @@
               class="w-full text-sm focus:ring-ring/40" />
           </label>
           <div class="flex justify-end gap-2">
-            <Button type="button" variant="outline" onclick={closeInvite}>取消</Button>
+            <Button type="button" variant="outline" onclick={closeInvite}>{$t("Common.cancel")}</Button>
             <Button type="submit" disabled={inviteMutation.isPending}>
-              {inviteMutation.isPending ? "发送中…" : "发送邀请"}
+              {inviteMutation.isPending ? $t("AuthUsers.sending") : $t("AuthUsers.send_invite")}
             </Button>
           </div>
         </form>
@@ -336,11 +349,11 @@
           onsubmit={(event) => { event.preventDefault(); createUser(); }}
         >
           <div>
-            <h2 class="text-base font-semibold">新建用户</h2>
-            <p class="mt-1 text-xs text-muted-foreground">创建邮箱密码用户，可选择直接确认邮箱。</p>
+            <h2 class="text-base font-semibold">{$t("AuthUsers.create_user")}</h2>
+            <p class="mt-1 text-xs text-muted-foreground">{$t("AuthUsers.create_desc")}</p>
           </div>
           <label class="block space-y-1.5">
-            <span class="text-xs font-medium">邮箱</span>
+            <span class="text-xs font-medium">{$t("AuthUsers.email_label")}</span>
             <Input
               bind:value={newUserEmail}
               type="email"
@@ -350,7 +363,7 @@
               class="w-full text-sm focus:ring-ring/40" />
           </label>
           <label class="block space-y-1.5">
-            <span class="text-xs font-medium">密码</span>
+            <span class="text-xs font-medium">{$t("AuthUsers.password_label")}</span>
             <Input
               bind:value={newUserPassword}
               type="password"
@@ -360,16 +373,23 @@
           </label>
           <label class="flex items-center gap-2 text-xs text-muted-foreground">
             <input bind:checked={confirmEmail} type="checkbox" />
-            直接确认邮箱
+            {$t("AuthUsers.confirm_email")}
           </label>
           <div class="flex justify-end gap-2">
-            <Button type="button" variant="outline" onclick={closeCreateUser}>取消</Button>
+            <Button type="button" variant="outline" onclick={closeCreateUser}>{$t("Common.cancel")}</Button>
             <Button type="submit" disabled={createUserMutation.isPending}>
-              {createUserMutation.isPending ? "创建中…" : "创建用户"}
+              {createUserMutation.isPending ? $t("AuthUsers.creating") : $t("AuthUsers.create_user")}
             </Button>
           </div>
         </form>
       </div>
     {/if}
   </div>
+
+  <AuthUserDetailDrawer
+    bind:open={detailOpen}
+    {projectRef}
+    user={selectedUser}
+    onDeleted={refreshUsers}
+  />
 </div>
