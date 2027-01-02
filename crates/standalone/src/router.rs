@@ -15,10 +15,8 @@ use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion_with_options,
     generate_typescript_database_types, parse_pg_dsn_endpoint,
 };
-use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectPaths,
-    ProjectSecrets,
-};
+use crate::embedded_runtime::sha256_hex;
+use crate::project_state::{mint_project_keys, ProjectPaths, ProjectSecrets};
 use crate::rest_plane::{reload_rest_catalog, RestPlaneState};
 use crate::storage_local::LocalStorageState;
 use crate::worker_host::{build_worker_host_router, WorkerHostState};
@@ -28,26 +26,27 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use deadpool_postgres::Pool;
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use supacloud_realtime_gateway::{
-    create_router as create_realtime_router, AppState as RealtimeAppState, ChannelHub, CrdtRoomHub,
-    PostgresListenerManager, ShapeStreamHub, TenantConfig, TenantRegistry,
+    EmbeddedRealtimeConfig, EmbeddedRealtimeRuntime, TenantConfig,
 };
 
 pub struct StandaloneControlState {
     pub version: &'static str,
     pub paths: ProjectPaths,
     pub secrets: ProjectSecrets,
+    pub public_api_url: String,
     pub pg_dsn: String,
     pub pool: Pool,
     pub rest: Arc<RestPlaneState>,
     pub worker: Arc<WorkerHostState>,
     pub auth_broker: Arc<StandaloneAuthBrokerState>,
     pub auth_mode: &'static str,
-    pub realtime_hub: Arc<ChannelHub>,
+    pub realtime: Mutex<Option<Arc<EmbeddedRealtimeRuntime>>>,
     pub embedded_pg: bool,
     pub has_embedded_bundle: bool,
     pub strict_parity: bool,
@@ -55,26 +54,20 @@ pub struct StandaloneControlState {
     pub app_delivery_tier: Option<String>,
 }
 
+impl StandaloneControlState {
+    pub async fn shutdown_realtime(&self) {
+        let rt = self.realtime.lock().take();
+        if let Some(runtime) = rt {
+            runtime.shutdown().await;
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ControlRpcRequest {
     pub method: String,
     #[serde(default)]
     pub params: Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct PublicBroadcastRequest {
-    pub messages: Option<Vec<BroadcastMessageItem>>,
-    pub topic: Option<String>,
-    pub event: Option<String>,
-    pub payload: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct BroadcastMessageItem {
-    pub topic: String,
-    pub event: Option<String>,
-    pub payload: Option<Value>,
 }
 
 async fn standalone_health(State(ctrl): State<Arc<StandaloneControlState>>) -> impl IntoResponse {
@@ -290,46 +283,45 @@ async fn control_rpc_handler(
     }
 }
 
-async fn realtime_http_broadcast(
-    State(ctrl): State<Arc<StandaloneControlState>>,
-    headers: HeaderMap,
-    Json(body): Json<PublicBroadcastRequest>,
-) -> Response {
-    let raw_tok = extract_raw_token_from_headers_or_query(&headers, None);
-    if let Err(msg) = resolve_standalone_credential(raw_tok.as_deref(), &ctrl.secrets) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized", "message": msg })),
-        )
-            .into_response();
+fn build_embedded_realtime_tenant(ctrl: &StandaloneControlState) -> TenantConfig {
+    let upgraded = ctrl.secrets.clone().with_derived_opaque_keys();
+    let (anon_jwt, service_jwt) = mint_project_keys(&upgraded)
+        .unwrap_or_else(|_| (String::new(), String::new()));
+    let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
+    let db_host = if ctrl.embedded_pg && pg_ep.host.starts_with('/') {
+        "127.0.0.1".to_owned()
+    } else {
+        pg_ep.host
+    };
+    let active_jwks = ctrl
+        .secrets
+        .runtime_jwks
+        .as_ref()
+        .and_then(|s| s.snapshot_json());
+
+    let mut reg = json!({
+        "id": upgraded.project_ref,
+        "jwt_secret": upgraded.jwt_secret,
+        "publishable_key": upgraded.publishable_key,
+        "secret_key_hash": sha256_hex(upgraded.secret_key.as_bytes()),
+        "legacy_api_keys_enabled": true,
+        "db_host": db_host,
+        "db_port": pg_ep.port,
+        "db_name": pg_ep.dbname,
+        "db_user": pg_ep.user,
+        "db_password": pg_ep.password,
+    });
+    if !anon_jwt.is_empty() {
+        reg["anon_key_hash"] = Value::String(sha256_hex(anon_jwt.as_bytes()));
     }
-    if let Some(items) = body.messages {
-        for item in items {
-            let msg = json!({
-                "type": "broadcast",
-                "event": item.event.unwrap_or_else(|| "message".to_owned()),
-                "payload": item.payload.unwrap_or_else(|| json!({})),
-            });
-            ctrl.realtime_hub
-                .broadcast(None, &ctrl.secrets.project_ref, &item.topic, msg);
-        }
-        return (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response();
+    if !service_jwt.is_empty() {
+        reg["service_role_key_hash"] = Value::String(sha256_hex(service_jwt.as_bytes()));
     }
-    if let Some(topic) = body.topic {
-        let msg = json!({
-            "type": "broadcast",
-            "event": body.event.unwrap_or_else(|| "message".to_owned()),
-            "payload": body.payload.unwrap_or_else(|| json!({})),
-        });
-        ctrl.realtime_hub
-            .broadcast(None, &ctrl.secrets.project_ref, &topic, msg);
-        return (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response();
+    if let Some(jwks_doc) = active_jwks {
+        reg["jwt_jwks"] = jwks_doc;
     }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "Expected 'messages' array or 'topic'" })),
-    )
-        .into_response()
+
+    TenantConfig::from_registration(reg).expect("valid standalone TenantConfig registration")
 }
 
 pub fn build_unified_standalone_router(
@@ -356,51 +348,26 @@ pub fn build_unified_standalone_router_full(
     app_proxy: Option<Arc<AppProxyState>>,
     mqtt_host: Option<Arc<StandaloneMqttHost>>,
 ) -> Router {
-    let hub = ctrl.realtime_hub.clone();
-    let registry = TenantRegistry::new(Some(ctrl.secrets.jwt_secret.clone()));
-    let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
-
-    let active_jwks = ctrl
-        .secrets
-        .runtime_jwks
-        .as_ref()
-        .and_then(|s| s.snapshot_json());
-
-    for alias in [
-        ctrl.secrets.project_ref.as_str(),
-        "default",
-        "local",
-        "localhost",
-        "127",
-    ] {
-        let mut reg = json!({
-            "id": alias,
-            "jwt_secret": ctrl.secrets.jwt_secret,
-            "db_host": pg_ep.host,
-            "db_port": pg_ep.port,
-            "db_name": pg_ep.dbname,
-            "db_user": pg_ep.user,
-            "db_password": pg_ep.password,
-        });
-        if let Some(ref jwks_doc) = active_jwks {
-            reg["jwt_jwks"] = jwks_doc.clone();
-        }
-        if let Ok(t) = TenantConfig::from_registration(reg) {
-            registry.register(t);
-        }
-    }
-
-    let crdt_hub = CrdtRoomHub::with_tenant_registry(registry.clone());
-    let shape_hub = ShapeStreamHub::with_tenant_registry(registry.clone());
-    let pg_manager = PostgresListenerManager::with_shape_hub(hub.clone(), shape_hub.clone());
-    let rt_state = RealtimeAppState {
-        registry,
-        hub,
-        pg_manager,
-        crdt_hub,
-        shape_hub,
+    let rt_runtime = EmbeddedRealtimeRuntime::start(EmbeddedRealtimeConfig {
+        tenant: build_embedded_realtime_tenant(&ctrl),
+        aliases: vec![
+            "default".to_owned(),
+            "local".to_owned(),
+            "localhost".to_owned(),
+            "127".to_owned(),
+        ],
         control_token: ctrl.secrets.control_token.clone(),
-    };
+        start_pg_listener: true,
+        start_retention_workers: true,
+    });
+    if let Some(ref jwks_store) = ctrl.secrets.runtime_jwks {
+        let rt_for_jwks = Arc::clone(&rt_runtime);
+        jwks_store.on_update(Arc::new(move |jwk_set| {
+            rt_for_jwks.update_jwks(Some(jwk_set));
+        }));
+    }
+    let rt_router = rt_runtime.router();
+    *ctrl.realtime.lock() = Some(rt_runtime);
 
     let dg_bridge = StandaloneDataGatewayBridge::new(
         &ctrl.paths,
@@ -410,6 +377,7 @@ pub fn build_unified_standalone_router_full(
         ctrl.rest.http.clone(),
         ctrl.rest.postrust.as_ref().map(|p| p.port),
         Some(&auth_broker.ferriskey),
+        Some(&ctrl.public_api_url),
     );
     let mqtt = mqtt_host
         .unwrap_or_else(|| StandaloneMqttHost::new(ctrl.pool.clone(), ctrl.secrets.clone()));
@@ -417,7 +385,6 @@ pub fn build_unified_standalone_router_full(
     let control_routes = Router::new()
         .route("/health", get(standalone_health))
         .route("/_supacloud/control/rpc", post(control_rpc_handler))
-        .route("/realtime/v1/api/broadcast", post(realtime_http_broadcast))
         .with_state(ctrl.clone());
 
     let mut router = Router::new()
@@ -425,7 +392,7 @@ pub fn build_unified_standalone_router_full(
         .merge(build_auth_broker_router(auth_broker))
         .merge(build_standalone_data_gateway_router(dg_bridge))
         .merge(build_mqtt_management_router(mqtt))
-        .merge(create_realtime_router(rt_state));
+        .merge(rt_router);
     if let Some(app_state) = app_proxy {
         router = router.merge(build_app_bundle_proxy_router(app_state));
     }

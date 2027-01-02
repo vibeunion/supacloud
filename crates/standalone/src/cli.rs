@@ -52,7 +52,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use supacloud_realtime_gateway::ChannelHub;
 
 pub const STANDALONE_VERSION: &str = "0.70.0-rust-full-parity";
 
@@ -1283,13 +1282,14 @@ async fn run_server_subcommand(
         version: STANDALONE_VERSION,
         paths: paths.clone(),
         secrets: secrets.clone(),
+        public_api_url: effective_url.clone(),
         pg_dsn: pg.dsn.clone(),
         pool: pg.pool.clone(),
         rest: rest_state.clone(),
         worker: worker_state.clone(),
         auth_broker: Arc::clone(&auth_broker),
         auth_mode: auth_mode_label,
-        realtime_hub: ChannelHub::new(),
+        realtime: parking_lot::Mutex::new(None),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: extracted.is_some(),
         strict_parity,
@@ -1395,7 +1395,8 @@ async fn run_server_subcommand(
     {
         if let Err(e) = mqtt_host.start_upstream_subscriber(&mqtt_up) {
             eprintln!("MQTT upstream subscriber failed: {e}");
-            mqtt_host.shutdown();
+            ctrl_state.shutdown_realtime().await;
+    mqtt_host.shutdown();
             worker_state.shutdown();
             drop(ferriskey_handle);
             pg.shutdown();
@@ -1404,7 +1405,7 @@ async fn run_server_subcommand(
     }
 
     let app = build_unified_standalone_router_full(
-        ctrl_state,
+        Arc::clone(&ctrl_state),
         auth_broker,
         storage_state,
         app_proxy_state,

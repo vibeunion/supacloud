@@ -384,9 +384,18 @@ impl ShapeStreamHub {
 
     pub(crate) fn decrement_tenant_subscribers(&self, tenant_id: &str) {
         if let Some(counter) = self.tenant_subscribers.get(tenant_id) {
-            let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                Some(cur.saturating_sub(1))
-            });
+            let mut cur = counter.load(Ordering::Acquire);
+            while cur > 0 {
+                match counter.compare_exchange_weak(
+                    cur,
+                    cur - 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => cur = actual,
+                }
+            }
         }
     }
 

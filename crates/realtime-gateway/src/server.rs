@@ -82,12 +82,7 @@ async fn require_control_token(
     Ok(next.run(request).await)
 }
 
-pub fn create_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
+fn build_core_realtime_routes(state: &AppState) -> Router<AppState> {
     let control = Router::new()
         .route("/api/tenants", post(register_tenant).get(list_tenants))
         .route(
@@ -143,11 +138,12 @@ pub fn create_router(state: AppState) -> Router {
         .route_layer(from_fn_with_state(state.clone(), require_control_token));
 
     Router::new()
-        .route("/", get(health_check))
-        .route("/healthcheck", get(health_check))
         .route("/realtime/v1/health", get(health_check))
         .route("/api/health", get(health_check))
-        .route("/metrics", get(metrics))
+        .route(
+            "/realtime/v1/api/broadcast",
+            post(crate::embedded::api_public_broadcast),
+        )
         .route("/socket/websocket", get(ws_handler))
         .route("/realtime/v1/websocket", get(ws_handler))
         .route("/realtime/v1/crdt/{tenant}/{room}", get(crdt_ws_handler))
@@ -156,6 +152,31 @@ pub fn create_router(state: AppState) -> Router {
             get(shape_ws_handler),
         )
         .merge(control)
+}
+
+/// Builds an embeddable Realtime router exposing `/realtime/v1/*`, `/socket/websocket`,
+/// and `/api/*` control routes without hijacking host root (`/`) or `/metrics` routes.
+pub fn create_embedded_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    build_core_realtime_routes(&state)
+        .layer(cors)
+        .with_state(state)
+}
+
+pub fn create_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    build_core_realtime_routes(&state)
+        .route("/", get(health_check))
+        .route("/healthcheck", get(health_check))
+        .route("/metrics", get(metrics))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -410,7 +431,7 @@ fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.starts_with('_'))
 }
 
-fn resolve_ws_tenant(
+pub(crate) fn resolve_ws_tenant(
     registry: &TenantRegistry,
     query: &WsQuery,
     headers: &HeaderMap,

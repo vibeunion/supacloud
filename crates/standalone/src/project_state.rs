@@ -37,14 +37,37 @@ const LOCAL_KEY_EXP_UNIX: u64 = 2_050_000_000;
 
 /// Thread-safe public OIDC `JWKS` store shared across Standalone Auth, REST/Postrust,
 /// Storage, Realtime, Edge Worker, and App Bundle proxy planes.
-#[derive(Debug, Default)]
+pub type JwksUpdateListener = Arc<dyn Fn(JwkSet) + Send + Sync>;
+
+#[derive(Default)]
 pub struct RuntimeJwksStore {
     inner: RwLock<Option<(Value, JwkSet)>>,
+    listeners: RwLock<Vec<JwksUpdateListener>>,
+}
+
+impl std::fmt::Debug for RuntimeJwksStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeJwksStore")
+            .field("has_jwks", &self.inner.read().is_some())
+            .field("listeners", &self.listeners.read().len())
+            .finish()
+    }
 }
 
 impl RuntimeJwksStore {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn on_update(&self, listener: JwksUpdateListener) {
+        self.listeners.write().push(listener);
+    }
+
+    fn notify_listeners(&self, jwks: &JwkSet) {
+        let callbacks = self.listeners.read().clone();
+        for cb in callbacks {
+            cb(jwks.clone());
+        }
     }
 
     pub fn set_from_value(&self, raw_jwks: &Value) -> bool {
@@ -54,7 +77,8 @@ impl RuntimeJwksStore {
         let Ok(parsed_set) = serde_json::from_value::<JwkSet>(clean_doc.clone()) else {
             return false;
         };
-        *self.inner.write() = Some((clean_doc, parsed_set));
+        *self.inner.write() = Some((clean_doc, parsed_set.clone()));
+        self.notify_listeners(&parsed_set);
         true
     }
 
@@ -89,7 +113,9 @@ impl RuntimeJwksStore {
         let Ok(parsed_set) = serde_json::from_value::<JwkSet>(merged_doc.clone()) else {
             return false;
         };
-        *guard = Some((merged_doc, parsed_set));
+        *guard = Some((merged_doc, parsed_set.clone()));
+        drop(guard);
+        self.notify_listeners(&parsed_set);
         true
     }
 

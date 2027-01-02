@@ -2,7 +2,7 @@
 //!
 //! Embeds all canonical mainline tenant SQL modules from `crates/meta-db/sql/sql-modules/`
 //! (`auth-jwt-helpers`, `postrust-request-context`, `storage-path-helpers`, `workflows-public`,
-//! `commands-public`, `artifacts-public`, `search-public`, `realtime-auto-attach-trigger`)
+//! `commands-public`, `artifacts-public`, `search-public`)
 //! plus a pure-SQL `cron` schema (`cron.job`, `cron.job_run_details`, `cron.schedule`,
 //! `cron.unschedule`, `cron.alter_job`) driven live by `BackgroundTaskEngine`'s `croner` loop
 //! whenever native `pg_cron` C extension is not installed.
@@ -27,57 +27,6 @@ pub const ARTIFACTS_PUBLIC_SQL: &str =
     include_str!("../../meta-db/sql/sql-modules/artifacts-public.sql");
 pub const SEARCH_PUBLIC_SQL: &str =
     include_str!("../../meta-db/sql/sql-modules/search-public.sql");
-pub const REALTIME_AUTO_ATTACH_TRIGGER_SQL: &str =
-    include_str!("../../meta-db/sql/sql-modules/realtime-auto-attach-trigger.sql");
-
-pub const REALTIME_NOTIFY_PREREQ_SQL: &str = r#"
-CREATE SCHEMA IF NOT EXISTS realtime;
-GRANT USAGE ON SCHEMA realtime TO anon, authenticated, service_role;
-
-CREATE OR REPLACE FUNCTION realtime.notify_postgres_changes()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $fn$
-DECLARE
-  payload jsonb;
-BEGIN
-  payload := jsonb_build_object(
-    'schema', TG_TABLE_SCHEMA,
-    'table', TG_TABLE_NAME,
-    'type', TG_OP,
-    'commit_timestamp', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-    'record', CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END,
-    'old_record', CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END
-  );
-  PERFORM pg_notify('supacloud_realtime_changes', left(payload::text, 7900));
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
-  END IF;
-  RETURN NEW;
-END;
-$fn$;
-"#;
-
-pub const REALTIME_EVENT_TRIGGER_INSTALL_SQL: &str = r#"
-DO $rt_evt$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_event_trigger WHERE evtname = 'realtime_auto_attach_ddl_trigger'
-  ) THEN
-    CREATE EVENT TRIGGER realtime_auto_attach_ddl_trigger
-      ON ddl_command_end
-      WHEN TAG IN ('CREATE TABLE')
-      EXECUTE FUNCTION realtime.auto_attach_notify_trigger();
-  END IF;
-EXCEPTION
-  WHEN insufficient_privilege OR duplicate_object THEN
-    NULL;
-END
-$rt_evt$;
-"#;
-
 /// Pure-SQL `pg_cron` compatibility contract (`cron.job`, `cron.job_run_details`,
 /// `cron.schedule`, `cron.unschedule`, `cron.alter_job`) activated automatically
 /// whenever native `pg_cron` C extension is unavailable.
@@ -270,7 +219,7 @@ ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 /// Executes all canonical mainline tenant SQL modules and the `pg_cron` compatibility schema
 /// in strict foreign-key dependency order (`pgmq` -> `workflows` -> `commands`, `storage` -> `artifacts`,
-/// `search`, `realtime` auto-attach trigger, and `cron`).
+/// `search`, and `cron`).
 pub async fn execute_mainline_sql_modules_bootstrap(
     client: &tokio_postgres::Client,
 ) -> Result<(), String> {
@@ -286,15 +235,6 @@ pub async fn execute_mainline_sql_modules_bootstrap(
         ("commands-public", COMMANDS_PUBLIC_SQL),
         ("artifacts-public", ARTIFACTS_PUBLIC_SQL),
         ("search-public", SEARCH_PUBLIC_SQL),
-        ("realtime-notify-prereq", REALTIME_NOTIFY_PREREQ_SQL),
-        (
-            "realtime-auto-attach-trigger",
-            REALTIME_AUTO_ATTACH_TRIGGER_SQL,
-        ),
-        (
-            "realtime-event-trigger-install",
-            REALTIME_EVENT_TRIGGER_INSTALL_SQL,
-        ),
         ("pg-cron-compat", PG_CRON_COMPAT_BOOTSTRAP_SQL),
     ] {
         client

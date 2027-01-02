@@ -15,7 +15,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use supacloud_data_gateway::storage_security::compute_sigv4_signature;
-use supacloud_realtime_gateway::ChannelHub;
 use supacloud_standalone::auth_broker_host::StandaloneAuthBrokerState;
 use supacloud_standalone::bg_tasks::BackgroundTaskEngine;
 use supacloud_standalone::gotrue_host::{
@@ -342,13 +341,14 @@ background_routes = ["/jobs/*"]
         version: STANDALONE_VERSION,
         paths: paths.clone(),
         secrets: secrets.clone(),
+        public_api_url: base_url.clone(),
         pg_dsn: pg.dsn.clone(),
         pool: pg.pool.clone(),
         rest: rest_state,
         worker: worker_state.clone(),
         auth_broker: Arc::clone(&auth_broker),
         auth_mode: "ferriskey-v0.10.2-sidecar",
-        realtime_hub: ChannelHub::new(),
+        realtime: parking_lot::Mutex::new(None),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: false,
         strict_parity: false,
@@ -362,7 +362,7 @@ background_routes = ["/jobs/*"]
         .await
         .expect("boot in-process MQTT 5.0 TCP broker");
     let app = build_unified_standalone_router_full(
-        ctrl_state,
+        Arc::clone(&ctrl_state),
         auth_broker,
         storage_state,
         None,
@@ -1517,6 +1517,259 @@ background_routes = ["/jobs/*"]
     assert_eq!(outbox_msgs[0]["message"]["event_type"], "order.paid");
     assert_eq!(outbox_msgs[0]["message"]["data"]["order_id"], "ORD-2027-001");
 
+
+    // 13. Section 13: Mainline Realtime Gateway Convergence (Opaque Key WS + FerrisKey OIDC JWT + HTTP Broadcast + pgoutput WAL Invalidation & Local-First Shapes CDC)
+    {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let pg_conn = pg.pool.get().await.unwrap();
+        let legacy_evt = pg_conn
+            .query_opt(
+                "SELECT 1 FROM pg_event_trigger WHERE evtname = 'realtime_auto_attach_ddl_trigger'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            legacy_evt.is_none(),
+            "legacy per-row realtime_auto_attach_ddl_trigger must be completely removed"
+        );
+        let legacy_row_trg = pg_conn
+            .query_opt(
+                "SELECT 1 FROM pg_trigger WHERE tgname LIKE '%realtime_notify%' OR tgname LIKE '%notify_postgres_changes%'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            legacy_row_trg.is_none(),
+            "tables must have zero legacy pg_notify row triggers"
+        );
+
+        let ws_base = format!("{}127.0.0.1:{port}", concat!("w", "s://"));
+        let phx_url = format!(
+            "{ws_base}/realtime/v1/websocket?apikey={}&vsn=2.0.0",
+            secrets.publishable_key
+        );
+        let (mut phx_ws, _) = tokio_tungstenite::connect_async(&phx_url)
+            .await
+            .expect("connect Phoenix v2 WebSocket with opaque sb_publishable_* key");
+
+        let join_feed = json!([
+            "1",
+            "1",
+            "realtime:orders-feed",
+            "phx_join",
+            {
+                "config": {
+                    "broadcast": { "self": true, "ack": true },
+                    "presence": { "enabled": false }
+                },
+                "access_token": es256_access
+            }
+        ]);
+        phx_ws
+            .send(WsMessage::Text(join_feed.to_string().into()))
+            .await
+            .unwrap();
+        let join_inv = json!([
+            "2",
+            "2",
+            "realtime:invalidation:public:orders",
+            "phx_join",
+            {
+                "config": {
+                    "broadcast": { "self": true, "ack": false },
+                    "presence": { "enabled": false }
+                },
+                "access_token": es256_access
+            }
+        ]);
+        phx_ws
+            .send(WsMessage::Text(join_inv.to_string().into()))
+            .await
+            .unwrap();
+
+        let mut join_oks = 0usize;
+        while join_oks < 2 {
+            let raw = tokio::time::timeout(Duration::from_secs(5), phx_ws.next())
+                .await
+                .expect("phx_join reply timeout")
+                .expect("ws stream open")
+                .expect("ws frame ok");
+            if let WsMessage::Text(txt) = raw {
+                let arr: Value = serde_json::from_str(txt.as_str()).unwrap();
+                if arr[3] == "phx_reply" {
+                    assert_eq!(arr[4]["status"], "ok", "phx_join failed: {arr}");
+                    join_oks += 1;
+                }
+            }
+        }
+
+        // Unauthenticated HTTP broadcast must fail 401; unauthorized private broadcast must fail 403
+        let unauth_bcast = http
+            .post(format!("{base_url}/realtime/v1/api/broadcast"))
+            .json(&json!({ "topic": "orders-feed", "event": "ping", "payload": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_bcast.status(), 401);
+
+        let denied_priv_bcast = http
+            .post(format!("{base_url}/realtime/v1/api/broadcast"))
+            .header("apikey", &secrets.publishable_key)
+            .json(&json!({
+                "messages": [{
+                    "topic": "orders-feed",
+                    "event": "secret.alert",
+                    "payload": { "x": 1 },
+                    "private": true
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied_priv_bcast.status(), 403);
+
+        let ok_bcast = http
+            .post(format!("{base_url}/realtime/v1/api/broadcast"))
+            .header("apikey", &secrets.publishable_key)
+            .json(&json!({
+                "messages": [{
+                    "topic": "orders-feed",
+                    "event": "order.flash",
+                    "payload": { "code": "RT-MAINLINE-202" }
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_bcast.status(), 202);
+
+        let mut saw_http_bcast = false;
+        while !saw_http_bcast {
+            let raw = tokio::time::timeout(Duration::from_secs(5), phx_ws.next())
+                .await
+                .expect("HTTP broadcast WS delivery timeout")
+                .expect("ws open")
+                .expect("ws frame");
+            if let WsMessage::Text(txt) = raw {
+                let arr: Value = serde_json::from_str(txt.as_str()).unwrap();
+                if arr[2] == "realtime:orders-feed" && arr[3] == "broadcast" {
+                    assert_eq!(arr[4]["event"], "order.flash");
+                    assert_eq!(arr[4]["payload"]["code"], "RT-MAINLINE-202");
+                    saw_http_bcast = true;
+                }
+            }
+        }
+
+        // Register Local-First Shape `orders` (`public.orders`) and stream initial MVCC snapshot + WAL deltas
+        let reg_shape_res = http
+            .post(format!(
+                "{base_url}/api/tenants/{}/shapes",
+                secrets.project_ref
+            ))
+            .header("authorization", format!("Bearer {}", secrets.control_token))
+            .json(&json!({
+                "shape_key": "orders",
+                "schema": "public",
+                "table": "orders"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reg_shape_res.status(), 201);
+
+        let shape_url = format!(
+            "{ws_base}/realtime/v1/shapes/{}/orders?apikey={es256_access}&offset=0&snapshot=always",
+            secrets.project_ref
+        );
+        let (mut shape_ws, _) = tokio_tungstenite::connect_async(&shape_url)
+            .await
+            .expect("connect /realtime/v1/shapes/{ref}/orders WebSocket");
+
+        let mut saw_shape_snapshot = false;
+        let mut saw_shape_up_to_date = false;
+        while !saw_shape_up_to_date {
+            let raw = tokio::time::timeout(Duration::from_secs(8), shape_ws.next())
+                .await
+                .expect("initial shape_up_to_date timeout")
+                .expect("shape ws open")
+                .expect("shape ws frame");
+            if let WsMessage::Text(txt) = raw {
+                let frame: Value = serde_json::from_str(txt.as_str()).unwrap();
+                if frame["event"] == "shape_snapshot" {
+                    assert_eq!(frame["shape_key"], "orders");
+                    saw_shape_snapshot = true;
+                } else if frame["event"] == "shape_up_to_date" {
+                    assert_eq!(frame["shape_key"], "orders");
+                    saw_shape_up_to_date = true;
+                }
+            }
+        }
+
+        assert!(saw_shape_snapshot, "expected initial PostgreSQL 18 MVCC shape_snapshot frame");
+
+        // Perform live REST INSERT via Postrust v6 -> PostgreSQL 18 WAL -> pgoutput logical replication
+        let wal_order_res = http
+            .post(format!("{base_url}/rest/v1/orders"))
+            .header("apikey", &secrets.publishable_key)
+            .header("authorization", format!("Bearer {es256_access}"))
+            .header("prefer", "return=representation")
+            .json(&json!({
+                "customer": "RealtimePgOutputWalCustomer",
+                "status": "paid",
+                "tags": ["pgoutput", "shapes"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wal_order_res.status(), 201);
+
+        let mut saw_wal_invalidation = false;
+        while !saw_wal_invalidation {
+            let raw = tokio::time::timeout(Duration::from_secs(8), phx_ws.next())
+                .await
+                .expect("pgoutput table_invalidated WS frame timeout")
+                .expect("phx ws open")
+                .expect("phx ws frame");
+            if let WsMessage::Text(txt) = raw {
+                let arr: Value = serde_json::from_str(txt.as_str()).unwrap();
+                if arr[2] == "realtime:invalidation:public:orders" && arr[3] == "broadcast" {
+                    assert_eq!(arr[4]["event"], "table_invalidated");
+                    assert_eq!(arr[4]["payload"]["schema"], "public");
+                    assert_eq!(arr[4]["payload"]["table"], "orders");
+                    assert_eq!(arr[4]["payload"]["op"], "INSERT");
+                    saw_wal_invalidation = true;
+                }
+            }
+        }
+
+        let mut saw_shape_wal_delta = false;
+        while !saw_shape_wal_delta {
+            let raw = tokio::time::timeout(Duration::from_secs(8), shape_ws.next())
+                .await
+                .expect("pgoutput shape_change WS delta timeout")
+                .expect("shape ws open")
+                .expect("shape ws frame");
+            if let WsMessage::Text(txt) = raw {
+                let frame: Value = serde_json::from_str(txt.as_str()).unwrap();
+                if frame["event"] == "shape_change"
+                    && frame["change"]["record"]["customer"] == "RealtimePgOutputWalCustomer"
+                {
+                    assert_eq!(frame["change"]["op"], "insert");
+                    assert_eq!(frame["change"]["record"]["status"], "paid");
+                    saw_shape_wal_delta = true;
+                }
+            }
+        }
+
+        let _ = phx_ws.close(None).await;
+        let _ = shape_ws.close(None).await;
+    }
+
+    ctrl_state.shutdown_realtime().await;
     mqtt_host.shutdown();
     srv.abort();
     worker_state.shutdown();

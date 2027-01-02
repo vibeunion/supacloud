@@ -8,6 +8,7 @@ mod contract;
 pub mod crdt;
 pub mod crdt_retention;
 pub mod crdt_store;
+pub mod embedded;
 pub mod filter;
 pub mod pgoutput;
 pub mod postgres;
@@ -46,7 +47,8 @@ pub use pgoutput::{
 pub use postgres::PostgresListenerManager;
 pub use presence::{PresenceDiff, PresenceManager, PresenceMeta};
 pub use protocol::{PhoenixV2Message, ProtocolError, RawBinaryBroadcastPush};
-pub use server::{create_router, AppState};
+pub use embedded::{api_public_broadcast, EmbeddedRealtimeConfig, EmbeddedRealtimeRuntime, PublicBroadcastMessageItem, PublicBroadcastRequest};
+pub use server::{create_embedded_router, create_router, AppState};
 pub use shape_cdc::{parse_wal2json_v2_mutation, WalMutationKind, WalTableMutation};
 pub use shape_retention::{
     ShapeRetentionConfig, ShapeRetentionHandle, ShapeSweepReport, ShapeTenantSweepReport,

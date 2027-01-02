@@ -355,6 +355,30 @@ impl TenantRegistry {
         self.tenants.insert(key, config);
     }
 
+    /// Maps an alias lookup key (such as `"default"` or `"local"` in single-tenant embedded
+    /// deployments) to an existing canonical [`TenantConfig`] without duplicating `config.id`,
+    /// ensuring all connections, broadcasts, CRDT rooms, Shapes, and WAL listeners share the
+    /// canonical tenant identity.
+    pub fn register_alias(&self, alias: impl Into<String>, config: TenantConfig) {
+        let alias_key = alias.into();
+        if !alias_key.trim().is_empty() {
+            self.tenants.insert(alias_key, config);
+        }
+    }
+
+    /// Atomically updates `jwt_jwks` across the canonical tenant entry and any registered aliases
+    /// whose `TenantConfig::id` matches `canonical_id`.
+    pub fn update_tenant_jwks(&self, canonical_id: &str, jwks: Option<JwkSet>) -> usize {
+        let mut updated = 0usize;
+        for mut entry in self.tenants.iter_mut() {
+            if entry.value().id == canonical_id {
+                entry.value_mut().jwt_jwks = jwks.clone();
+                updated += 1;
+            }
+        }
+        updated
+    }
+
     pub fn get(&self, id: &str) -> Option<TenantConfig> {
         self.tenants.get(id).map(|e| e.value().clone())
     }

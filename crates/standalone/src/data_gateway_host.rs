@@ -109,6 +109,7 @@ fn now_iso8601() -> String {
 }
 
 impl StandaloneDataGatewayBridge {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         paths: &ProjectPaths,
         secrets: &ProjectSecrets,
@@ -117,6 +118,7 @@ impl StandaloneDataGatewayBridge {
         http: reqwest::Client,
         postrust_port: Option<u16>,
         ferriskey: Option<&FerrisKeyRuntimeConfig>,
+        public_api_url: Option<&str>,
     ) -> Arc<Self> {
         let upgraded = secrets.clone().with_derived_opaque_keys();
         let (anon_jwt, service_jwt) =
@@ -307,7 +309,11 @@ impl StandaloneDataGatewayBridge {
             auth_upstream_url,
             auth_admin: AuthAdmin::new(tenants_dir),
             rest_upstream_url: postrust_upstream.clone(),
-            realtime_upstream_url: format!("{loopback_scheme}:4000"),
+            realtime_upstream_url: public_api_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.trim_end_matches('/').to_owned())
+                .unwrap_or_else(|| format!("{loopback_scheme}:54321")),
             graphql_upstream_url: postrust_upstream,
             storage_compat: {
                 let mut compat = StorageCompatState::new(
